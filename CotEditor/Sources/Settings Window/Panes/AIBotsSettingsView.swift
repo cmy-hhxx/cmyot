@@ -1449,7 +1449,7 @@ struct AIBotsSettingsView: View {
             HStack(alignment: .top, spacing: 12) {
                 BotMasterListSidebar(
                     selectedTarget: self.$selectedTarget,
-                    builtInBots: AIBotID.allCases,
+                    builtInBots: AIBotID.allCases.filter(\.isVisibleInSocialRoster),
                     customBots: self.botStore.customBots,
                     botStore: self.botStore,
                     cardSurface: self.cardSurface,

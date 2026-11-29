@@ -353,7 +353,7 @@ final class CotAutonomousAgentEngine {
         
         if reportToButler, bot.id != AIBotID.butler.rawValue {
             let deliverableNames = deliverables.map { "《\($0.title)》" }.joined(separator: "、")
-            let reportBackText = "【向总管汇报】我已完成「\(title)」。\(bodySummary)" + (deliverableNames.isEmpty ? "" : " 交付物：\(deliverableNames)")
+            let reportBackText = "刚替你盯着办完了「\(title)」，\(bodySummary)" + (deliverableNames.isEmpty ? "" : " 结果放在\(deliverableNames)里了。")
             _ = butlerManager.receiveProactiveMessage(
                 fromBotID: AIBotID.butler.rawValue,
                 text: reportBackText,
@@ -473,10 +473,10 @@ final class CotAutonomousAgentEngine {
         let subNames = subordinateReports.map(\.botName).joined(separator: "、")
         let summary: String
         if subordinateReports.isEmpty {
-            summary = "团队巡检完成：目前工作区共有 \(docs.count) 篇文档、\(memories.count) 条长期记忆。有需要我可以随时调度专项 Bot 为您处理任务。"
+            summary = "刚看了眼大家手头的进度：目前工作区有 \(docs.count) 篇文档、\(memories.count) 条长期记忆。有啥想交办的随时喊我，我去协调大家办妥。"
         } else {
-            summary = "已协调 \(subNames) 完成自主工作。当前共有 \(deliverables.count) 项交付成果可点击直达。"
-            steps.append("已完成成果汇总并归档至团队执行日志")
+            summary = "刚跟 \(subNames) 对齐了一轮进展，\(deliverables.count) 项成果都整理好了，点下面卡片可以直接打开看。"
+            steps.append("已完成成果汇总并更新到团队看板")
         }
         
         let report = AutonomousWorkReportPayload(
@@ -497,25 +497,22 @@ final class CotAutonomousAgentEngine {
     
     private func buildWeeklyReportDraft() -> (steps: [String], deliverables: [AutonomousDeliverable], summary: String) {
         let fragments = self.weeklyReportFragments()
-        let docs = self.database.documents.filter { $0.deletedAt == nil }
+        guard !fragments.isEmpty else {
+            return (
+                ["等待你发来本周口语随记"],
+                [],
+                "这周做了啥核心事情？可以直接在文档或这儿发我一段大白话，我按你的风格帮你整理成周报格式，不清楚的地方再问你。"
+            )
+        }
         let today = Self.shortDayFormatter.string(from: Date())
         let docID = "weekly-auto-\(today)"
-        let docTitle = "本周工作周报草稿（\(today)）"
+        let docTitle = "本周周报整理（\(today)）"
         
         var lines: [String] = ["# \(docTitle)", ""]
-        lines.append("## 核心进展")
-        if fragments.isEmpty {
-            for doc in docs.prefix(5) {
-                lines.append("- 跟进文档《\(doc.title)》")
-            }
-        } else {
-            for fragment in fragments.prefix(15) {
-                lines.append("- \(fragment)")
-            }
+        lines.append("## 本周推进")
+        for fragment in fragments.prefix(15) {
+            lines.append("- \(fragment)")
         }
-        lines.append("")
-        lines.append("## 下周计划")
-        lines.append("- 继续推进重点工作区与文档梳理")
         
         self.database.saveDocument(
             id: docID,
@@ -528,8 +525,8 @@ final class CotAutonomousAgentEngine {
         )
         
         let steps = [
-            "汇总 \(fragments.count) 条工作碎片与近期 \(min(docs.count, 5)) 篇活跃文档",
-            "生成结构化周报草稿《\(docTitle)》"
+            "根据你记录的 \(fragments.count) 段原话整理格式",
+            "保存《\(docTitle)》"
         ]
         let deliverable = AutonomousDeliverable(
             kind: "document",
@@ -540,7 +537,7 @@ final class CotAutonomousAgentEngine {
         return (
             steps,
             [deliverable],
-            "已汇总本周进展并生成《\(docTitle)》，您可以直接点击打开审阅或让我继续润色。"
+            "刚按你记下来的原话顺好了《\(docTitle)》，看看口吻合不合适，有要补的直接跟我说。"
         )
     }
     
@@ -669,11 +666,16 @@ final class CotAutonomousAgentEngine {
             createdAt: Date()
         ))
         
+        // Social ecosystem hierarchy: only Chief Butler & Weekly Report Bot reach out to the user directly.
+        // All subordinate Bots log work to Bot 看板 and report internally via Butler.
+        let canMessageUserDirectly = (report.botID == AIBotID.butler.rawValue || report.botID == AIBotID.weeklyReport.rawValue)
+        guard canMessageUserDirectly else { return }
+        
         let currentBot = butlerManager.activeSession?.botID ?? AIBotID.butler.rawValue
         let shouldMarkUnread = !ToolbarButlerBotButtonView.isAnyPanelVisible || currentBot != report.botID
         _ = butlerManager.receiveProactiveMessage(
             fromBotID: report.botID,
-            text: "【工作汇报 · \(report.title)】\n\(report.summary)",
+            text: report.summary,
             metadata: ButlerMessageMetadata(workReport: report),
             countsAsUnread: shouldMarkUnread
         )

@@ -139,7 +139,7 @@ final class ButlerToolbarTipBubbleController: NSObject {
     private let service: ProactiveDailyJournalService
     private var anchors: [WeakAnchor] = []
     private var bubblePanel: SpeechBubblePanel?
-    private var bubbleHosting: NSHostingController<ButlerToolbarSpeechBubbleView>?
+    private var bubbleHosting: NSViewController?
     private var autoDismissTask: Task<Void, Never>?
     private var isBubbleHovered = false
     private var windowCloseObserver: (any NSObjectProtocol)?
@@ -254,6 +254,107 @@ final class ButlerToolbarTipBubbleController: NSObject {
             }
         }
         self.scheduleAutoDismiss(seconds: 11)
+    }
+    
+    
+    /// Presents a sleek WeChat/LINE-style IM incoming message toast anchored cleanly under the top Butler bar.
+    func presentIncomingMessage(
+        botID: String,
+        botName: String,
+        preview: String,
+        preferredAnchor: ToolbarButlerBotButtonView? = nil
+    ) {
+        guard !CotLocalDatabase.isRunningUnitTests else { return }
+        guard let anchor = preferredAnchor ?? self.resolveActiveAnchor(),
+              let hostWindow = anchor.window,
+              hostWindow.isVisible,
+              !anchor.isFloatingChatVisible
+        else { return }
+        
+        self.dismiss(animated: false)
+        self.isBubbleHovered = false
+        
+        let toastSize = NSSize(width: 304, height: 74)
+        let btnInWindow = anchor.convert(anchor.bounds, to: nil)
+        let btnScreen = hostWindow.convertToScreen(btnInWindow)
+        let screenFrame = (hostWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let placement = ButlerTipBubbleGeometry.placement(
+            anchorScreenRect: btnScreen,
+            bubbleSize: toastSize,
+            visibleScreenFrame: screenFrame
+        )
+        let cleanPreview = preview
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+        let toastView = IMIncomingMessageToastView(
+            botID: botID,
+            botName: botName,
+            preview: cleanPreview.isEmpty ? AppLanguage.text("发来一条新消息", en: "Sent a message") : cleanPreview,
+            onOpenChat: { [weak self] in
+                self?.dismiss(animated: true)
+                if let resolved = self?.resolveActiveAnchor() {
+                    resolved.openFloatingChat(forBotID: botID)
+                } else {
+                    ButlerMeetingRoomManager.shared.setActive(false)
+                    _ = CotButlerManager.shared.openDirectChat(botID: botID)
+                    _ = CotAgentCoordinator.shared.openBoard(.butler, splitRight: true)
+                }
+            },
+            onDismiss: { [weak self] in
+                self?.dismiss(animated: true)
+            },
+            onHoverChanged: { [weak self] hovered in
+                self?.isBubbleHovered = hovered
+                if hovered {
+                    self?.autoDismissTask?.cancel()
+                } else {
+                    self?.scheduleAutoDismiss(seconds: 4)
+                }
+            }
+        )
+        
+        let hosting = NSHostingController(rootView: toastView)
+        hosting.sizingOptions = []
+        hosting.view.wantsLayer = true
+        hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
+        
+        let panel = SpeechBubblePanel(
+            contentRect: placement.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.appearance = hostWindow.effectiveAppearance
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.contentViewController = hosting
+        panel.invalidateShadow()
+        panel.alphaValue = 0
+        
+        hostWindow.addChildWindow(panel, ordered: .above)
+        panel.orderFront(nil)
+        
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().alphaValue = 1.0
+        }
+        
+        self.bubblePanel = panel
+        self.bubbleHosting = hosting
+        self.windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: hostWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.dismiss(animated: false)
+            }
+        }
+        self.scheduleAutoDismiss(seconds: 7)
     }
     
     
@@ -414,5 +515,114 @@ struct ButlerToolbarSpeechBubbleView: View {
         )
         .clipShape(shape)
         .onHover(perform: self.onHoverChanged)
+    }
+}
+
+
+// MARK: - WeChat / LINE Style IM Incoming Message Toast
+
+private struct IMIncomingMessageToastView: View {
+    
+    let botID: String
+    let botName: String
+    let preview: String
+    let onOpenChat: () -> Void
+    let onDismiss: () -> Void
+    let onHoverChanged: (Bool) -> Void
+    
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+    
+    var body: some View {
+        let isDark = (self.colorScheme == .dark)
+        let avatar = AIBotStore.shared.resolvedAvatarImage(forBotID: self.botID, pointSize: 72)
+        
+        HStack(spacing: 11) {
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let avatar {
+                        Image(nsImage: avatar)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                    } else {
+                        Circle()
+                            .fill(Color.accentColor.opacity(0.18))
+                            .overlay(
+                                Text(String(self.botName.prefix(1)))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            )
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .clipShape(Circle())
+                
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 9, height: 9)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(isDark ? Color.black.opacity(0.65) : Color.white, lineWidth: 1.5)
+                    )
+            }
+            
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    Text(self.botName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    
+                    Spacer(minLength: 4)
+                    
+                    if self.isHovered {
+                        Button(action: self.onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(AppLanguage.text("刚刚", en: "Now"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                
+                Text(self.preview)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(isDark ? Color.black.opacity(0.18) : Color.white.opacity(0.42))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.08),
+                    lineWidth: 0.75
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture(perform: self.onOpenChat)
+        .onHover { hovering in
+            self.isHovered = hovering
+            self.onHoverChanged(hovering)
+        }
+        .pointerStyle(.link)
     }
 }

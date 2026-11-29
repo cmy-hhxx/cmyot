@@ -300,6 +300,13 @@ final class CotProactiveDispatchService {
         var delivered: [String] = []
         
         for candidate in candidates {
+            if !manual, onlyBotID == nil,
+               candidate.id != AIBotID.butler.rawValue,
+               candidate.id != AIBotID.weeklyReport.rawValue
+            {
+                // Subordinate Bots report internally via Butler/看板 rather than disturbing the user directly.
+                continue
+            }
             if !manual {
                 guard ProactiveDispatchPlanner.canSend(
                     botID: candidate.id,

@@ -51,9 +51,10 @@ struct Round20FeatureTests {
         
         let controller = SidebarSettingsWindowController()
         let window = try #require(controller.window)
-        #expect(abs(window.contentLayoutRect.width - 780) <= 2)
-        #expect(abs(window.minSize.width - 780) <= 2)
-        #expect(abs(window.maxSize.width - 780) <= 2)
+        let expectedWidth = SidebarSettingsWindowController.fixedContentSize.width
+        #expect(abs(window.contentLayoutRect.width - expectedWidth) <= 2)
+        #expect(abs(window.minSize.width - expectedWidth) <= 2)
+        #expect(abs(window.maxSize.width - expectedWidth) <= 2)
         window.close()
     }
     

@@ -870,6 +870,12 @@ nonisolated enum AIBotID: String, CaseIterable, Identifiable, Codable, Sendable 
     }
     
     
+    /// Whether this Bot appears as an independent social contact / account in IM, Meeting Room, and Bot settings.
+    var isVisibleInSocialRoster: Bool {
+        self != .weeklyReportItem
+    }
+    
+    
     var handle: String {
         
         switch self {

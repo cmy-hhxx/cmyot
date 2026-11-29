@@ -227,7 +227,7 @@ extension AIBotStore {
     
     func allUnifiedBots(includeDisabled: Bool = false) -> [UnifiedBotDescriptor] {
         var list: [UnifiedBotDescriptor] = []
-        for builtIn in AIBotID.allCases {
+        for builtIn in AIBotID.allCases where builtIn.isVisibleInSocialRoster {
             let cfg = self.config(for: builtIn)
             if !includeDisabled && !cfg.isEnabled && builtIn != .butler {
                 continue
@@ -341,7 +341,7 @@ extension AIBotStore {
     }
     
     
-    private static func defaultStickerCategories(for botID: AIBotID) -> [String] {
+    static func defaultStickerCategories(for botID: AIBotID) -> [String] {
         switch botID {
             case .butler: ["deepseek", "claude", "reaction"]
             case .ghost: ["cat", "reaction"]

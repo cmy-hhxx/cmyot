@@ -229,6 +229,22 @@ nonisolated struct MeetingRoomSessionPayload: Codable, Equatable, Identifiable, 
 }
 
 
+nonisolated struct BeautifulAgentBotActivityPayload: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var botID: String
+    var botName: String
+    var botAvatarURL: String? = nil
+    var botAccentHex: String
+    var moodLabel: String
+    var roleLabel: String
+    var recentAction: String
+    var recentDetail: String
+    var updatedAtMs: Double? = nil
+    var sessionCount: Int
+    var reportedToButler: Bool
+}
+
+
 nonisolated struct BeautifulAgentStickerPayload: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var url: String
@@ -293,6 +309,7 @@ nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable 
     var contacts: [BeautifulAgentContactPayload]? = nil
     var activeBotID: String? = nil
     var totalUnread: Int? = nil
+    var botActivities: [BeautifulAgentBotActivityPayload]? = nil
 }
 
 
@@ -369,6 +386,7 @@ struct BeautifulAgentWebActionCallbacks {
     var onDeleteBotHistory: ((String) -> Void)? = nil
     var onOpenDeliverable: ((String, String, String) -> Void)? = nil
     var onRunAutonomousPatrol: (() -> Void)? = nil
+    var onNewBotSession: ((String) -> Void)? = nil
 }
 
 
@@ -966,6 +984,11 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                     
                 case "runAutonomousPatrol":
                     self.callbacks.onRunAutonomousPatrol?()
+                    
+                case "newBotSession":
+                    if let botID = dict["botId"] as? String, !botID.isEmpty {
+                        self.callbacks.onNewBotSession?(botID)
+                    }
                     
                 default:
                     break

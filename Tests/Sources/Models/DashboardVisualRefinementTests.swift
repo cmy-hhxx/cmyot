@@ -139,12 +139,15 @@ struct DashboardVisualRefinementTests {
     
     @Test
     func aiTokenUsageLabelsAndCompactCountsContainNoEnglish() {
-        let samples = ["deepseek-reasoner", "claude-3-5-sonnet", "gpt-4o-mini", "glm-5-plus", "gemini-2.5-pro", "qwen-max"]
-        for raw in samples {
-            let display = AnalyticsManager.chineseModelDisplayName(raw)
-            #expect(!display.isEmpty)
-            #expect(display.range(of: "[A-Za-z]", options: .regularExpression) == nil)
+        let features = ["nexttoken", "weeklyreport", "translate", "butler", "meeting_standup", "dailydigest"]
+        for feat in features {
+            let localized = AnalyticsManager.featureDisplayName(for: feat)
+            #expect(!localized.isEmpty)
+            #expect(localized.range(of: "[A-Za-z]", options: .regularExpression) == nil)
         }
+        #expect(AnalyticsManager.chineseModelDisplayName("deepseek/deepseek-reasoner") == "deepseek-reasoner")
+        #expect(AnalyticsManager.chineseModelDisplayName("zhipu/glm-5-plus") == "glm-5-plus")
+        #expect(AnalyticsManager.chineseModelDisplayName("claude-3-5-sonnet") == "claude-3-5-sonnet")
         let compact1 = AnalyticsManager.chineseCompactTokenCount(25_600)
         #expect(compact1 == "2.6万")
         let compact2 = AnalyticsManager.chineseCompactTokenCount(120_000_000)

@@ -95,6 +95,21 @@ export type ContactSummary = {
   isPinned: boolean;
 };
 
+export type BotActivityItem = {
+  id: string;
+  botID: string;
+  botName: string;
+  botAvatarURL?: string | null;
+  botAccentHex: string;
+  moodLabel: string;
+  roleLabel: string;
+  recentAction: string;
+  recentDetail: string;
+  updatedAtMs?: number | null;
+  sessionCount: number;
+  reportedToButler: boolean;
+};
+
 export type WorkspaceOption = {
   id: string;
   path: string;
@@ -290,6 +305,7 @@ export type HostState = {
   contacts?: ContactSummary[];
   activeBotID?: string;
   totalUnread?: number;
+  botActivities?: BotActivityItem[];
 };
 
 export type StreamPatch = {

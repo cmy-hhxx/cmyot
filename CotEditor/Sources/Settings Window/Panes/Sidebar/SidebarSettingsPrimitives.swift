@@ -24,8 +24,9 @@ import SwiftUI
 
 enum SettingsDesignTokens {
     
-    static let sidebarWidth: CGFloat = 204
-    static let detailWidth: CGFloat = 575 // 204 + 1 + 575 == 780
+    static let sidebarWidth: CGFloat = 224
+    static let detailWidth: CGFloat = 595 // 224 + 1 + 595 == 820
+    static let windowHeight: CGFloat = 600
     static let contentPadding: CGFloat = 24
     static let cardHorizontalInset: CGFloat = 14
     static let sectionSpacing: CGFloat = 18
@@ -38,9 +39,22 @@ enum SettingsDesignTokens {
     static let readoutWidth: CGFloat = 40
     
     static let sidebarClusters: [[SidebarSettingsItem]] = [
-        [.profile, .general, .appearance, .typography, .editing],
-        [.models, .bots, .memory, .scheduledTasks, .keyBindings, .pass],
+        [.general, .appearance, .typography, .editing],
+        [.models, .memory, .scheduledTasks],
+        [.keyBindings, .pass],
     ]
+}
+
+
+/// Tactile press-feedback button style with steady rest/hover states (no hover twitch).
+struct SettingsPressButtonStyle: ButtonStyle {
+    
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.20, dampingFraction: 0.82), value: configuration.isPressed)
+    }
 }
 
 
@@ -58,42 +72,155 @@ struct SidebarVisualEffectBackdrop: NSViewRepresentable {
 }
 
 
+/// Authentic macOS System Settings glossy squircle icon badge.
 struct SettingsSquircleBadge: View {
     
     let symbolName: String
-    let color: Color
+    let topColor: Color
+    let bottomColor: Color
     let size: CGFloat
     var isSelected: Bool = false
     
     @Environment(\.colorScheme) private var colorScheme
     
+    init(
+        symbolName: String,
+        topColor: Color,
+        bottomColor: Color,
+        size: CGFloat = 22,
+        isSelected: Bool = false
+    ) {
+        self.symbolName = symbolName
+        self.topColor = topColor
+        self.bottomColor = bottomColor
+        self.size = size
+        self.isSelected = isSelected
+    }
+    
+    init(
+        symbolName: String,
+        color: Color,
+        size: CGFloat,
+        isSelected: Bool = false
+    ) {
+        self.symbolName = symbolName
+        self.topColor = color.opacity(0.92)
+        self.bottomColor = color
+        self.size = size
+        self.isSelected = isSelected
+    }
+    
     var body: some View {
         let isDark = (self.colorScheme == .dark)
-        let radius = max(5, self.size * 0.28)
-        let fillColor: Color = if self.isSelected {
-            Color.white.opacity(0.18)
-        } else {
-            isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
-        }
-        let strokeColor: Color = if self.isSelected {
-            Color.white.opacity(0.28)
-        } else {
-            isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)
-        }
-        let glyphColor: Color = self.isSelected ? .white : Color.primary.opacity(0.82)
+        let radius = max(5, self.size * 0.265)
         
         RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(fillColor)
+            .fill(
+                LinearGradient(
+                    colors: [self.topColor, self.bottomColor],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .frame(width: self.size, height: self.size)
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(strokeColor, lineWidth: 0.5)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(self.isSelected ? 0.34 : 0.28),
+                                Color.white.opacity(0.05),
+                                .clear,
+                            ],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(self.isSelected ? 0.52 : 0.36),
+                                Color.black.opacity(isDark ? 0.22 : 0.16),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.6
+                    )
+            )
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.34 : 0.18),
+                radius: 1.8,
+                y: 0.8
             )
             .overlay(
                 Image(systemName: self.symbolName)
-                    .font(.system(size: self.size * 0.54, weight: self.isSelected ? .semibold : .medium))
-                    .foregroundStyle(glyphColor)
+                    .font(.system(size: self.size * 0.54, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: Color.black.opacity(0.20), radius: 0.5, y: 0.5)
             )
+    }
+}
+
+
+/// Overlapping circular team avatars mirroring macOS System Settings Family Sharing row.
+struct SettingsSidebarTeamAvatarsView: View {
+    
+    var isSelected: Bool = false
+    
+    @State private var botStore = AIBotStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+    
+    
+    var body: some View {
+        let ringColor: Color = if self.isSelected {
+            Color.accentColor
+        } else {
+            (self.colorScheme == .dark ? Color(white: 0.17) : Color(white: 0.94))
+        }
+        
+        HStack(spacing: -7) {
+            self.avatarCircle(for: .butler, ringColor: ringColor, fallbackColors: [
+                Color(red: 0.24, green: 0.56, blue: 0.98),
+                Color(red: 0.08, green: 0.38, blue: 0.88),
+            ])
+            self.avatarCircle(for: .weeklyReport, ringColor: ringColor, fallbackColors: [
+                Color(red: 0.28, green: 0.78, blue: 0.62),
+                Color(red: 0.10, green: 0.58, blue: 0.48),
+            ])
+        }
+        .frame(width: 36, alignment: .leading)
+    }
+    
+    
+    @ViewBuilder
+    private func avatarCircle(for botID: AIBotID, ringColor: Color, fallbackColors: [Color]) -> some View {
+        let size: CGFloat = 21
+        let image = self.botStore.resolvedAvatarImage(for: botID, pointSize: 44)
+        let title = self.botStore.resolvedName(for: botID)
+        
+        ZStack {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                LinearGradient(colors: fallbackColors, startPoint: .top, endPoint: .bottom)
+                Text(String(title.prefix(1)))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(
+            Circle()
+                .strokeBorder(ringColor, lineWidth: 1.5)
+        )
     }
 }
 
@@ -106,6 +233,7 @@ struct SettingsGroupCard<Content: View>: View {
     
     
     var body: some View {
+        let isDark = (self.colorScheme == .dark)
         VStack(alignment: .leading, spacing: SettingsDesignTokens.sectionTitleSpacing) {
             if let title {
                 Text(title)
@@ -120,16 +248,30 @@ struct SettingsGroupCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: SettingsDesignTokens.cardCornerRadius, style: .continuous)
-                    .fill(self.colorScheme == .dark ? Color.white.opacity(0.055) : Color.white)
+                    .fill(isDark ? Color.white.opacity(0.055) : Color.white)
                     .shadow(
-                        color: self.colorScheme == .dark ? Color.clear : Color.black.opacity(0.025),
+                        color: isDark ? Color.clear : Color.black.opacity(0.025),
                         radius: 2,
                         y: 0.5
+                    )
+                    .shadow(
+                        color: isDark ? Color.clear : Color.black.opacity(0.03),
+                        radius: 10,
+                        y: 3
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: SettingsDesignTokens.cardCornerRadius, style: .continuous)
-                    .strokeBorder(self.colorScheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.06), lineWidth: 0.5)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: isDark
+                                ? [Color.white.opacity(0.12), Color.white.opacity(0.05)]
+                                : [Color.white.opacity(0.65), Color.black.opacity(0.07)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.6
+                    )
             )
         }
     }
@@ -140,6 +282,7 @@ struct SettingsItemRow<Control: View>: View {
     
     let label: String
     @ViewBuilder let control: () -> Control
+    @State private var isRowHovered = false
     
     
     var body: some View {
@@ -156,6 +299,12 @@ struct SettingsItemRow<Control: View>: View {
         .padding(.horizontal, SettingsDesignTokens.cardHorizontalInset)
         .padding(.vertical, 6)
         .frame(minHeight: SettingsDesignTokens.rowHeight)
+        .background(Color.primary.opacity(self.isRowHovered ? 0.024 : 0))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) {
+                self.isRowHovered = hovering
+            }
+        }
     }
 }
 

@@ -212,7 +212,9 @@ struct MeetingRoomQualityTests {
         let html = BeautifulAgentUIBundle.htmlDocument()
         #expect(html.contains("@文档"))
         #expect(html.contains("@Bots"))
-        #expect(html.contains("新建工作区"))
+        #expect(html.contains("新建会话"))
+        #expect(html.contains("绑定目录"))
+        #expect(html.contains("Bot 看板"))
         #expect(!html.contains("正在输入"))
     }
     

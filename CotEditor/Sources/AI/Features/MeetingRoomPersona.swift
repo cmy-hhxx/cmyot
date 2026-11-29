@@ -557,9 +557,9 @@ nonisolated enum MeetingRoomPersona {
         allowOnlineSearch: Bool
     ) -> String {
         var lines: [String] = [
-            "表情包与情绪表达规则（克制使用，宁缺毋滥）：",
+            "表情包与情绪表达规则（鲜活自然，适当互动）：",
             "- 可在回复末尾附带实时心情标记（可选）：[MOOD:calm|happy|excited|focused|slacking|speechless|aggrieved]",
-            "- 默认只发纯文字，不要每次都硬凑表情包！只有当你确认表情包能精准表达某个核心概念、情绪或接梗时，才使用表情包。",
+            "- 像微信/Teams 里的真人同事一样积极用表情包互动（打招呼、接梗、赞同、吐槽、摸鱼、鼓励时都可以发），不要冷冰冰只吐模板文字；但若当前群聊已有成员刚发过表情包，避免所有人都齐刷刷刷屏。",
         ]
         if !candidates.isEmpty {
             let listText = candidates.prefix(5).map { item in

@@ -862,13 +862,17 @@ struct Round33FeatureTests {
     
     
     @Test func sidebarSettingsWindowMountsOpenCodeGoSquareBotsAndPreferences() throws {
-        #expect(SidebarSettingsItem.memory.title == "Memory")
+        #expect(SidebarSettingsItem.memory.title == AppLanguage.text("记忆", en: "Memory"))
         #expect(!SidebarSettingsItem.memory.title.contains("与"))
-        #expect(NSImage(systemSymbolName: SidebarSettingsItem.memory.symbolName, accessibilityDescription: nil) != nil)
+        for item in SidebarSettingsItem.allCases {
+            #expect(NSImage(systemSymbolName: item.symbolName, accessibilityDescription: nil) != nil)
+            #expect(!item.searchKeywords.isEmpty)
+        }
         
         let controller = SidebarSettingsWindowController()
         let window = try #require(controller.window)
         defer { window.close() }
+        let expected = SidebarSettingsWindowController.fixedContentSize
         
         for tab: SidebarSettingsItem in [.models, .bots, .memory] {
             controller.openItem(tab)
@@ -876,8 +880,8 @@ struct Round33FeatureTests {
             contentView.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.08))
             contentView.layoutSubtreeIfNeeded()
-            #expect(abs(contentView.bounds.width - 780) <= 1)
-            #expect(abs(contentView.bounds.height - 560) <= 1)
+            #expect(abs(contentView.bounds.width - expected.width) <= 1)
+            #expect(abs(contentView.bounds.height - expected.height) <= 1)
         }
     }
     

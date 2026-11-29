@@ -497,7 +497,7 @@ struct MediaLibrarySettingsView: View {
                 .help(AppLanguage.text("编辑", en: "Edit"))
                 
                 Menu {
-                    ForEach(AIBotID.allCases) { botID in
+                    ForEach(AIBotID.allCases.filter(\.isVisibleInSocialRoster)) { botID in
                         Button {
                             if self.library.applyAvatar(assetID: asset.id, to: botID) {
                                 self.showStatus(AppLanguage.text("已设为 \(botID.displayName) 头像", en: "Set as \(botID.displayName) Avatar"))

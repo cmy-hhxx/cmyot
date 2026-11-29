@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { copyTextWithFallback, postToNative } from "./bridge";
+import BotActivityBoard from "./primitives/BotActivityBoard";
 import CreateGroupModal from "./primitives/CreateGroupModal";
 import LoadingState from "./primitives/LoadingState";
 import MarkdownProse from "./primitives/MarkdownProse";
@@ -7,7 +8,6 @@ import MeetingRoomView from "./primitives/MeetingRoomView";
 import { renderTextWithMentions } from "./primitives/MentionText";
 import PromptBar, { type PromptBarHandle } from "./primitives/PromptBar";
 import IMSidebar from "./primitives/IMSidebar";
-import TopicHistoryMenu from "./primitives/TopicHistoryMenu";
 import ThinkingState from "./primitives/ThinkingState";
 import ToolChips from "./primitives/ToolChips";
 import WorkReportCard from "./primitives/WorkReportCard";
@@ -16,9 +16,7 @@ import type {
   AttachedDocumentRef,
   AutonomousDeliverable,
   HostState,
-  SessionSummary,
   StreamPatch,
-  WorkspaceOption,
 } from "./types";
 
 /* ─────────────────────────────────────────────────────────
@@ -455,258 +453,6 @@ const ChatMessageList = memo(function ChatMessageList({
   );
 });
 
-function WorkspacePickerMenu({
-  activeWorkspaceID,
-  activeWorkspaceName,
-  activeWorkspacePath,
-  availableWorkspaces,
-  locale,
-  onSelectWorkspace,
-  onCreateWorkspace,
-  onChooseFolder,
-  onLinkWorkspaceFolder,
-  onUnlinkWorkspaceFolder,
-}: {
-  activeWorkspaceID?: string | null;
-  activeWorkspaceName?: string | null;
-  activeWorkspacePath?: string | null;
-  availableWorkspaces: WorkspaceOption[];
-  locale: "zh" | "en";
-  onSelectWorkspace: (workspaceID: string | null) => void;
-  onCreateWorkspace: (name: string) => void;
-  onChooseFolder: () => void;
-  onLinkWorkspaceFolder: (workspaceID: string) => void;
-  onUnlinkWorkspaceFolder: (workspaceID: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [draftName, setDraftName] = useState("");
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) {
-      setCreating(false);
-      setDraftName("");
-      return;
-    }
-    const onDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [open]);
-
-  const activeWS = availableWorkspaces.find((w) => w.id === activeWorkspaceID);
-  const isBound = Boolean(activeWorkspaceID && activeWorkspaceName);
-  const isFolderBacked = Boolean(activeWS?.isFolderBacked || activeWorkspacePath);
-
-  const submitNew = () => {
-    const clean = draftName.trim();
-    if (clean) {
-      onCreateWorkspace(clean);
-      setOpen(false);
-    }
-    setCreating(false);
-    setDraftName("");
-  };
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title={activeWorkspacePath || activeWorkspaceName || (locale === "zh" ? "设置会话所属工作区" : "Select workspace")}
-        className={`inline-flex h-7.5 max-w-[200px] items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors duration-120 ${
-          isBound
-            ? "bg-accent-tint text-accent-ink hover:opacity-90"
-            : "bg-inset text-ink-2 shadow-hairline hover:bg-hover hover:text-ink"
-        }`}
-      >
-        {isFolderBacked ? (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          </svg>
-        ) : (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-            <rect x="3" y="3" width="7" height="7" rx="1.5" />
-            <rect x="14" y="3" width="7" height="7" rx="1.5" />
-            <rect x="3" y="14" width="7" height="7" rx="1.5" />
-            <rect x="14" y="14" width="7" height="7" rx="1.5" />
-          </svg>
-        )}
-        <span className="truncate">
-          {isBound ? activeWorkspaceName : locale === "zh" ? "工作区" : "Workspace"}
-        </span>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 opacity-70">
-          <path d="M6 9l6 6 6-6" />
-        </svg>
-      </button>
-
-      {open && (
-        <div
-          className="absolute left-0 top-full z-30 mt-1.5 w-76 overflow-hidden rounded-[12px] bg-surface p-1.5 shadow-raised"
-          style={{ animation: "pop-in 150ms cubic-bezier(0.23,1,0.32,1) both", transformOrigin: "top left" }}
-        >
-          {availableWorkspaces.length > 0 && (
-            <div className="bui-scroll max-h-56 overflow-y-auto">
-              {availableWorkspaces.map((ws) => {
-                const selected = ws.id === activeWorkspaceID;
-                return (
-                  <button
-                    key={ws.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectWorkspace(ws.id);
-                      setOpen(false);
-                    }}
-                    className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors duration-100 hover:bg-hover ${
-                      selected ? "bg-hover" : ""
-                    }`}
-                  >
-                    {ws.isFolderBacked ? (
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${selected ? "text-accent-ink" : "text-ink-2"}`}>
-                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                      </svg>
-                    ) : (
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${selected ? "text-accent-ink" : "text-ink-2"}`}>
-                        <rect x="3" y="3" width="7" height="7" rx="1.5" />
-                        <rect x="14" y="3" width="7" height="7" rx="1.5" />
-                        <rect x="3" y="14" width="7" height="7" rx="1.5" />
-                        <rect x="14" y="14" width="7" height="7" rx="1.5" />
-                      </svg>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[13.5px] font-medium text-ink">{ws.name}</span>
-                      </div>
-                      <div className="truncate text-[12.5px] text-ink-3">{ws.subtitle}</div>
-                    </div>
-                    {selected && (
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-accent-ink">
-                        <path d="M20 6L9 17l-5-5" />
-                      </svg>
-                    )}
-                  </button>
-                );
-              })}
-              <div className="my-1 border-t border-line" />
-            </div>
-          )}
-
-          {creating ? (
-            <div className="flex items-center gap-1.5 rounded-[8px] bg-inset px-2.5 py-1.5 shadow-hairline">
-              <input
-                autoFocus
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") submitNew();
-                  if (e.key === "Escape") {
-                    setCreating(false);
-                    setDraftName("");
-                  }
-                }}
-                placeholder={locale === "zh" ? "输入工作区名称，回车创建…" : "Workspace name…"}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3 select-text"
-              />
-              <button
-                type="button"
-                onClick={submitNew}
-                className="shrink-0 rounded-[6px] bg-accent-tint px-2 py-0.5 text-[12.5px] font-medium text-accent-ink"
-              >
-                {locale === "zh" ? "创建" : "Create"}
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13.5px] font-medium text-ink transition-colors duration-100 hover:bg-hover"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink-2">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              <span>{locale === "zh" ? "新建工作区…" : "New workspace…"}</span>
-            </button>
-          )}
-
-          {isBound && activeWorkspaceID ? (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onLinkWorkspaceFolder(activeWorkspaceID);
-                }}
-                className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13.5px] text-ink transition-colors duration-100 hover:bg-hover"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink-2">
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                </svg>
-                <span>
-                  {isFolderBacked
-                    ? locale === "zh"
-                      ? "更换关联文件夹…"
-                      : "Change folder…"
-                    : locale === "zh"
-                      ? "关联本地文件夹…"
-                      : "Link local folder…"}
-                </span>
-              </button>
-
-              {isFolderBacked && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUnlinkWorkspaceFolder(activeWorkspaceID);
-                    setOpen(false);
-                  }}
-                  className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13.5px] text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-ink-3">
-                    <path d="M18 6L6 18M6 6l12 12" />
-                  </svg>
-                  <span>{locale === "zh" ? "取消文件夹关联" : "Unlink folder"}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectWorkspace(null);
-                  setOpen(false);
-                }}
-                className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13.5px] text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-ink-3">
-                  <path d="M9 14l-4-4 4-4M5 10h11a4 4 0 0 1 0 8h-1" />
-                </svg>
-                <span>{locale === "zh" ? "移至通用会话" : "Move to General"}</span>
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onChooseFolder();
-              }}
-              className="flex h-9 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13.5px] text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-ink-3">
-                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-              </svg>
-              <span>{locale === "zh" ? "关联本地文件夹…" : "Link local folder…"}</span>
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 declare global {
   interface Window {
     CotAgentBridge?: {
@@ -722,13 +468,17 @@ declare global {
 export default function App() {
   const [state, setState] = useState<HostState>(DEFAULT_STATE);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mainView, setMainView] = useState<"chat" | "board">("chat");
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [confirmDeleteAllBotSessions, setConfirmDeleteAllBotSessions] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [confirmDissolveGroup, setConfirmDissolveGroup] = useState(false);
   const [lightboxSticker, setLightboxSticker] = useState<{ url: string; caption?: string | null } | null>(null);
   const [localQuote, setLocalQuote] = useState<string | null>(null);
   const [revealStage, setRevealStage] = useState(4);
   const [composerH, setComposerH] = useState(118);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
@@ -995,19 +745,12 @@ export default function App() {
   );
 
   const handleSelectSession = useCallback((id: string) => {
+    setMainView("chat");
     postToNative("selectSession", { id });
   }, []);
 
   const handleDeleteSession = useCallback((id: string) => {
     postToNative("deleteSession", { id });
-  }, []);
-
-  const handleRenameSession = useCallback((id: string, title: string) => {
-    postToNative("renameSession", { id, title });
-  }, []);
-
-  const handleTogglePinSession = useCallback((id: string) => {
-    postToNative("togglePinSession", { id });
   }, []);
 
   const handleOpenBotSettings = useCallback(() => {
@@ -1024,10 +767,6 @@ export default function App() {
 
   const handleOpenGatewaySettings = useCallback(() => {
     postToNative("openSettings", { target: "gateway" });
-  }, []);
-
-  const handleOpenMeetingRoom = useCallback(() => {
-    postToNative("toggleMeetingRoom", { active: true });
   }, []);
 
   const handleMeetingSend = useCallback((text: string, botId?: string | null, stickerId?: string | null) => {
@@ -1073,9 +812,7 @@ export default function App() {
   const activeBotID = state.activeBotID || activeSession?.botID || "butler";
   const contacts = state.contacts ?? [];
   const activeContact = contacts.find((c) => c.id === activeBotID);
-  const botTopics = state.sessions.filter((s) => (s.botID ?? "butler") === activeBotID);
   const totalUnread = state.totalUnread ?? contacts.reduce((sum, c) => sum + c.unreadCount, 0);
-  const availableWorkspaces = state.availableWorkspaces ?? [];
   const availableDocuments = state.availableDocuments ?? [];
   const availableBots = state.availableBots ?? [];
   const meetingParticipants = state.meetingRoomBots ?? [];
@@ -1086,10 +823,25 @@ export default function App() {
 
   useEffect(() => {
     setConfirmDissolveGroup(false);
+    setConfirmDeleteAllBotSessions(false);
+    setMoreMenuOpen(false);
     if (!isMeetingRoom) {
       setMembersDrawerOpen(false);
     }
-  }, [isMeetingRoom, state.activeMeetingSessionID]);
+  }, [isMeetingRoom, state.activeMeetingSessionID, state.activeSessionID, activeBotID, mainView]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+        setConfirmDeleteAllBotSessions(false);
+        setConfirmDissolveGroup(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [moreMenuOpen]);
 
   const handleOpenDeliverable = useCallback((d: AutonomousDeliverable) => {
     postToNative("openDeliverable", { kind: d.kind, targetId: d.targetID, title: d.title });
@@ -1106,20 +858,36 @@ export default function App() {
       {showSidebar && (
         <IMSidebar
           contacts={contacts}
+          sessions={state.sessions}
           activeBotID={activeBotID}
+          activeSessionID={state.activeSessionID}
           totalUnread={totalUnread}
           collapsed={sidebarCollapsed}
           locale={state.locale}
+          mainView={mainView}
+          botActivities={state.botActivities ?? []}
           meetingRoomActive={isMeetingRoom}
           meetingRoomIsConvening={Boolean(state.meetingRoomIsConvening)}
           meetingRoomSessions={state.meetingRoomSessions ?? []}
           activeMeetingSessionID={state.activeMeetingSessionID ?? ""}
           onToggleCollapse={handleToggleCollapse}
-          onOpenDirectChat={(botId) => postToNative("openDirectChat", { botId })}
-          onNewButlerChat={() => postToNative("newTopic")}
+          onSelectMainView={setMainView}
+          onOpenDirectChat={(botId) => {
+            setMainView("chat");
+            postToNative("openDirectChat", { botId });
+          }}
+          onSelectSession={handleSelectSession}
+          onNewBotSession={(botId) => {
+            setMainView("chat");
+            postToNative("newBotSession", { botId });
+          }}
+          onDeleteSession={handleDeleteSession}
           onDeleteBotHistory={(botId) => postToNative("deleteBotHistory", { botId })}
           onNewGroup={() => setCreateGroupOpen(true)}
-          onSelectMeetingSession={(id) => postToNative("selectMeetingSession", { id })}
+          onSelectMeetingSession={(id) => {
+            setMainView("chat");
+            postToNative("selectMeetingSession", { id });
+          }}
           onTogglePinMeetingSession={(id) => postToNative("togglePinMeetingSession", { id })}
           onDissolveMeetingSession={(id) => postToNative("dissolveMeetingSession", { id })}
           onOpenCreateBotSheet={() => postToNative("openCreateBotSheet")}
@@ -1138,10 +906,14 @@ export default function App() {
             isNews ? "h-10" : "h-12"
           }`}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             {isNews ? (
               <span className="truncate text-[13px] font-medium tracking-tight text-ink-2">
                 {state.locale === "zh" ? "AI" : "AI"}
+              </span>
+            ) : mainView === "board" ? (
+              <span className="truncate text-[14px] font-semibold text-ink">
+                {state.locale === "zh" ? "Bot 看板" : "Bot Board"}
               </span>
             ) : isMeetingRoom ? (
               <>
@@ -1154,156 +926,219 @@ export default function App() {
               </>
             ) : (
               <>
+                {activeContact?.avatarURL ? (
+                  <img
+                    src={activeContact.avatarURL}
+                    alt={activeContact.name}
+                    className="size-6 shrink-0 rounded-[6px] object-cover"
+                  />
+                ) : (
+                  <span
+                    className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: `${activeContact?.accentHex ?? "#2563EB"}22`,
+                      color: activeContact?.accentHex ?? "var(--accent)",
+                    }}
+                  >
+                    {(activeContact?.name || state.botName).slice(0, 1)}
+                  </span>
+                )}
                 <span className="truncate text-[14px] font-semibold text-ink">
                   {activeContact?.name || state.botName}
                 </span>
-                <WorkspacePickerMenu
-                  activeWorkspaceID={activeSession?.workspaceID}
-                  activeWorkspaceName={activeSession?.workspaceName}
-                  activeWorkspacePath={activeSession?.workspacePath}
-                  availableWorkspaces={availableWorkspaces}
-                  locale={state.locale}
-                  onSelectWorkspace={(wsID) =>
-                    postToNative("setSessionWorkspace", {
-                      sessionId: state.activeSessionID,
-                      workspaceId: wsID ?? "",
-                    })
-                  }
-                  onCreateWorkspace={(name) =>
-                    postToNative("createWorkspace", {
-                      name,
-                      startSession: false,
-                      assignSessionId: state.activeSessionID,
-                    })
-                  }
-                  onChooseFolder={() =>
-                    postToNative("chooseWorkspaceFolder", {
-                      sessionId: state.activeSessionID,
-                      createNew: false,
-                    })
-                  }
-                  onLinkWorkspaceFolder={(workspaceId) =>
-                    postToNative("chooseWorkspaceFolderForWorkspace", { workspaceId })
-                  }
-                  onUnlinkWorkspaceFolder={(id) =>
-                    postToNative("updateWorkspaceFolder", { id, folderPath: "" })
-                  }
-                />
+                {activeSession?.title &&
+                  activeSession.title !== (activeContact?.name || state.botName) && (
+                    <span className="hidden max-w-[200px] truncate text-[12px] text-ink-3 sm:inline">
+                      · {activeSession.title}
+                    </span>
+                  )}
               </>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {!isNews && !isMeetingRoom && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => postToNative("newTopic")}
-                  className="flex h-8 items-center rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
-                >
-                  {state.locale === "zh" ? "新对话" : "New Chat"}
-                </button>
-                <TopicHistoryMenu
-                  topics={botTopics}
-                  activeSessionID={state.activeSessionID}
-                  locale={state.locale}
-                  onSelectSession={handleSelectSession}
-                  onRenameSession={handleRenameSession}
-                  onDeleteSession={handleDeleteSession}
-                  onTogglePinSession={handleTogglePinSession}
-                />
-                <button
-                  type="button"
-                  onClick={() => postToNative("runAutonomousPatrol")}
-                  title={state.locale === "zh" ? "立即触发智能体团队巡检并汇报" : "Run autonomous patrol"}
-                  className="flex h-8 items-center rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
-                >
-                  {state.locale === "zh" ? "巡检" : "Patrol"}
-                </button>
-                {hasMessages && !state.isStreaming && (
-                  <button
-                    type="button"
-                    onClick={() => postToNative("clearChat")}
-                    className="flex h-8 items-center rounded-[7px] px-2 text-[12.5px] font-medium text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
-                  >
-                    {state.locale === "zh" ? "清空" : "Clear"}
-                  </button>
-                )}
-              </>
+            {!isNews && mainView === "chat" && isMeetingRoom && (
+              <button
+                type="button"
+                data-members-toggle
+                onClick={() => setMembersDrawerOpen((v) => !v)}
+                title={state.locale === "zh" ? "群成员管理" : "Members"}
+                className={`flex h-8 items-center gap-1.5 rounded-[7px] px-2 text-[12.5px] font-medium transition-colors duration-100 ${
+                  membersDrawerOpen
+                    ? "bg-hover-2 text-ink"
+                    : "text-ink-2 hover:bg-hover hover:text-ink"
+                }`}
+              >
+                <span className="flex items-center -space-x-1.5">
+                  {activeMeetingParticipants.slice(0, 4).map((bot) => {
+                    const isActiveBot = bot.status === "thinking" || bot.status === "speaking";
+                    return (
+                      <span
+                        key={bot.id}
+                        className="relative flex size-5 items-center justify-center overflow-hidden rounded-[5px] bg-surface ring-[1.5px] ring-page"
+                        style={
+                          !bot.avatarURL
+                            ? { backgroundColor: `${bot.accentHex}24`, color: bot.accentHex }
+                            : isActiveBot
+                              ? { boxShadow: `0 0 0 1.5px ${bot.accentHex || "var(--accent)"}` }
+                              : undefined
+                        }
+                      >
+                        {bot.avatarURL ? (
+                          <img src={bot.avatarURL} alt={bot.name} className="size-full object-cover" />
+                        ) : (
+                          <span className="text-[10px] font-semibold">{bot.name.slice(0, 1)}</span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </span>
+                <span className="tabular-nums">{activeMeetingParticipants.length}</span>
+              </button>
             )}
 
-            {!isNews && isMeetingRoom && (
-              <>
+            {!isNews && mainView === "chat" && (
+              <div ref={moreMenuRef} className="relative">
                 <button
                   type="button"
-                  data-members-toggle
-                  onClick={() => setMembersDrawerOpen((v) => !v)}
-                  title={state.locale === "zh" ? "群成员管理" : "Members"}
-                  className={`flex h-8 items-center gap-1.5 rounded-[7px] px-2 text-[12.5px] font-medium transition-colors duration-100 ${
-                    membersDrawerOpen
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  title={state.locale === "zh" ? "更多操作" : "More"}
+                  aria-label={state.locale === "zh" ? "更多操作" : "More"}
+                  className={`flex size-8 items-center justify-center rounded-[7px] transition-colors duration-100 ${
+                    moreMenuOpen
                       ? "bg-hover-2 text-ink"
-                      : "text-ink-2 hover:bg-hover hover:text-ink"
+                      : "text-ink-3 hover:bg-hover hover:text-ink"
                   }`}
                 >
-                  <span className="flex items-center -space-x-1.5">
-                    {activeMeetingParticipants.slice(0, 4).map((bot) => {
-                      const isActiveBot = bot.status === "thinking" || bot.status === "speaking";
-                      return (
-                        <span
-                          key={bot.id}
-                          className="relative flex size-5 items-center justify-center overflow-hidden rounded-[5px] bg-surface ring-[1.5px] ring-page"
-                          style={
-                            !bot.avatarURL
-                              ? { backgroundColor: `${bot.accentHex}24`, color: bot.accentHex }
-                              : isActiveBot
-                                ? { boxShadow: `0 0 0 1.5px ${bot.accentHex || "var(--accent)"}` }
-                                : undefined
-                          }
-                        >
-                          {bot.avatarURL ? (
-                            <img src={bot.avatarURL} alt={bot.name} className="size-full object-cover" />
-                          ) : (
-                            <span className="text-[10px] font-semibold">{bot.name.slice(0, 1)}</span>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </span>
-                  <span className="tabular-nums">{activeMeetingParticipants.length}</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="5" cy="12" r="1.8" />
+                    <circle cx="12" cy="12" r="1.8" />
+                    <circle cx="19" cy="12" r="1.8" />
+                  </svg>
                 </button>
-                {(state.meetingRoomMessages?.length ?? 0) > 0 && !state.meetingRoomIsConvening && (
-                  <button
-                    type="button"
-                    onClick={() => postToNative("clearMeetingRoom")}
-                    className="flex h-8 items-center rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
+
+                {moreMenuOpen && (
+                  <div
+                    className="absolute right-0 top-full z-40 mt-1.5 w-[176px] overflow-hidden rounded-[10px] border border-line-2 bg-surface py-1 shadow-overlay"
+                    style={{ backdropFilter: "blur(24px)" }}
                   >
-                    {state.locale === "zh" ? "清空" : "Clear"}
-                  </button>
+                    {!isMeetingRoom ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            postToNative("newBotSession", { botId: activeBotID });
+                          }}
+                          className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                        >
+                          {state.locale === "zh" ? "新建会话" : "New Session"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            postToNative("chooseWorkspaceFolder", {
+                              sessionId: state.activeSessionID,
+                              createNew: false,
+                            });
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                        >
+                          <span>{state.locale === "zh" ? "绑定目录" : "Link Folder"}</span>
+                          {activeSession?.workspacePath && (
+                            <span className="size-1.5 rounded-full bg-green" />
+                          )}
+                        </button>
+                        {hasMessages && !state.isStreaming && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              postToNative("clearChat");
+                            }}
+                            className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                          >
+                            {state.locale === "zh" ? "清空当前会话" : "Clear Session"}
+                          </button>
+                        )}
+                        <div className="my-1 h-px bg-line" />
+                        {confirmDeleteAllBotSessions ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteAllBotSessions(false);
+                              setMoreMenuOpen(false);
+                              postToNative("deleteBotHistory", { botId: activeBotID });
+                            }}
+                            className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] font-medium text-red transition-colors hover:bg-red-tint"
+                          >
+                            {state.locale === "zh" ? "确认删除全部会话" : "Confirm Delete All"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAllBotSessions(true)}
+                            className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] text-ink-3 transition-colors hover:bg-red-tint hover:text-red"
+                          >
+                            {state.locale === "zh" ? "删除全部会话" : "Delete All Sessions"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            handleOpenBotSettings();
+                          }}
+                          className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                        >
+                          {state.locale === "zh" ? "Bot 设置" : "Bot Settings"}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {(state.meetingRoomMessages?.length ?? 0) > 0 && !state.meetingRoomIsConvening && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              postToNative("clearMeetingRoom");
+                            }}
+                            className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                          >
+                            {state.locale === "zh" ? "清空记录" : "Clear Messages"}
+                          </button>
+                        )}
+                        {state.activeMeetingSessionID && (
+                          confirmDissolveGroup ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDissolveGroup(false);
+                                setMoreMenuOpen(false);
+                                postToNative("dissolveMeetingSession", {
+                                  id: state.activeMeetingSessionID,
+                                });
+                              }}
+                              className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] font-medium text-red transition-colors hover:bg-red-tint"
+                            >
+                              {state.locale === "zh" ? "确认解散群聊" : "Confirm Dissolve"}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDissolveGroup(true)}
+                              className="flex w-full items-center px-3 py-1.5 text-left text-[12.5px] text-ink-3 transition-colors hover:bg-red-tint hover:text-red"
+                            >
+                              {state.locale === "zh" ? "解散群聊" : "Dissolve Group"}
+                            </button>
+                          )
+                        )}
+                      </>
+                    )}
+                  </div>
                 )}
-                {state.activeMeetingSessionID && (
-                  confirmDissolveGroup ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmDissolveGroup(false);
-                        postToNative("dissolveMeetingSession", { id: state.activeMeetingSessionID });
-                      }}
-                      onMouseLeave={() => setConfirmDissolveGroup(false)}
-                      className="flex h-8 items-center rounded-[7px] bg-red px-2.5 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90"
-                    >
-                      {state.locale === "zh" ? "确认解散" : "Confirm"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDissolveGroup(true)}
-                      className="flex h-8 items-center rounded-[7px] px-2 text-[12.5px] font-medium text-ink-3 transition-colors duration-100 hover:bg-red-tint hover:text-red"
-                    >
-                      {state.locale === "zh" ? "解散" : "Dissolve"}
-                    </button>
-                  )
-                )}
-              </>
+              </div>
             )}
 
             {isNews && hasMessages && !state.isStreaming && (
@@ -1370,17 +1205,19 @@ export default function App() {
               </>
             )}
 
-            <button
-              type="button"
-              onClick={() => postToNative("openSettings", { target: isNews ? "newsBot" : "bot" })}
-              title={state.locale === "zh" ? "设置" : "Settings"}
-              className="flex size-7.5 items-center justify-center rounded-[7px] text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-            </button>
+            {isNews && (
+              <button
+                type="button"
+                onClick={() => postToNative("openSettings", { target: "newsBot" })}
+                title={state.locale === "zh" ? "设置" : "Settings"}
+                className="flex size-8 items-center justify-center rounded-[7px] text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </button>
+            )}
 
             {!isNews && !state.isDockedPane && (
               <button
@@ -1388,7 +1225,7 @@ export default function App() {
                 onClick={() => postToNative("dismissPanel")}
                 title={state.locale === "zh" ? "关闭悬浮窗" : "Close window"}
                 aria-label={state.locale === "zh" ? "关闭悬浮窗" : "Close window"}
-                className="flex size-7.5 items-center justify-center rounded-[7px] text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
+                className="flex size-8 items-center justify-center rounded-[7px] text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
                   <path d="M18 6L6 18M6 6l12 12" />
@@ -1398,8 +1235,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Background Worker Watchdog Strip (DeepSeek Super-Agent Visibility) */}
-        {!isNews && state.backgroundWorkers && state.backgroundWorkers.length > 0 && (
+        {/* Background Worker Watchdog Strip */}
+        {!isNews && mainView === "chat" && state.backgroundWorkers && state.backgroundWorkers.length > 0 && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface/65 px-4 py-1.5">
             {state.backgroundWorkers.map((worker) => (
               <div
@@ -1448,8 +1285,17 @@ export default function App() {
           </div>
         )}
 
-        {/* Isolated Meeting Room OR Regular Chat Thread */}
-        {isMeetingRoom ? (
+        {/* Bot Board, Meeting Room OR Direct Chat Thread */}
+        {!isNews && mainView === "board" ? (
+          <BotActivityBoard
+            items={state.botActivities ?? []}
+            locale={state.locale}
+            onOpenDirectChat={(botID) => {
+              setMainView("chat");
+              postToNative("openDirectChat", { botId: botID });
+            }}
+          />
+        ) : isMeetingRoom ? (
           <MeetingRoomView
             locale={state.locale}
             activeSessionID={state.activeMeetingSessionID}

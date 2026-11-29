@@ -50,6 +50,7 @@ struct SidebarAppearanceContainerPane: View {
     
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedSubTab: AppearanceSubTab = .theme
+    @State private var subTabDirection: CGFloat = 1
     @Namespace private var subTabNamespace
     
     
@@ -102,10 +103,15 @@ struct SidebarAppearanceContainerPane: View {
                 }
             }
             .id(self.selectedSubTab)
-            .transition(.opacity)
+            .transition(.asymmetric(
+                insertion: .opacity.combined(with: .offset(x: self.subTabDirection * 14)),
+                removal: .opacity.combined(with: .offset(x: -self.subTabDirection * 8))
+            ))
+            .clipped()
         }
         .frame(width: SettingsDesignTokens.detailWidth)
         .frame(maxHeight: .infinity)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: self.selectedSubTab)
         .onAppear {
             self.consumePendingSubTab()
         }
@@ -116,11 +122,16 @@ struct SidebarAppearanceContainerPane: View {
     
     
     private var subTabBar: some View {
-        HStack(spacing: 4) {
+        let isDark = (self.colorScheme == .dark)
+        return HStack(spacing: 4) {
             ForEach(AppearanceSubTab.allCases) { tab in
                 let isSelected = (self.selectedSubTab == tab)
                 Button {
-                    withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.18)) {
+                    let cases = AppearanceSubTab.allCases
+                    let oldIdx = cases.firstIndex(of: self.selectedSubTab) ?? 0
+                    let newIdx = cases.firstIndex(of: tab) ?? 0
+                    self.subTabDirection = (newIdx >= oldIdx) ? 1 : -1
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                         self.selectedSubTab = tab
                     }
                 } label: {
@@ -131,24 +142,32 @@ struct SidebarAppearanceContainerPane: View {
                         .frame(height: 26)
                         .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                    .fill(self.colorScheme == .dark ? Color.white.opacity(0.14) : Color.white)
-                                    .shadow(color: .black.opacity(self.colorScheme == .dark ? 0.20 : 0.06), radius: 1.5, y: 0.5)
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isDark ? Color.white.opacity(0.16) : Color.white)
+                                    .shadow(color: .black.opacity(isDark ? 0.22 : 0.08), radius: 2, y: 0.5)
                                     .matchedGeometryEffect(id: "appearanceSubTabPill", in: self.subTabNamespace)
                             }
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SettingsPressButtonStyle())
                 .pointerStyle(.link)
             }
             Spacer()
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 4)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(self.colorScheme == .dark ? 0.06 : 0.04))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(isDark ? 0.05 : 0.035))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.06), lineWidth: 0.5)
+                )
         )
         .padding(.horizontal, SettingsDesignTokens.contentPadding)
         .padding(.vertical, 10)

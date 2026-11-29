@@ -426,4 +426,39 @@ struct IMConversationTests {
         #expect(manager.activeSessionID.isEmpty)
         #expect(manager.isActive == false)
     }
+    
+    
+    @Test func socialRosterHasSingleWeeklyReportBotAndEveryBotSupportsMultiSubSessions() throws {
+        #expect(AIBotID.weeklyReport.isVisibleInSocialRoster == true)
+        #expect(AIBotID.weeklyReportItem.isVisibleInSocialRoster == false)
+        
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotIMSubSessions-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        
+        let db = CotLocalDatabase(customURL: dir.appending(path: "subsessions.sqlite3"))
+        let botStore = AIBotStore(database: db)
+        #expect(!botStore.allUnifiedBots().contains(where: { $0.id == AIBotID.weeklyReportItem.rawValue }))
+        
+        let manager = CotButlerManager(database: db)
+        let trans1 = manager.startNewSession(forBotID: AIBotID.translate.rawValue)
+        let trans2 = manager.startNewSession(forBotID: AIBotID.translate.rawValue)
+        #expect(trans1.id != trans2.id)
+        #expect(manager.sessions.filter { $0.botID == AIBotID.translate.rawValue }.count == 2)
+        
+        // Delete single sub-session, then delete remaining sub-sessions cleanly.
+        manager.deleteSession(trans1.id)
+        #expect(manager.sessions.filter { $0.botID == AIBotID.translate.rawValue }.count == 1)
+        manager.deleteBotChats(botID: AIBotID.translate.rawValue)
+        #expect(manager.sessions.filter { $0.botID == AIBotID.translate.rawValue }.isEmpty)
+        
+        let translatePrompt = manager.buildDelegatedBotSystemPrompt(
+            for: .translate,
+            workspacePath: nil,
+            userMessage: "你好呀"
+        )
+        #expect(translatePrompt.contains("你好"))
+        #expect(translatePrompt.contains("STICKER") || translatePrompt.contains("表情包"))
+    }
 }

@@ -89,7 +89,7 @@ struct SidebarGeneralSettingsPane: View {
                     .frame(width: SettingsDesignTokens.controlWidth, alignment: .trailing)
                     .onChange(of: self.language) { _, newValue in
                         newValue.apply()
-                        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.20)) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
                             self.isLanguageConfirmationPresented = true
                         }
                     }
@@ -103,7 +103,7 @@ struct SidebarGeneralSettingsPane: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button(AppLanguage.text("稍后", en: "Later")) {
-                            withAnimation(.easeOut(duration: 0.14)) {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                                 self.isLanguageConfirmationPresented = false
                             }
                         }
@@ -117,6 +117,7 @@ struct SidebarGeneralSettingsPane: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 
                 SettingsRowDivider()
@@ -164,7 +165,7 @@ struct SidebarGeneralSettingsPane: View {
             SettingsGroupCard(title: AppLanguage.text("关于版本", en: "Version")) {
                 SettingsItemRow(label: "\(Bundle.main.bundleName) \(Bundle.main.shortVersion) (\(Bundle.main.bundleVersion))") {
                     Button(self.isShowingVersionDetails ? AppLanguage.text("收起", en: "Hide") : AppLanguage.text("详情", en: "Details")) {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                             self.isShowingVersionDetails.toggle()
                         }
                     }
@@ -185,6 +186,7 @@ struct SidebarGeneralSettingsPane: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }

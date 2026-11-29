@@ -342,7 +342,7 @@ struct Round24FeatureTests {
     @Test func settingsWindowLocksSizingOptionsToPreventJumping() throws {
         let controller = SidebarSettingsWindowController()
         let window = try #require(controller.window)
-        #expect(abs(window.contentLayoutRect.width - 780) <= 2)
+        #expect(abs(window.contentLayoutRect.width - SidebarSettingsWindowController.fixedContentSize.width) <= 2)
         if let hosting = window.contentViewController as? NSHostingController<AnyView> {
             #expect(hosting.sizingOptions.isEmpty)
         }

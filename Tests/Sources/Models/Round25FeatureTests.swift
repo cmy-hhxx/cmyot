@@ -35,16 +35,17 @@ struct Round25FeatureTests {
         
         let controller = SidebarSettingsWindowController()
         let window = try #require(controller.window)
+        let expected = SidebarSettingsWindowController.fixedContentSize
         
         #expect(!window.styleMask.contains(.resizable))
         #expect(window.standardWindowButton(.zoomButton)?.isEnabled == false)
-        #expect(abs(window.frame.width - 780) <= 2)
-        #expect(abs(window.frame.height - 560) <= 2)
-        #expect(abs(window.contentLayoutRect.width - 780) <= 2)
-        #expect(abs(window.contentMinSize.width - 780) <= 2)
-        #expect(abs(window.contentMaxSize.width - 780) <= 2)
-        #expect(abs(window.contentMinSize.height - 560) <= 2)
-        #expect(abs(window.contentMaxSize.height - 560) <= 2)
+        #expect(abs(window.frame.width - expected.width) <= 2)
+        #expect(abs(window.frame.height - expected.height) <= 2)
+        #expect(abs(window.contentLayoutRect.width - expected.width) <= 2)
+        #expect(abs(window.contentMinSize.width - expected.width) <= 2)
+        #expect(abs(window.contentMaxSize.width - expected.width) <= 2)
+        #expect(abs(window.contentMinSize.height - expected.height) <= 2)
+        #expect(abs(window.contentMaxSize.height - expected.height) <= 2)
         #expect(window.minSize == window.maxSize)
         
         window.close()

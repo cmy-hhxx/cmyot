@@ -491,7 +491,7 @@ extension ButlerMeetingRoomManager {
         context: MeetingTurnContext,
         stickersUsedInTurn: Int
     ) -> [StickerAsset] {
-        let maxStickers = context.userSentSticker ? 3 : 2
+        let maxStickers = 2
         guard stickersUsedInTurn < maxStickers else { return [] }
         let lastFromThisBot = self.messages.last { $0.role == "bot" && $0.botID == bot.id && $0.status == "done" }
         if !context.userSentSticker, lastFromThisBot?.stickerID != nil {
@@ -538,7 +538,7 @@ extension ButlerMeetingRoomManager {
         stickersUsedInTurn: inout Int,
         botStore: AIBotStore
     ) async -> (botID: String, messageID: String, name: String, text: String)? {
-        let maxStickers = context.userSentSticker ? 3 : 2
+        let maxStickers = 2
         let allowStickerBudget = stickersUsedInTurn < maxStickers
         let parsed = BotReplyDirectiveParser.parse(
             raw: rawReply,

@@ -223,24 +223,7 @@ final class ToolbarButlerBotButtonView: NSView {
         )
         botsSettingsItem.target = self
         menu.addItem(botsSettingsItem)
-        
-        menu.addItem(.separator())
-        
-        let patrolItem = NSMenuItem(
-            title: AppLanguage.text("立即让智能体巡检干活", en: "Run Autonomous Team Patrol Now"),
-            action: #selector(self.triggerAutonomousPatrolNow(_:)),
-            keyEquivalent: ""
-        )
-        patrolItem.target = self
-        menu.addItem(patrolItem)
         return menu
-    }
-    
-    
-    @objc private func triggerAutonomousPatrolNow(_ sender: Any?) {
-        Task { @MainActor in
-            _ = await CotAutonomousAgentEngine.shared.runProactivePatrol(manual: true)
-        }
     }
     
     
@@ -295,9 +278,16 @@ final class ToolbarButlerBotButtonView: NSView {
             CotButlerManager.shared.selectSession(unreadSession.id)
         } else if let active = CotButlerManager.shared.activeSession, active.unreadCount > 0 {
             CotButlerManager.shared.selectSession(active.id)
-        } else if !ButlerMeetingRoomManager.shared.isActive {
-            CotButlerManager.shared.prepareFreshButlerEntryIfNeeded()
         }
+        self.showFloatingPanel()
+    }
+    
+    
+    /// Opens the floating IM panel directly switched to a specific Bot's DM session (e.g., from an IM toast).
+    func openFloatingChat(forBotID botID: String) {
+        ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
+        ButlerMeetingRoomManager.shared.setActive(false)
+        _ = CotButlerManager.shared.openDirectChat(botID: botID)
         self.showFloatingPanel()
     }
     
@@ -648,6 +638,7 @@ struct ButlerCommandHubView: View {
     
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(.documentAppearance) private var documentAppearance
+    @AppStorage(.theme) private var activeThemeName
     @State private var butler = CotButlerManager.shared
     @State private var botStore = AIBotStore.shared
     @State private var database = CotLocalDatabase.shared
@@ -656,6 +647,8 @@ struct ButlerCommandHubView: View {
     @State private var proactiveEngine = CotButlerProactiveEngine.shared
     @State private var meetingRoom = ButlerMeetingRoomManager.shared
     @State private var stickerStore = CotStickerLibraryStore.shared
+    @State private var mediaLibrary = UserMediaLibraryStore.shared
+    @State private var studioPalette = StudioPaletteManager.shared
     @State private var webController = BeautifulAgentWebController()
     @State private var availableModels: [BeautifulAgentModelPayload] = []
     @State private var quotedExcerpt: String? = nil
@@ -672,14 +665,35 @@ struct ButlerCommandHubView: View {
         }
     }
     
+    private var floatingHasCustomBackground: Bool {
+        self.hasCustomBackground || (
+            self.mediaLibrary.boardAssignment(for: .butler) != nil
+            && self.mediaLibrary.boardBackgroundImage(for: .butler) != nil
+        )
+    }
+    
+    private var resolvedEffectiveSurfaceColor: Color {
+        if let surfaceColor {
+            return surfaceColor
+        }
+        let isDark = self.resolvedIsDark
+        if let theme = (try? ThemeManager.shared.setting(name: self.activeThemeName))
+            ?? self.studioPalette.synthesizedTheme(named: self.activeThemeName)
+        {
+            return Color(nsColor: theme.background.color)
+        }
+        return self.studioPalette.tokens(for: nil, themeName: self.activeThemeName, isDark: isDark).canvasTop
+    }
+    
     private func resolvedThemeSurfaces(isDark: Bool) -> (pageHex: String?, canvasHex: String?) {
-        guard self.isDockedPane, let surfaceColor else {
+        let hasBg = self.floatingHasCustomBackground
+        guard self.isDockedPane || hasBg else {
             return (nil, nil)
         }
         let fallbackSRGB = isDark
             ? NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
             : NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 1.0)
-        let srgb = NSColor(surfaceColor).usingColorSpace(.sRGB) ?? fallbackSRGB
+        let srgb = NSColor(self.resolvedEffectiveSurfaceColor).usingColorSpace(.sRGB) ?? fallbackSRGB
         let targetComponent: CGFloat = isDark ? 1.0 : 0.0
         let ratio: CGFloat = isDark ? 0.035 : 0.025
         let blended = NSColor(
@@ -688,7 +702,7 @@ struct ButlerCommandHubView: View {
             blue: srgb.blueComponent * (1 - ratio) + targetComponent * ratio,
             alpha: 1.0
         )
-        if self.hasCustomBackground {
+        if hasBg {
             let pr = Int((srgb.redComponent * 255).rounded())
             let pg = Int((srgb.greenComponent * 255).rounded())
             let pb = Int((srgb.blueComponent * 255).rounded())
@@ -718,6 +732,8 @@ struct ButlerCommandHubView: View {
     
     
     var body: some View {
+        let _ = self.mediaLibrary.revision
+        let _ = self.studioPalette.revision
         BeautifulAgentWebView(
             state: self.buildHostState(),
             controller: self.webController,
@@ -726,6 +742,15 @@ struct ButlerCommandHubView: View {
         )
         .equatable()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if !self.isDockedPane && self.floatingHasCustomBackground {
+                BoardBackgroundBackdropView(
+                    slot: .butler,
+                    baseSurface: self.resolvedEffectiveSurfaceColor,
+                    isDark: self.resolvedIsDark
+                )
+            }
+        }
         .onAppear {
             self.reloadModels()
             self.consumeAnyPendingHandoff()
@@ -1008,6 +1033,7 @@ struct ButlerCommandHubView: View {
         let activeBotID = self.butler.activeSession?.botID ?? AIBotID.butler.rawValue
         let activeBotName = contacts.first(where: { $0.id == activeBotID })?.name ?? self.butler.name
         let totalUnread = self.butler.totalUnreadCount
+        let botActivities = self.buildBotActivities(avatarRev: avatarRev)
         
         return BeautifulAgentHostStatePayload(
             mode: "butler",
@@ -1058,8 +1084,38 @@ struct ButlerCommandHubView: View {
             onlineStickerExpansionEnabled: OnlineStickerSearchService.isAutoExpansionEnabled,
             contacts: contacts,
             activeBotID: activeBotID,
-            totalUnread: totalUnread
+            totalUnread: totalUnread,
+            botActivities: botActivities
         )
+    }
+    
+    
+    private func buildBotActivities(avatarRev: Int) -> [BeautifulAgentBotActivityPayload] {
+        let tasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+        var latestByBot: [String: CotLocalDatabase.AutonomousTaskRow] = [:]
+        for task in tasks where latestByBot[task.botID] == nil {
+            latestByBot[task.botID] = task
+        }
+        return self.botStore.allUnifiedBots(includeDisabled: false).map { bot in
+            let task = latestByBot[bot.id]
+            let sessionCount = self.butler.sessions.filter { $0.botID == bot.id }.count
+            let recentAction = task?.title ?? AppLanguage.text("待命中", en: "Standby")
+            let recentDetail = task?.detail ?? bot.roleLabel
+            return BeautifulAgentBotActivityPayload(
+                id: "act:\(bot.id)",
+                botID: bot.id,
+                botName: bot.name,
+                botAvatarURL: CotMediaSchemeHandler.botAvatarURLString(botID: bot.id, revision: avatarRev),
+                botAccentHex: bot.accentHex,
+                moodLabel: bot.emotion.mood.displayLabel,
+                roleLabel: bot.roleLabel,
+                recentAction: recentAction,
+                recentDetail: recentDetail,
+                updatedAtMs: task.map { $0.createdAt.timeIntervalSince1970 * 1000 },
+                sessionCount: sessionCount,
+                reportedToButler: task != nil && bot.id != AIBotID.butler.rawValue
+            )
+        }
     }
     
     
@@ -1165,7 +1221,6 @@ struct ButlerCommandHubView: View {
             .summarize,
             .explain,
             .weeklyReport,
-            .weeklyReportItem,
             .interactiveChart,
             .organizeAndMerge,
             .ocrPolish,
@@ -1517,15 +1572,17 @@ struct ButlerCommandHubView: View {
         }
         cb.onOpenDirectChat = { botID in
             self.meetingRoom.setActive(false)
-            let session = self.butler.openDirectChat(botID: botID)
-            if botID == AIBotID.butler.rawValue && session.unreadCount == 0 {
-                self.butler.prepareFreshButlerEntryIfNeeded()
-            }
+            _ = self.butler.openDirectChat(botID: botID)
             self.webController.focusComposer()
         }
         cb.onNewTopic = {
             self.meetingRoom.setActive(false)
             self.butler.startNewTopic()
+            self.webController.focusComposer()
+        }
+        cb.onNewBotSession = { botID in
+            self.meetingRoom.setActive(false)
+            _ = self.butler.startNewSession(forBotID: botID)
             self.webController.focusComposer()
         }
         cb.onCreateGroupSession = { title, participantIDs in

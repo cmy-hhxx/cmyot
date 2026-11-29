@@ -41,8 +41,9 @@ struct Round30FeatureTests {
         RunLoop.current.run(until: Date().addingTimeInterval(0.30))
         contentView.layoutSubtreeIfNeeded()
         
-        #expect(abs(contentView.bounds.width - 780) <= 1)
-        #expect(abs(contentView.bounds.height - 560) <= 1)
+        let expected = SidebarSettingsWindowController.fixedContentSize
+        #expect(abs(contentView.bounds.width - expected.width) <= 1)
+        #expect(abs(contentView.bounds.height - expected.height) <= 1)
         
         // Every non-scrolled interactive AppKit control (including bottom-right HelpLink NSButton
         // and top search NSTextField) must lie comfortably inside the [0, 560] window bounds.

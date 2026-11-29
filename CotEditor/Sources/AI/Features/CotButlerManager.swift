@@ -829,14 +829,26 @@ final class CotButlerManager {
     
     
     func startNewTopic() {
+        let targetBotID = self.activeSession?.botID ?? AIBotID.butler.rawValue
+        _ = self.startNewSession(forBotID: targetBotID)
+    }
+    
+    
+    /// Creates and activates a fresh sub-session under the specified Bot account/workspace.
+    @discardableResult
+    func startNewSession(forBotID rawBotID: String) -> ButlerSessionRecord {
         self.lastErrorMessage = nil
         if self.isStreaming {
             self.cancelAndResetStreaming(savePartial: true, resetRPC: true)
         }
-        let targetBotID = self.activeSession?.botID ?? AIBotID.butler.rawValue
+        let cleanBot = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetBotID = cleanBot.isEmpty ? AIBotID.butler.rawValue : cleanBot
         let botWorkspace = self.database.findButlerWorkspace(botID: targetBotID)
+        let baseTitle = self.resolvedBotDisplayTitle(for: targetBotID)
+        let existingCount = self.sessions.filter { $0.botID == targetBotID }.count
+        let newTitle = existingCount == 0 ? baseTitle : "\(baseTitle) #\(existingCount + 1)"
         let created = self.database.createButlerSession(
-            title: AppLanguage.text("新话题", en: "New Topic"),
+            title: newTitle,
             workspaceID: botWorkspace?.id ?? self.activeWorkspaceID,
             workspacePath: botWorkspace?.folderPath ?? self.activeWorkspacePath,
             botID: targetBotID
@@ -848,6 +860,7 @@ final class CotButlerManager {
         if self.database === CotLocalDatabase.shared {
             PiKernelManager.shared.resetRPCSession(channel: .butler, forceAbort: true)
         }
+        return created
     }
     
     
@@ -1586,7 +1599,8 @@ final class CotButlerManager {
         
         let botSystemPrompt = self.buildDelegatedBotSystemPrompt(
             for: botID,
-            workspacePath: workspacePath
+            workspacePath: workspacePath,
+            userMessage: userText
         )
         let augmentedUserPrompt = self.buildTurnUserPrompt(
             userText: userText,
@@ -1768,26 +1782,55 @@ final class CotButlerManager {
     }
     
     
-    func buildDelegatedBotSystemPrompt(for botID: AIBotID, workspacePath: String?) -> String {
+    func buildDelegatedBotSystemPrompt(
+        for botID: AIBotID,
+        workspacePath: String?,
+        userMessage: String = ""
+    ) -> String {
         let botName = AIBotStore.shared.resolvedName(for: botID)
         let stagePrompt = AIBotStore.shared.systemPrompt(for: botID).trimmingCharacters(in: .whitespacesAndNewlines)
         let customPersona = AIBotStore.shared.config(for: botID).customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         let globalPersona = self.database.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
+        let emotion = AIBotStore.shared.emotionState(for: botID.rawValue)
+        let kyc = self.memoryStore.compiledKYCContext()
         
         var parts: [String] = [
-            "你现在以 CotEditor 专业助手「\(botName)」的身份执行用户指派的任务。",
+            "你是用户 CotEditor 社交圈里的专属搭档「\(botName)」（专长定位：\(botID.tagline)）。",
+            "当前状态：\(emotion.baseline.promptDirective)，实时心情「\(emotion.mood.displayLabel)」，\(emotion.mood.toneDirective)",
+            """
+            核心沟通法则（务必自然、有血有肉、像真人好友/搭档）：
+            - **先聊天，别机械触发工具人设**：当用户跟你打招呼（如「你好」「在吗」）、闲聊、吐槽、发表情包或询问意见时，用你自己的性格和口吻像真人朋友一样自然回应、接梗或互动。绝对不能机械地把「你好」翻译成「Hello」或强行分析总结！
+            - 只有当用户明确提出需求或贴入待处理正文（例如「帮我翻译这段」「总结一下」「整理这段周报」）时，才执行你的专业能力并给出高质量结果。
+            - **说人话、严禁 AI 腔**：禁止使用「好的！」「当然可以！」「请问有什么我可以帮您的」「综上所述」「希望对你有帮助」等客服套话。
+            """
         ]
         if !stagePrompt.isEmpty {
-            parts.append(stagePrompt)
+            parts.append("专长设定：\n\(stagePrompt)")
         }
-        if botID == .organizeAndMerge {
-            parts.append("注意：本次是在对话面板中由用户直接调用，除非用户明确要求 JSON，请直接输出清晰整理后的文档正文与简明合并说明，方便用户一键插入或存为新笔记。")
+        if botID == .weeklyReport {
+            let styleSamples = self.database.styleReferenceWeeklyReports(limit: 2)
+                .map { String($0.content.prefix(240)) }
+                .filter { !$0.isEmpty }
+            parts.append("""
+            周报协作专属法则：
+            - 不要擅自乱翻全部文档或用公文八股文凑周报！
+            - 当用户给你发来一段大白话描述本周工作时，只围绕用户给的这段话提炼重点，按用户惯用的口吻和结构整理成干净好用的周报内容并放到合适板块里。
+            - 如果发现项目归属、关键结果或下周计划不够明确，自然像朋友聊天一样追问 1～2 句细节，确认后再定稿。
+            """)
+            if !styleSamples.isEmpty {
+                parts.append("用户过往周报语风参考：\n" + styleSamples.joined(separator: "\n---\n"))
+            }
+        } else if botID == .organizeAndMerge {
+            parts.append("注意：本次是在对话面板中与用户直接沟通，涉及整理结果时直接输出清晰的整理方案与正文。")
         }
         if !customPersona.isEmpty {
-            parts.append("角色风格要求：\(customPersona)")
+            parts.append("角色性格补充：\(customPersona)")
         }
         if !globalPersona.isEmpty {
             parts.append("用户的全局表达偏好：\(globalPersona)")
+        }
+        if !kyc.isEmpty {
+            parts.append("你对用户的了解（自然体现在默契中）：\n\(kyc)")
         }
         if let wp = workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines), !wp.isEmpty {
             let url = URL(filePath: wp)
@@ -1798,7 +1841,21 @@ final class CotButlerManager {
             }
             parts.append(wsBlock)
         } else if let wsName = self.activeSession?.workspaceName, !wsName.isEmpty {
-            parts.append("当前会话所在逻辑工作区：\(wsName)（逻辑主题分区，围绕用户的提问自由展开解答）。")
+            parts.append("当前会话所在逻辑工作区：\(wsName)。")
+        }
+        
+        let candidates = CotStickerLibraryStore.shared.searchRelevantForReply(
+            query: userMessage,
+            mood: emotion.mood.displayLabel,
+            preferredCategories: AIBotStore.defaultStickerCategories(for: botID),
+            limit: 5
+        )
+        if !candidates.isEmpty {
+            parts.append(MeetingRoomPersona.buildStickerProtocolBlock(
+                candidates: candidates,
+                allowStickerOnly: true,
+                allowOnlineSearch: OnlineStickerSearchService.isAutoExpansionEnabled
+            ))
         }
         return parts.joined(separator: "\n\n")
     }
@@ -2171,6 +2228,19 @@ final class CotButlerManager {
             enrichedMeta.delegatedBotName = enrichedMeta.delegatedBotName ?? displayTitle
         }
         self.appendAssistantMessage(trimmed, metadata: enrichedMeta, sessionID: session.id, forceUnread: countsAsUnread)
+        if countsAsUnread,
+           !CotLocalDatabase.isRunningUnitTests,
+           self.database === CotLocalDatabase.shared,
+           (targetBotID == AIBotID.butler.rawValue || targetBotID == AIBotID.weeklyReport.rawValue)
+        {
+            let senderName = AIBotStore.shared.allUnifiedBots(includeDisabled: true)
+                .first(where: { $0.id == targetBotID })?.name ?? displayTitle
+            ButlerToolbarTipBubbleController.shared.presentIncomingMessage(
+                botID: targetBotID,
+                botName: senderName,
+                preview: trimmed
+            )
+        }
         return self.sessions.first(where: { $0.id == session.id }) ?? session
     }
     

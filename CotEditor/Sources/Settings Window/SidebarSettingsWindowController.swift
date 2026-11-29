@@ -60,33 +60,60 @@ enum SidebarSettingsItem: String, CaseIterable, Identifiable, Sendable {
     
     var symbolName: String {
         switch self {
-            case .profile: "person.crop.circle"
-            case .general: "gearshape"
-            case .appearance: "paintpalette"
+            case .profile: "person.crop.circle.fill"
+            case .general: "gearshape.fill"
+            case .appearance: "circle.lefthalf.filled"
             case .typography: "textformat"
             case .editing: "pencil.line"
             case .models: "network"
-            case .bots: "bubble.left.and.bubble.right"
-            case .memory: "book.closed"
-            case .scheduledTasks: "clock"
+            case .bots: "bubble.left.and.bubble.right.fill"
+            case .memory: "book.closed.fill"
+            case .scheduledTasks: "clock.fill"
             case .keyBindings: "command"
-            case .pass: "lanyardcard"
+            case .pass: "person.badge.key.fill"
+        }
+    }
+    
+    var iconGradient: (top: Color, bottom: Color) {
+        switch self {
+            case .profile: (Color(red: 0.23, green: 0.62, blue: 1.00), Color(red: 0.00, green: 0.48, blue: 1.00))
+            case .general: (Color(red: 0.62, green: 0.64, blue: 0.68), Color(red: 0.46, green: 0.48, blue: 0.53))
+            case .appearance: (Color(red: 0.24, green: 0.24, blue: 0.26), Color(red: 0.09, green: 0.09, blue: 0.11))
+            case .typography: (Color(red: 0.22, green: 0.82, blue: 0.97), Color(red: 0.04, green: 0.61, blue: 0.91))
+            case .editing: (Color(red: 0.18, green: 0.58, blue: 1.00), Color(red: 0.00, green: 0.43, blue: 0.90))
+            case .models: (Color(red: 0.24, green: 0.85, blue: 0.40), Color(red: 0.13, green: 0.71, blue: 0.29))
+            case .bots: (Color(red: 0.31, green: 0.55, blue: 1.00), Color(red: 0.15, green: 0.39, blue: 0.92))
+            case .memory: (Color(red: 0.48, green: 0.45, blue: 1.00), Color(red: 0.34, green: 0.31, blue: 0.86))
+            case .scheduledTasks: (Color(red: 1.00, green: 0.38, blue: 0.35), Color(red: 0.93, green: 0.21, blue: 0.17))
+            case .keyBindings: (Color(red: 0.56, green: 0.58, blue: 0.63), Color(red: 0.41, green: 0.43, blue: 0.48))
+            case .pass: (Color(red: 0.13, green: 0.57, blue: 1.00), Color(red: 0.00, green: 0.40, blue: 0.90))
         }
     }
     
     var badgeColor: Color {
+        self.iconGradient.bottom
+    }
+    
+    var sidebarDisplayTitle: String {
         switch self {
-            case .profile: Color(red: 0.24, green: 0.54, blue: 0.86)
-            case .general: Color(red: 0.56, green: 0.56, blue: 0.58)
-            case .appearance: Color(red: 0.44, green: 0.36, blue: 0.70)
-            case .typography: Color(red: 0.25, green: 0.48, blue: 0.92)
-            case .editing: Color(red: 0.04, green: 0.52, blue: 1.00)
-            case .models: Color(red: 0.06, green: 0.72, blue: 0.51)
-            case .bots: Color(red: 0.84, green: 0.22, blue: 0.26)
-            case .memory: Color(red: 0.35, green: 0.42, blue: 0.92)
-            case .scheduledTasks: Color(red: 0.08, green: 0.56, blue: 0.94)
-            case .keyBindings: Color(red: 0.69, green: 0.32, blue: 0.87)
-            case .pass: Color(red: 0.08, green: 0.72, blue: 0.65)
+            case .bots: AppLanguage.text("智能体团队", en: "AI Team")
+            default: self.title
+        }
+    }
+    
+    var searchKeywords: [String] {
+        switch self {
+            case .profile: ["个人", "账户", "头像", "备份", "导出", "导入", "清除", "profile", "account", "backup"]
+            case .general: ["通用", "语言", "启动", "文档库", "版本", "自动保存", "general", "language"]
+            case .appearance: ["外观", "配色", "主题", "壁纸", "图标", "素材", "动效", "appearance", "theme", "wallpaper"]
+            case .typography: ["字体", "字号", "行高", "排版", "font", "typography"]
+            case .editing: ["编辑", "缩进", "补全", "换行", "vim", "editing", "indent"]
+            case .models: ["api", "网关", "模型", "密钥", "订阅", "gateway", "model", "key"]
+            case .bots: ["智能体", "团队", "总管", "bot", "bots", "butler", "agent"]
+            case .memory: ["记忆", "星图", "画像", "kyc", "memory", "starmap"]
+            case .scheduledTasks: ["定时", "任务", "周报", "整理", "巡检", "schedule", "cron"]
+            case .keyBindings: ["快捷键", "键盘", "热键", "shortcut", "keybinding"]
+            case .pass: ["通行证", "授权", "许可", "pass", "license"]
         }
     }
     
@@ -131,7 +158,7 @@ private final class SidebarSettingsWindow: NSWindow {
 final class SidebarSettingsWindowController: NSWindowController {
     
     /// Optimal macOS System Settings–proportioned fixed window size (non-resizable).
-    static let fixedContentSize = NSSize(width: 780, height: 560)
+    static let fixedContentSize = NSSize(width: 820, height: SettingsDesignTokens.windowHeight)
     
     private let state = SidebarSettingsState()
     
@@ -228,10 +255,13 @@ private struct SidebarSettingsRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(.documentAppearance) private var documentAppearance
     @State private var studioPalette = StudioPaletteManager.shared
+    @State private var userProfile = UserProfileManager.shared
     @State private var dbStatusMessage: String?
     @State private var isMigratingDatabase: Bool = false
     @State private var databaseRefreshRevision: Int = 0
     @State private var hoveredItem: SidebarSettingsItem?
+    @State private var searchQuery: String = ""
+    @State private var navigationDirection: CGFloat = 1
     @Namespace private var sidebarSelectionNamespace
     
     
@@ -248,6 +278,26 @@ private struct SidebarSettingsRootView: View {
         return isDark
             ? Color(red: 0.141, green: 0.141, blue: 0.149)
             : Color(red: 0.961, green: 0.961, blue: 0.969)
+    }
+    
+    private var filteredSearchItems: [SidebarSettingsItem] {
+        let needle = self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return [] }
+        return SidebarSettingsItem.allCases.filter { item in
+            item.title.lowercased().contains(needle)
+            || item.sidebarDisplayTitle.lowercased().contains(needle)
+            || item.searchKeywords.contains(where: { $0.lowercased().contains(needle) })
+        }
+    }
+    
+    private func selectItem(_ item: SidebarSettingsItem) {
+        let all = SidebarSettingsItem.allCases
+        let oldIdx = all.firstIndex(of: self.state.selectedItem) ?? 0
+        let newIdx = all.firstIndex(of: item) ?? 0
+        self.navigationDirection = (newIdx >= oldIdx) ? 1 : -1
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            self.state.selectedItem = item
+        }
     }
     
     
@@ -283,31 +333,194 @@ private struct SidebarSettingsRootView: View {
                 .ignoresSafeArea()
             
             VStack(alignment: .leading, spacing: 0) {
-                Spacer().frame(height: 38)
+                Spacer().frame(height: 36)
+                
+                self.sidebarSearchField(isDark: isDark)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
                 
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(Array(SettingsDesignTokens.sidebarClusters.enumerated()), id: \.offset) { clusterIdx, cluster in
-                            if clusterIdx > 0 {
-                                Rectangle()
-                                    .fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
-                                    .frame(height: 0.5)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                self.profileHeroRow(isDark: isDark, accent: accent, onAccent: onAccent)
+                                self.teamQuickRow(isDark: isDark, accent: accent, onAccent: onAccent)
                             }
-                            VStack(alignment: .leading, spacing: 2) {
-                                ForEach(cluster) { item in
-                                    self.sidebarRow(item, isDark: isDark, accent: accent, onAccent: onAccent)
+                            
+                            ForEach(Array(SettingsDesignTokens.sidebarClusters.enumerated()), id: \.offset) { _, cluster in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(cluster) { item in
+                                        self.sidebarRow(item, isDark: isDark, accent: accent, onAccent: onAccent)
+                                    }
+                                }
+                            }
+                        } else {
+                            let matches = self.filteredSearchItems
+                            if matches.isEmpty {
+                                Text(AppLanguage.text("无匹配设置", en: "No Matching Settings"))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.top, 28)
+                            } else {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(matches) { item in
+                                        self.sidebarRow(item, isDark: isDark, accent: accent, onAccent: onAccent)
+                                    }
                                 }
                             }
                         }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 16)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.86), value: self.searchQuery)
                 }
             }
         }
         .frame(width: SettingsDesignTokens.sidebarWidth)
+    }
+    
+    
+    private func sidebarSearchField(isDark: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            
+            TextField(AppLanguage.text("搜索", en: "Search"), text: self.$searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .onSubmit {
+                    if let first = self.filteredSearchItems.first {
+                        self.selectItem(first)
+                    }
+                }
+            
+            if !self.searchQuery.isEmpty {
+                Button {
+                    self.searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.06), lineWidth: 0.5)
+                )
+        )
+    }
+    
+    
+    private func profileHeroRow(isDark: Bool, accent: Color, onAccent: Color) -> some View {
+        let item = SidebarSettingsItem.profile
+        let isSelected = (self.state.selectedItem == item)
+        let isHovered = (self.hoveredItem == item)
+        let profile = self.userProfile.activeProfile
+        
+        return Button {
+            self.selectItem(item)
+        } label: {
+            HStack(spacing: 10) {
+                UserAvatarCircleView(profile: profile, size: 38)
+                
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(profile.displayName)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isSelected ? onAccent : Color.primary)
+                        .lineLimit(1)
+                    Text(AppLanguage.text("本地账户", en: "Local Account"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? onAccent.opacity(0.85) : Color.secondary)
+                        .lineLimit(1)
+                }
+                
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background {
+                self.sidebarSelectionPill(isSelected: isSelected, isHovered: isHovered, isDark: isDark, accent: accent, cornerRadius: 10)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SettingsPressButtonStyle())
+        .onHover { hovering in
+            self.hoveredItem = hovering ? item : (self.hoveredItem == item ? nil : self.hoveredItem)
+        }
+    }
+    
+    
+    private func teamQuickRow(isDark: Bool, accent: Color, onAccent: Color) -> some View {
+        let item = SidebarSettingsItem.bots
+        let isSelected = (self.state.selectedItem == item)
+        let isHovered = (self.hoveredItem == item)
+        
+        return Button {
+            self.selectItem(item)
+        } label: {
+            HStack(spacing: 9) {
+                SettingsSidebarTeamAvatarsView(isSelected: isSelected)
+                
+                Text(item.sidebarDisplayTitle)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? onAccent : Color.primary)
+                    .lineLimit(1)
+                
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 32)
+            .background {
+                self.sidebarSelectionPill(isSelected: isSelected, isHovered: isHovered, isDark: isDark, accent: accent, cornerRadius: 8)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SettingsPressButtonStyle())
+        .onHover { hovering in
+            self.hoveredItem = hovering ? item : (self.hoveredItem == item ? nil : self.hoveredItem)
+        }
+    }
+    
+    
+    @ViewBuilder
+    private func sidebarSelectionPill(
+        isSelected: Bool,
+        isHovered: Bool,
+        isDark: Bool,
+        accent: Color,
+        cornerRadius: CGFloat
+    ) -> some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            accent.opacity(isDark ? 0.90 : 0.96),
+                            accent.opacity(isDark ? 0.78 : 0.86),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.25 : 0.08), radius: 2, y: 1)
+                .matchedGeometryEffect(id: "sidebarActiveTab", in: self.sidebarSelectionNamespace)
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.045))
+        }
     }
     
     
@@ -316,28 +529,7 @@ private struct SidebarSettingsRootView: View {
             self.contentBackground.ignoresSafeArea()
             
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    SettingsSquircleBadge(
-                        symbolName: self.state.selectedItem.symbolName,
-                        color: self.state.selectedItem.badgeColor,
-                        size: 22
-                    )
-                    Text(self.state.selectedItem.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .contentTransition(.interpolate)
-                    
-                    Spacer()
-                    
-                    if let dbStatusMessage = self.dbStatusMessage {
-                        Text(dbStatusMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .transition(.opacity)
-                    }
-                }
-                .padding(.horizontal, SettingsDesignTokens.contentPadding + SettingsDesignTokens.cardHorizontalInset)
-                .frame(height: 52)
+                self.detailHeader(isDark: isDark)
                 
                 Rectangle()
                     .fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.07))
@@ -368,14 +560,50 @@ private struct SidebarSettingsRootView: View {
                 }
                 .id(self.state.selectedItem)
                 .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 4)),
-                    removal: .opacity
+                    insertion: .opacity.combined(with: .offset(y: self.navigationDirection * 10)),
+                    removal: .opacity.combined(with: .offset(y: -self.navigationDirection * 6))
                 ))
+                .clipped()
             }
         }
         .frame(width: SettingsDesignTokens.detailWidth)
         .frame(maxHeight: .infinity)
-        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.20), value: self.state.selectedItem)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: self.state.selectedItem)
+    }
+    
+    
+    private func detailHeader(isDark: Bool) -> some View {
+        let gradient = self.state.selectedItem.iconGradient
+        return HStack(spacing: 10) {
+            SettingsSquircleBadge(
+                symbolName: self.state.selectedItem.symbolName,
+                topColor: gradient.top,
+                bottomColor: gradient.bottom,
+                size: 24,
+                isSelected: true
+            )
+            .symbolEffect(.bounce.byLayer, value: self.state.selectedItem)
+            
+            Text(self.state.selectedItem.title)
+                .font(.system(size: 16, weight: .semibold))
+                .contentTransition(.interpolate)
+            
+            Spacer()
+            
+            if let dbStatusMessage = self.dbStatusMessage {
+                Text(dbStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(isDark ? 0.08 : 0.05), in: Capsule())
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .padding(.horizontal, SettingsDesignTokens.contentPadding + SettingsDesignTokens.cardHorizontalInset)
+        .frame(height: 54)
+        .background(.ultraThinMaterial)
+        .background(self.contentBackground.opacity(0.65))
     }
     
     
@@ -383,17 +611,17 @@ private struct SidebarSettingsRootView: View {
     private func sidebarRow(_ item: SidebarSettingsItem, isDark: Bool, accent: Color, onAccent: Color) -> some View {
         let isSelected = (self.state.selectedItem == item)
         let isHovered = (self.hoveredItem == item)
+        let gradient = item.iconGradient
         
         Button {
-            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.20)) {
-                self.state.selectedItem = item
-            }
+            self.selectItem(item)
         } label: {
             HStack(spacing: 9) {
                 SettingsSquircleBadge(
                     symbolName: item.symbolName,
-                    color: item.badgeColor,
-                    size: 20,
+                    topColor: gradient.top,
+                    bottomColor: gradient.bottom,
+                    size: 22,
                     isSelected: isSelected
                 )
                 
@@ -407,18 +635,11 @@ private struct SidebarSettingsRootView: View {
             .padding(.horizontal, 8)
             .frame(minHeight: 30)
             .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(accent.opacity(isDark ? 0.84 : 0.90))
-                        .matchedGeometryEffect(id: "sidebarActiveTab", in: self.sidebarSelectionNamespace)
-                } else if isHovered {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                }
+                self.sidebarSelectionPill(isSelected: isSelected, isHovered: isHovered, isDark: isDark, accent: accent, cornerRadius: 8)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SettingsPressButtonStyle())
         .onHover { hovering in
             self.hoveredItem = hovering ? item : (self.hoveredItem == item ? nil : self.hoveredItem)
         }

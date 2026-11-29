@@ -523,51 +523,13 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     }
     
     
-    /// Converts a raw model identifier into a concise, 100% Chinese display label.
+    /// Preserves actual model brand identifiers (DeepSeek, GLM, Claude, etc.) while stripping provider prefixes.
     nonisolated static func chineseModelDisplayName(_ rawModel: String) -> String {
         
         let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "主力模型" }
+        guard !trimmed.isEmpty else { return "默认模型" }
         let tail = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
-        let lower = tail.lowercased()
-        
-        let family: String = if lower.contains("deepseek") {
-            "深度求索"
-        } else if lower.contains("claude") {
-            "克劳德"
-        } else if lower.contains("gemini") {
-            "双子座"
-        } else if lower.contains("gpt") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") {
-            "通用大模型"
-        } else if lower.contains("glm") || lower.contains("chatglm") {
-            "智谱清言"
-        } else if lower.contains("qwen") {
-            "通义千问"
-        } else if lower.contains("kimi") || lower.contains("moonshot") {
-            "月之暗面"
-        } else if lower.contains("minimax") {
-            "稀宇模型"
-        } else if lower.contains("doubao") {
-            "豆包模型"
-        } else if lower.contains("llama") || lower.contains("ollama") || lower.contains("mistral") {
-            "本地模型"
-        } else if lower.range(of: "[A-Za-z]", options: .regularExpression) == nil {
-            tail
-        } else {
-            "主力模型"
-        }
-        
-        let tier: String? = if lower.contains("reasoner") || lower.contains("-r1") || lower.contains("thinking") {
-            "推理"
-        } else if lower.contains("flash") || lower.contains("mini") || lower.contains("haiku") || lower.contains("lite") {
-            "轻量"
-        } else if lower.contains("opus") || lower.contains("pro") || lower.contains("max") {
-            "旗舰"
-        } else {
-            nil
-        }
-        
-        return tier.map { "\(family)·\($0)" } ?? family
+        return tail.isEmpty ? "默认模型" : tail
     }
     
     

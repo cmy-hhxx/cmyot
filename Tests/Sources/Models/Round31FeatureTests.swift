@@ -78,7 +78,7 @@ struct Round31FeatureTests {
     
     @Test func settingsRenamedToAPIGatewayAndBotsWithoutGijinkaLabelsAndWithBundledHDAssets() {
         #expect(SidebarSettingsItem.models.title == AppLanguage.text("API 网关", en: "API Gateway"))
-        #expect(SidebarSettingsItem.bots.title == "Bots")
+        #expect(SidebarSettingsItem.bots.title == AppLanguage.text("智能体", en: "Bots"))
         
         for character in AIGijinkaCharacter.allCharacters {
             #expect(character.name.contains("娘") == false, "Unexpected label in character name: \(character.name)")

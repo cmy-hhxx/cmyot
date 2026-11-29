@@ -166,4 +166,29 @@ struct ProactiveDispatchTests {
         let lastMeta = CotButlerManager.decodeMetadata(from: msgs.last?.actionsJSON ?? "")
         #expect(lastMeta.workReport?.deliverables.count == reports[0].deliverables.count)
     }
+    
+    
+    @MainActor
+    @Test func subordinateBotsLogToBotBoardWithoutDirectUserDMInterruption() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotSubordinateHierarchy-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        
+        let db = CotLocalDatabase(customURL: dir.appending(path: "hierarchy.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let botStore = AIBotStore(database: db)
+        let engine = CotAutonomousAgentEngine(database: db)
+        
+        let reports = await engine.runProactivePatrol(
+            manual: true,
+            onlyBotID: AIBotID.organizeAndMerge.rawValue,
+            botStore: botStore,
+            butlerManager: butler
+        )
+        #expect(reports.count == 1)
+        // Logged to Bot 看板 (`autonomous_agent_tasks`), but never pushes unsolicited DM into user's inbox.
+        #expect(db.fetchRecentAutonomousTasks(limit: 10).contains(where: { $0.botID == AIBotID.organizeAndMerge.rawValue }))
+        #expect(!butler.sessions.contains(where: { $0.botID == AIBotID.organizeAndMerge.rawValue }))
+    }
 }
