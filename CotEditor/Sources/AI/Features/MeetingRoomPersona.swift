@@ -149,6 +149,92 @@ nonisolated enum BotReplyDirectiveParser {
 }
 
 
+/// Pure content-first document title resolver so Bots report meaningful document names
+/// or direct content topics, never whimsical placeholder names (e.g. "听歌的独角兽").
+nonisolated enum DocumentReportTitleResolver {
+    
+    private static let knownExtensions: Set<String> = [
+        "md", "txt", "markdown", "rtf", "json", "swift", "py", "ts", "js", "html", "css", "yaml", "yml",
+    ]
+    
+    private static let leadingMarkerRegex = try! NSRegularExpression(pattern: #"^[#*\->\s]+"#)
+    
+    
+    static func normalizedTitleStem(_ rawTitle: String) -> String {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let ext = (trimmed as NSString).pathExtension.lowercased()
+        if Self.knownExtensions.contains(ext) {
+            return (trimmed as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+    
+    
+    static func isWhimsicalOrGenericTitle(_ rawTitle: String, hasFilePath: Bool = false) -> Bool {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let stem = Self.normalizedTitleStem(trimmed)
+        return GeneratedDocumentName.isGeneratedName(trimmed)
+            || (!stem.isEmpty && GeneratedDocumentName.isGeneratedName(stem))
+            || DocumentCenterAgentOrganizer.isGenericUntitled(trimmed, hasFilePath: hasFilePath)
+    }
+    
+    
+    static func contentTopic(from content: String, maxLength: Int = 22) -> String {
+        let lines = content
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let derived = DocumentCenterAgentOrganizer.deriveTitleFromExcerpt(String(content.prefix(320))) {
+            let clean = derived.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                return clean.count > maxLength ? String(clean.prefix(maxLength)) + "…" : clean
+            }
+        }
+        for line in lines {
+            let range = NSRange(line.startIndex..<line.endIndex, in: line)
+            let stripped = Self.leadingMarkerRegex
+                .stringByReplacingMatches(in: line, range: range, withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty {
+                return stripped.count > maxLength ? String(stripped.prefix(maxLength)) + "…" : stripped
+            }
+        }
+        return ""
+    }
+    
+    
+    static func reportLabel(
+        title: String,
+        content: String,
+        hasFilePath: Bool = false,
+        fallback: String = "近期笔记"
+    ) -> String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !Self.isWhimsicalOrGenericTitle(cleanTitle, hasFilePath: hasFilePath) {
+            return cleanTitle
+        }
+        let topic = Self.contentTopic(from: content)
+        return topic.isEmpty ? fallback : topic
+    }
+    
+    
+    static func sanitizeContextTitle(
+        _ title: String?,
+        content: String? = nil,
+        hasFilePath: Bool = false
+    ) -> String? {
+        let cleanTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty && !Self.isWhimsicalOrGenericTitle(cleanTitle, hasFilePath: hasFilePath) {
+            return cleanTitle
+        }
+        let topic = Self.contentTopic(from: content ?? "")
+        return topic.isEmpty ? nil : topic
+    }
+}
+
+
 /// Builds factual, whimsical-title-free today work digests and selects capable speakers
 /// so Bots talk about actual work content instead of reciting placeholder names or parroting.
 nonisolated enum MeetingWorkEvidenceBuilder {
@@ -162,8 +248,7 @@ nonisolated enum MeetingWorkEvidenceBuilder {
     
     
     static func isPlaceholderTitle(_ title: String, hasFilePath: Bool) -> Bool {
-        GeneratedDocumentName.isGeneratedName(title)
-            || DocumentCenterAgentOrganizer.isGenericUntitled(title, hasFilePath: hasFilePath)
+        DocumentReportTitleResolver.isWhimsicalOrGenericTitle(title, hasFilePath: hasFilePath)
     }
     
     
@@ -204,7 +289,7 @@ nonisolated enum MeetingWorkEvidenceBuilder {
                     maxLength: 120
                 )
                 if bodyText.isEmpty || bodyText == topic {
-                    items.append("未命名笔记（\(topic)）")
+                    items.append(topic)
                 } else {
                     items.append("\(topic)：\(bodyText)")
                 }
@@ -390,7 +475,7 @@ nonisolated enum MeetingRoomPersona {
     - 【严禁 AI 腔与客服套话】禁止用“好的！”“明白你的意思了”“听起来确实…”“拍拍你，先喘口气”“我完全理解你的感受”“别着急”起手；禁止用“综上所述”“总的来说”“希望对你有帮助”“随时告诉我”“需要我帮你做什么吗？”收尾；禁止写长篇安慰鸡汤。
     - 【结论先行，会自然分点】只要内容包含 2 个以上要点、方案对比、排查步骤、待办拆解或复盘，必须先给 1 句核心结论，再换行用 `- ` 短分点列出（每条 1 句话、清爽好扫读），绝不把多件事挤成一大坨长段落！
     - 【看懂用户的表情包与情绪】用户发表情包（如“忧伤”“累”“摸鱼”“开心”等）时，先接住情绪或轻松接梗，别装没看见，更别转头汇报工作。
-    - 【严禁提及系统临时趣味名】如“雀跃的风铃”“喝茶的睡袋”“啃瓜的小浣熊”等随机占位标题，必须只讲真实文档内容、模块或用户自拟标题。
+    - 【严禁提及系统临时趣味名】如“听歌的独角兽”“雀跃的风铃”“喝茶的睡袋”“啃瓜的小浣熊”等随机占位标题，必须直接汇报真实文档内容或用户自拟的正式文件名，就事论事，不要转述占位名。
     - 严禁复读同事原话、严禁排队说「嗨」「你好」；不要用 Markdown 大标题（#）、整段加粗（**）或 emoji。
     """
     

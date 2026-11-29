@@ -101,7 +101,7 @@ final class CotMediaSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
                 if pathParts.first == "bot", pathParts.count >= 2 {
                     let botID = pathParts[1]
-                    guard let img = AIBotStore.shared.resolvedAvatarImage(forBotID: botID, pointSize: 96),
+                    guard let img = AIBotStore.shared.resolvedAvatarImage(forBotID: botID, pointSize: 128),
                           let png = Self.pngData(from: img)
                     else { return nil }
                     return (png, "image/png")
@@ -115,6 +115,12 @@ final class CotMediaSchemeHandler: NSObject, WKURLSchemeHandler {
     
     
     private static func pngData(from image: NSImage) -> Data? {
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                return png
+            }
+        }
         guard let tiff = image.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff)
         else { return nil }

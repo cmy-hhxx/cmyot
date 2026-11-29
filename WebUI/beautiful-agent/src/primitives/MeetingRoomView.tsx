@@ -27,6 +27,7 @@ type MeetingRoomViewProps = {
   stickers?: StickerItem[];
   userAvatarURL?: string | null;
   membersDrawerOpen: boolean;
+  membersDrawerFocus?: "members" | "invite";
   onCloseMembersDrawer: () => void;
   onSend: (text: string, botId?: string | null, stickerId?: string | null) => void;
   onAbort: () => void;
@@ -323,6 +324,7 @@ const MeetingRoomView = memo(function MeetingRoomView({
   stickers = [],
   userAvatarURL,
   membersDrawerOpen,
+  membersDrawerFocus = "members",
   onCloseMembersDrawer,
   onSend,
   onAbort,
@@ -368,7 +370,8 @@ const MeetingRoomView = memo(function MeetingRoomView({
   );
 
   const mentionBots = useMemo<BotMentionItem[]>(() => {
-    const ordered = participants.slice().sort((a, b) => Number(Boolean(b.isCustom)) - Number(Boolean(a.isCustom)));
+    const activeMembers = participants.filter((p) => p.isSelected !== false);
+    const ordered = activeMembers.slice().sort((a, b) => Number(Boolean(b.isCustom)) - Number(Boolean(a.isCustom)));
     return ordered.map((p) => ({
       id: p.id,
       name: p.name,
@@ -542,6 +545,7 @@ const MeetingRoomView = memo(function MeetingRoomView({
       {/* Dismissible WeChat/Teams-style Members Drawer */}
       <MeetingMembersDrawer
         open={membersDrawerOpen}
+        initialFocus={membersDrawerFocus}
         locale={locale}
         participants={participants}
         isOwner={isOwner}

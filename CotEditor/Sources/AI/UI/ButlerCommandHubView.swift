@@ -818,7 +818,7 @@ struct ButlerCommandHubView: View {
     
     private func buildHostState() -> BeautifulAgentHostStatePayload {
         let isZh = AppLanguage.current == .simplifiedChinese
-        let avatarDataURL = self.butler.resolvedAvatarDataURL(pointSize: 72)
+        let avatarDataURL = self.butler.resolvedAvatarDataURL(pointSize: 128)
         _ = self.database.documentsRevision
         
         var payloadMessages: [BeautifulAgentMessagePayload] = self.butler.messages.map { msg in
@@ -1033,7 +1033,9 @@ struct ButlerCommandHubView: View {
         let activeBotID = self.butler.activeSession?.botID ?? AIBotID.butler.rawValue
         let activeBotName = contacts.first(where: { $0.id == activeBotID })?.name ?? self.butler.name
         let totalUnread = self.butler.totalUnreadCount
-        let botActivities = self.buildBotActivities(avatarRev: avatarRev)
+        let recentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+        let botActivities = self.buildBotActivities(avatarRev: avatarRev, tasks: recentTasks, activeBotID: activeBotID)
+        let boardTimeline = self.buildBoardTimeline(avatarRev: avatarRev, tasks: recentTasks)
         
         return BeautifulAgentHostStatePayload(
             mode: "butler",
@@ -1085,22 +1087,83 @@ struct ButlerCommandHubView: View {
             contacts: contacts,
             activeBotID: activeBotID,
             totalUnread: totalUnread,
-            botActivities: botActivities
+            botActivities: botActivities,
+            boardTimeline: boardTimeline
         )
     }
     
     
-    private func buildBotActivities(avatarRev: Int) -> [BeautifulAgentBotActivityPayload] {
-        let tasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+    private func buildBotActivities(
+        avatarRev: Int,
+        tasks: [CotLocalDatabase.AutonomousTaskRow],
+        activeBotID: String
+    ) -> [BeautifulAgentBotActivityPayload] {
+        let startOfDay = Calendar.current.startOfDay(for: Date())
         var latestByBot: [String: CotLocalDatabase.AutonomousTaskRow] = [:]
-        for task in tasks where latestByBot[task.botID] == nil {
-            latestByBot[task.botID] = task
+        var todayCountByBot: [String: Int] = [:]
+        for task in tasks {
+            if latestByBot[task.botID] == nil {
+                latestByBot[task.botID] = task
+            }
+            if task.createdAt >= startOfDay {
+                todayCountByBot[task.botID, default: 0] += 1
+            }
         }
+        let runningWorkers = self.proactiveEngine.workers.filter { $0.status == "running" }
+        
         return self.botStore.allUnifiedBots(includeDisabled: false).map { bot in
             let task = latestByBot[bot.id]
-            let sessionCount = self.butler.sessions.filter { $0.botID == bot.id }.count
-            let recentAction = task?.title ?? AppLanguage.text("待命中", en: "Standby")
-            let recentDetail = task?.detail ?? bot.roleLabel
+            let botSessions = self.butler.sessions.filter { $0.botID == bot.id }
+            let liveWorker = runningWorkers.first {
+                $0.id.contains(bot.id) || $0.title.localizedStandardContains(bot.name)
+            }
+            let meetingStatus = self.meetingRoom.botStatuses[bot.id]
+            let isMeetingBusy = (meetingStatus == "thinking" || meetingStatus == "speaking")
+            let isDirectBusy = self.butler.isStreaming && activeBotID == bot.id
+            let isWorking = liveWorker != nil || isMeetingBusy || isDirectBusy
+            
+            let latestSession = botSessions
+                .filter { $0.messageCount > 0 || !$0.lastMessagePreview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .max { $0.updatedAt < $1.updatedAt }
+            let chatPreviewRaw = (latestSession?.lastMessagePreview.isEmpty == false
+                ? latestSession?.lastMessagePreview
+                : latestSession?.previewText) ?? ""
+            let chatPreview = chatPreviewRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasTodayTask = (todayCountByBot[bot.id] ?? 0) > 0
+            let hasTodayChat = (latestSession?.updatedAt ?? .distantPast) >= startOfDay
+            let status: String = isWorking ? "working" : ((hasTodayTask || hasTodayChat) ? "active" : "standby")
+            
+            let resolvedTitle: String? = {
+                if let worker = liveWorker { return worker.title }
+                if isMeetingBusy { return AppLanguage.text("群聊发言中", en: "Replying in group") }
+                if isDirectBusy { return AppLanguage.text("对话回复中", en: "Replying in chat") }
+                return task?.title
+            }()
+            let rawSummary: String? = {
+                if let worker = liveWorker, let detail = worker.detail, !detail.isEmpty, detail != worker.title {
+                    return detail
+                }
+                if let detail = task?.detail.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !detail.isEmpty,
+                   detail != resolvedTitle,
+                   detail != bot.roleLabel
+                {
+                    return detail
+                }
+                return nil
+            }()
+            let deliverableTitle = self.resolveBoardDeliverableTitle(
+                kind: task?.deliverableType,
+                targetID: task?.deliverableID,
+                rawTitle: task?.deliverableTitle
+            )
+            let latestTimestampMs: Double? = {
+                if liveWorker != nil { return Date().timeIntervalSince1970 * 1000 }
+                if let taskDate = task?.createdAt { return taskDate.timeIntervalSince1970 * 1000 }
+                if let sessDate = latestSession?.updatedAt { return sessDate.timeIntervalSince1970 * 1000 }
+                return nil
+            }()
+            
             return BeautifulAgentBotActivityPayload(
                 id: "act:\(bot.id)",
                 botID: bot.id,
@@ -1109,13 +1172,103 @@ struct ButlerCommandHubView: View {
                 botAccentHex: bot.accentHex,
                 moodLabel: bot.emotion.mood.displayLabel,
                 roleLabel: bot.roleLabel,
-                recentAction: recentAction,
-                recentDetail: recentDetail,
-                updatedAtMs: task.map { $0.createdAt.timeIntervalSince1970 * 1000 },
-                sessionCount: sessionCount,
-                reportedToButler: task != nil && bot.id != AIBotID.butler.rawValue
+                recentAction: resolvedTitle ?? "",
+                recentDetail: rawSummary ?? "",
+                updatedAtMs: latestTimestampMs,
+                sessionCount: botSessions.count,
+                reportedToButler: task != nil && bot.id != AIBotID.butler.rawValue,
+                status: status,
+                currentTaskTitle: resolvedTitle,
+                currentTaskSummary: rawSummary,
+                todayTaskCount: todayCountByBot[bot.id] ?? 0,
+                deliverableKind: task?.deliverableType.isEmpty == false ? task?.deliverableType : nil,
+                deliverableTargetID: task?.deliverableID.isEmpty == false ? task?.deliverableID : nil,
+                deliverableTitle: deliverableTitle,
+                lastChatPreview: chatPreview.isEmpty ? nil : chatPreview
             )
         }
+    }
+    
+    
+    private func buildBoardTimeline(
+        avatarRev: Int,
+        tasks: [CotLocalDatabase.AutonomousTaskRow]
+    ) -> [BeautifulAgentBoardTimelineEventPayload] {
+        let botsByID = Dictionary(
+            uniqueKeysWithValues: self.botStore.allUnifiedBots(includeDisabled: true).map { ($0.id, $0) }
+        )
+        var events: [BeautifulAgentBoardTimelineEventPayload] = []
+        
+        for worker in self.proactiveEngine.workers where worker.status == "running" {
+            let matchedBot = botsByID.values.first {
+                worker.id.contains($0.id) || worker.title.localizedStandardContains($0.name)
+            }
+            let botID = matchedBot?.id ?? AIBotID.butler.rawValue
+            let botName = matchedBot?.name ?? self.butler.name
+            let accent = matchedBot?.accentHex ?? AIBotID.butler.accentHex
+            let detail = worker.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+            events.append(BeautifulAgentBoardTimelineEventPayload(
+                id: "w:\(worker.id)",
+                botID: botID,
+                botName: botName,
+                botAvatarURL: CotMediaSchemeHandler.botAvatarURLString(botID: botID, revision: avatarRev),
+                botAccentHex: accent,
+                status: "running",
+                title: worker.title,
+                detail: (detail?.isEmpty == false && detail != worker.title) ? detail : nil,
+                deliverableKind: nil,
+                deliverableTargetID: nil,
+                deliverableTitle: nil,
+                timestampMs: worker.updatedAtMs
+            ))
+        }
+        
+        for task in tasks.prefix(12) {
+            let bot = botsByID[task.botID]
+            let botName = bot?.name ?? task.botID
+            let accent = bot?.accentHex ?? AIBotID.butler.accentHex
+            let cleanDetail = task.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let deliverableTitle = self.resolveBoardDeliverableTitle(
+                kind: task.deliverableType,
+                targetID: task.deliverableID,
+                rawTitle: task.deliverableTitle
+            )
+            events.append(BeautifulAgentBoardTimelineEventPayload(
+                id: "t:\(task.id)",
+                botID: task.botID,
+                botName: botName,
+                botAvatarURL: CotMediaSchemeHandler.botAvatarURLString(botID: task.botID, revision: avatarRev),
+                botAccentHex: accent,
+                status: task.status == "error" ? "error" : "done",
+                title: task.title,
+                detail: (!cleanDetail.isEmpty && cleanDetail != task.title) ? cleanDetail : nil,
+                deliverableKind: task.deliverableType.isEmpty ? nil : task.deliverableType,
+                deliverableTargetID: task.deliverableID.isEmpty ? nil : task.deliverableID,
+                deliverableTitle: deliverableTitle,
+                timestampMs: task.createdAt.timeIntervalSince1970 * 1000
+            ))
+        }
+        
+        return Array(events.sorted { $0.timestampMs > $1.timestampMs }.prefix(12))
+    }
+    
+    
+    private func resolveBoardDeliverableTitle(
+        kind: String?,
+        targetID: String?,
+        rawTitle: String?
+    ) -> String? {
+        let clean = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        if kind == "document" {
+            let matchedDoc = self.database.documents.first { $0.id == targetID || $0.title == clean }
+            return DocumentReportTitleResolver.reportLabel(
+                title: clean,
+                content: matchedDoc?.content ?? "",
+                hasFilePath: matchedDoc?.filePath != nil
+            )
+        }
+        return clean
     }
     
     

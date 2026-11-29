@@ -224,17 +224,19 @@ nonisolated enum MeetingRoomRouter {
         let hasGovernanceCue = Self.governanceKeywords.contains { lower.contains($0) }
         
         var mentioned: [AIBotID] = []
-        if let explicitBotID, !mentioned.contains(explicitBotID) {
+        if let explicitBotID, availableBots.contains(explicitBotID), !mentioned.contains(explicitBotID) {
             mentioned.append(explicitBotID)
         }
         
-        let normalizedAliases = butlerAliases
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty }
-        for alias in normalizedAliases + ["butler", "总管"] {
-            if lower.contains("@\(alias)") && !mentioned.contains(.butler) {
-                mentioned.append(.butler)
-                break
+        if availableBots.contains(.butler) {
+            let normalizedAliases = butlerAliases
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+            for alias in normalizedAliases + ["butler", "总管"] {
+                if lower.contains("@\(alias)") && !mentioned.contains(.butler) {
+                    mentioned.append(.butler)
+                    break
+                }
             }
         }
         

@@ -587,7 +587,11 @@ final class ProactiveDailyJournalService {
     private func collectLiveSignals(now: Date) -> ProactiveJournalSignals {
         let analytics = AnalyticsManager.shared
         let snap = CotAgentCoordinator.shared.lastWorkspaceSnapshot
-        let activeDoc = snap?.activeDocumentTitle
+        let activeDoc = DocumentReportTitleResolver.sanitizeContextTitle(
+            snap?.activeDocumentTitle,
+            content: snap?.activeDocumentExcerpt,
+            hasFilePath: snap?.activeDocumentHasFilePath ?? false
+        )
         let ignoreSelfDoc = (activeDoc == self.todayDocumentTitle) ? nil : activeDoc
         return ProactiveJournalSignals(
             butlerName: self.resolvedButlerName(),

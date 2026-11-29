@@ -56,21 +56,26 @@ extension ButlerMeetingRoomManager {
     ) async {
         let telemetryMap = self.collectDailyTelemetryByBot()
         let activeTodayBots = Set(telemetryMap.values.filter { $0.todayCallCount > 0 }.map(\.botID))
-        let enabledBuiltIns = AIBotID.allCases.filter { $0 == .butler || botStore.config(for: $0).isEnabled }
+        let selectedSet = Set(self.activeParticipantIDs)
+        let enabledBuiltIns = AIBotID.allCases.filter {
+            ($0 == .butler || botStore.config(for: $0).isEnabled) && selectedSet.contains($0.rawValue)
+        }
         var customAliases: [AIBotID: [String]] = [:]
         for botID in enabledBuiltIns where botID != .butler {
             customAliases[botID] = [botStore.resolvedName(for: botID), botStore.resolvedNickname(for: botID)]
         }
         
-        // Check if an explicit or @mentioned custom Bot is targeted
+        // Check if an explicit or @mentioned custom Bot (within the current group) is targeted
         let allUnified = botStore.allUnifiedBots(includeDisabled: false)
+        let inGroupCustomBots = allUnified.filter { !$0.isBuiltIn && selectedSet.contains($0.id) }
+        let validatedExplicitBotID = explicitBotID.flatMap { selectedSet.contains($0) ? $0 : nil }
         let customMentions = Self.detectMentionedCustomBots(
             in: rawPrompt,
-            explicitBotID: explicitBotID,
-            customBots: allUnified.filter { !$0.isBuiltIn }
+            explicitBotID: validatedExplicitBotID,
+            customBots: inGroupCustomBots
         )
         
-        let explicitBuiltIn = explicitBotID.flatMap(AIBotID.init(rawValue:))
+        let explicitBuiltIn = validatedExplicitBotID.flatMap(AIBotID.init(rawValue:))
         let plan = MeetingRoomRouter.parsePrompt(
             rawPrompt,
             explicitBotID: explicitBuiltIn,
@@ -82,7 +87,6 @@ extension ButlerMeetingRoomManager {
         )
         
         let isProgress = MeetingRoomRouter.isProgressCheckIntent(rawPrompt, userSentSticker: userSentSticker)
-        let selectedSet = Set(self.activeParticipantIDs)
         var stickerOnlyCount = 0
         var stickersUsedInTurn = 0
         

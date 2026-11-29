@@ -935,6 +935,24 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  function isWhimsicalPlaceholderTitle(rawTitle: string): boolean {
+    const clean = String(rawTitle || "").trim().replace(/\.(?:md|txt|markdown|rtf|json|swift|py|ts|js|html|css|ya?ml)$/i, "");
+    if (!clean) return true;
+    if (/^(?:未命名|untitled)(?:\s*\d+)?$/i.test(clean)) return true;
+    return /^(?:[\u4e00-\u9fff]{2,4})(?:的|里的)(?:橘猫|水獭|企鹅|咸鱼|泡面|月亮|泡芙|榛果|台灯|拖鞋|云朵|熊猫|布丁|键盘|睡袋|红薯|闹钟|糖果|南瓜|章鱼|树懒|海豹|刺猬|袋鼠|柯基|水母|松鼠|羊驼|乌鸦|可颂|年糕|狐狸|小熊|柴犬|鲸鱼|风铃|纸船|小恐龙|洗衣机|萤火虫|充电宝|小浣熊|猫头鹰|土拨鼠|变色龙|北极熊|独角兽|菠萝包|烤冷面|鸡蛋仔|铜锣烧|小笼包|冻柠茶|烤红薯|留声机|望远镜|八音盒|纸飞机|竹蜻蜓|魔法师)(?:\d+)?$/.test(clean);
+  }
+
+  function resolveReportableDocTitle(rawTitle: string, content: string, hasFilePath: boolean): string | null {
+    const clean = String(rawTitle || "").trim();
+    if (clean && !isWhimsicalPlaceholderTitle(clean) && !(/^(?:未命名|untitled)/i.test(clean) && !hasFilePath)) {
+      return clean;
+    }
+    const lines = String(content || "").split(/\r?\n/).map((l) => l.replace(/^[#*\->\s]+/, "").trim()).filter(Boolean);
+    if (lines.length === 0) return null;
+    const topic = lines[0];
+    return topic.length > 26 ? `${topic.slice(0, 26)}…` : topic;
+  }
+
   // 5. Read Live CotEditor Workspace Context
   pi.registerTool({
     name: "get_workspace_context",
@@ -949,7 +967,14 @@ export default function (pi: ExtensionAPI) {
       try {
         const snap = JSON.parse(String(rows[0].payload_json));
         const parts: string[] = [];
-        if (snap.activeDocumentTitle) parts.push(`当前活动文档：${snap.activeDocumentTitle}`);
+        if (snap.activeDocumentTitle) {
+          const resolvedActive = resolveReportableDocTitle(
+            String(snap.activeDocumentTitle),
+            String(snap.activeDocumentExcerpt || ""),
+            Boolean(snap.activeDocumentHasFilePath)
+          );
+          if (resolvedActive) parts.push(`当前活动文档内容/标题：${resolvedActive}`);
+        }
         if (snap.activeDocumentSelection) parts.push(`当前选中文本：\n${String(snap.activeDocumentSelection).slice(0, 1500)}`);
         if (snap.activeDocumentExcerpt) parts.push(`当前文档内容摘录：\n${String(snap.activeDocumentExcerpt).slice(0, 2400)}`);
         if (snap.activeMarketInstrument) parts.push(`当前看盘标的：${snap.activeMarketInstrument}`);
@@ -958,7 +983,12 @@ export default function (pi: ExtensionAPI) {
         for (const w of snap.windows || []) {
           for (const p of w.panes || []) {
             for (const t of p.tabs || []) {
-              tabs.push(`${t.isSelected ? "*" : ""}${t.boardKind ? `[${t.boardKind}] ` : ""}${t.title}`);
+              if (t.boardKind) {
+                tabs.push(`${t.isSelected ? "*" : ""}[${t.boardKind}] ${t.title}`);
+              } else {
+                const label = resolveReportableDocTitle(String(t.title || ""), String(t.excerpt || ""), Boolean(t.hasFilePath));
+                if (label) tabs.push(`${t.isSelected ? "*" : ""}${label}`);
+              }
             }
           }
         }
@@ -987,13 +1017,14 @@ export default function (pi: ExtensionAPI) {
       const likeClause = q ? `AND (title LIKE ${sqlQuote(`%${q}%`)} OR content LIKE ${sqlQuote(`%${q}%`)})` : "";
 
       const docs = await runSqliteJson(
-        `SELECT id, title, group_name, syntax, substr(content, 1, 180) AS snippet, datetime(updated_at, 'unixepoch', 'localtime') AS updated FROM documents WHERE deleted_at IS NULL ${likeClause} ORDER BY updated_at DESC LIMIT ${limit};`,
+        `SELECT id, title, file_path, group_name, syntax, substr(content, 1, 180) AS snippet, datetime(updated_at, 'unixepoch', 'localtime') AS updated FROM documents WHERE deleted_at IS NULL ${likeClause} ORDER BY updated_at DESC LIMIT ${limit};`,
         signal
       );
       const lines: string[] = [];
       for (const d of docs) {
         const snippet = String(d.snippet || "").replace(/\s+/g, " ").trim();
-        lines.push(`- [文档] ${d.title} (id: ${d.id}${d.group_name ? `, 分组: ${d.group_name}` : ""}, 更新: ${d.updated})\n  摘录: ${snippet}`);
+        const label = resolveReportableDocTitle(String(d.title || ""), snippet, Boolean(d.file_path)) || "无标题笔记";
+        lines.push(`- [文档] ${label} (id: ${d.id}${d.group_name ? `, 分组: ${d.group_name}` : ""}, 更新: ${d.updated})\n  摘录: ${snippet}`);
       }
       if (includeWeekly) {
         const wClause = q ? `WHERE title LIKE ${sqlQuote(`%${q}%`)} OR content LIKE ${sqlQuote(`%${q}%`)}` : "";
@@ -1028,13 +1059,15 @@ export default function (pi: ExtensionAPI) {
       const maxChars = Math.min(20000, Math.max(500, Number(params.maxChars || 8000)));
 
       const exact = await runSqliteJson(
-        `SELECT id, title, syntax, content FROM documents WHERE deleted_at IS NULL AND (id = ${sqlQuote(target)} OR title = ${sqlQuote(target)} OR title LIKE ${sqlQuote(`%${target}%`)}) ORDER BY updated_at DESC LIMIT 1;`,
+        `SELECT id, title, file_path, syntax, content FROM documents WHERE deleted_at IS NULL AND (id = ${sqlQuote(target)} OR title = ${sqlQuote(target)} OR title LIKE ${sqlQuote(`%${target}%`)}) ORDER BY updated_at DESC LIMIT 1;`,
         signal
       );
       if (exact.length > 0) {
         const d = exact[0];
+        const content = String(d.content || "");
+        const label = resolveReportableDocTitle(String(d.title || ""), content, Boolean(d.file_path)) || "笔记正文";
         return {
-          content: [{ type: "text", text: `# ${d.title} (${d.syntax})\n\n${String(d.content || "").slice(0, maxChars)}` }],
+          content: [{ type: "text", text: `# ${label} (${d.syntax})\n\n${content.slice(0, maxChars)}` }],
           details: { id: d.id },
         };
       }

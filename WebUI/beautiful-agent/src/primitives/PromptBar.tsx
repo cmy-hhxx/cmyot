@@ -342,6 +342,12 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
     }
   }, [stickers, selectedSticker]);
 
+  useEffect(() => {
+    if (selectedBot && !availableBots.some((b) => b.id === selectedBot.id)) {
+      setSelectedBot(null);
+    }
+  }, [availableBots, selectedBot]);
+
   // Glimm rainbow shader sweep when switching flagship models
   const makeShader = () => {
     const canvas = glimmRef.current;

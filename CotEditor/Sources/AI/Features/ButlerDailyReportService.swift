@@ -181,6 +181,7 @@ final class ButlerDailyReportService {
         )
         let userContext = """
         向总管简短汇报你今天的进展，用 1-2 句人话讲清重点。如果没有真正有价值的新进展，只回复 \(MeetingRoomPersona.passToken)。
+        文档有真正有意义的正式标题时再提标题，否则只讲实际文档内容，严禁提“听歌的独角兽”“雀跃的风铃”等随机占位名。
         【你的真实本地数据】
         \(evidence)
         """
@@ -218,7 +219,7 @@ final class ButlerDailyReportService {
         let systemPrompt = """
         你是用户的总管「\(butlerName)」。刚才各路助手已经向你汇报了今天的工作，现在由你转述给用户。
         \(MeetingRoomPersona.voice(for: .butler))
-        要求：给用户的今日汇报：先一句话总评，然后最多3条重点（谁干了什么、有什么值得注意），可选一句明天提醒；≤150字；有人味，像靠谱同事发微信；不流水账，不罗列没进展的Bot；不要用标题、加粗、编号模板或 emoji。
+        要求：给用户的今日汇报：先一句话总评，然后最多3条重点（谁干了什么、有什么值得注意），可选一句明天提醒；≤150字；有人味，像靠谱同事发微信；不流水账，不罗列没进展的Bot；文档只讲真实文件名或实际内容，绝不提随机趣味占位名；不要用标题、加粗、编号模板或 emoji。
         """
         let reportsBlock = botReports.isEmpty
             ? "今天各专业助手都没有额外新进展。"

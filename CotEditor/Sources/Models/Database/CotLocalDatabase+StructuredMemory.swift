@@ -1657,6 +1657,41 @@ extension CotLocalDatabase {
     }
     
     
+    /// Ensures every Bot owns a dedicated isolated workspace folder under `BotWorkspaces/<botID>`
+    /// without requiring manual configuration from the user.
+    @discardableResult
+    func ensureDedicatedWorkspace(forBotID botID: String, displayName: String) -> ButlerWorkspaceRecord {
+        let trimmedBot = botID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBotID = trimmedBot.isEmpty ? "butler" : trimmedBot
+        let sanitizedSlug = cleanBotID
+            .map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "_" }
+            .reduce(into: "") { $0.append($1) }
+        let slug = sanitizedSlug.isEmpty ? "bot" : sanitizedSlug
+        let folderURL = self.databaseURL
+            .deletingLastPathComponent()
+            .appending(path: "BotWorkspaces/\(slug)", directoryHint: .isDirectory)
+        let folderPath = folderURL.standardizedFileURL.path(percentEncoded: false)
+        try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        
+        if let existing = self.findButlerWorkspace(botID: cleanBotID) {
+            if let currentPath = existing.folderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !currentPath.isEmpty {
+                return existing
+            }
+            self.updateButlerWorkspaceFolder(id: existing.id, folderPath: folderPath)
+            return self.findButlerWorkspace(botID: cleanBotID) ?? existing
+        }
+        
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = cleanName.isEmpty ? cleanBotID : cleanName
+        return self.createButlerWorkspace(
+            id: "bot-ws-\(slug)",
+            name: resolvedName,
+            folderPath: folderPath,
+            botID: cleanBotID
+        )
+    }
+    
+    
     @discardableResult
     func createButlerWorkspace(
         id: String = UUID().uuidString,

@@ -1,15 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import GlideMenu from "./GlideMenu";
 import type {
+  BoardFilter,
   BotActivityItem,
   ContactSummary,
   MeetingRoomSessionSummary,
   SessionSummary,
+  SidebarTab,
 } from "../types";
 
 const COLLAPSED_GROUPS_STORAGE_KEY = "cot.sidebar.collapsedGroups.v1";
-
-type SidebarTab = "messages" | "board";
 
 function loadCollapsedGroups(): Record<string, boolean> {
   try {
@@ -43,7 +43,7 @@ function formatRelativeTime(timestampMs?: number | null, locale: "zh" | "en" = "
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-function ContactAvatar({
+export function ContactAvatar({
   name,
   avatarURL,
   accentHex,
@@ -114,13 +114,622 @@ function GroupAvatarMosaic({
           {m.avatarURL ? (
             <img src={m.avatarURL} alt={m.name} className="size-full object-cover" />
           ) : (
-            <span className="text-[9px] font-bold leading-none">{m.name.slice(0, 1)}</span>
+            <span className="text-[10px] font-bold leading-none">{m.name.slice(0, 1)}</span>
           )}
         </span>
       ))}
     </span>
   );
 }
+
+const MessagesTabList = memo(function MessagesTabList({
+  contacts,
+  sessionsByBot,
+  groups,
+  activeBotID,
+  activeSessionID,
+  meetingRoomActive,
+  meetingRoomIsConvening,
+  activeMeetingSessionID,
+  locale,
+  cleanQuery,
+  collapsedGroupMap,
+  expandedBots,
+  confirmTargetID,
+  onToggleGroupCollapsed,
+  onToggleBotExpanded,
+  onSetConfirmTargetID,
+  onOpenDirectChat,
+  onSelectSession,
+  onNewBotSession,
+  onDeleteSession,
+  onDeleteBotHistory,
+  onNewGroup,
+  onSelectMeetingSession,
+  onTogglePinMeetingSession,
+  onDissolveMeetingSession,
+}: {
+  contacts: ContactSummary[];
+  sessionsByBot: Record<string, SessionSummary[]>;
+  groups: MeetingRoomSessionSummary[];
+  activeBotID: string;
+  activeSessionID: string;
+  meetingRoomActive: boolean;
+  meetingRoomIsConvening: boolean;
+  activeMeetingSessionID: string;
+  locale: "zh" | "en";
+  cleanQuery: string;
+  collapsedGroupMap: Record<string, boolean>;
+  expandedBots: Record<string, boolean>;
+  confirmTargetID: string | null;
+  onToggleGroupCollapsed: (key: string) => void;
+  onToggleBotExpanded: (botID: string) => void;
+  onSetConfirmTargetID: (id: string | null) => void;
+  onOpenDirectChat: (botID: string) => void;
+  onSelectSession: (sessionID: string) => void;
+  onNewBotSession: (botID: string) => void;
+  onDeleteSession: (sessionID: string) => void;
+  onDeleteBotHistory?: (botID: string) => void;
+  onNewGroup: () => void;
+  onSelectMeetingSession: (id: string) => void;
+  onTogglePinMeetingSession?: (id: string) => void;
+  onDissolveMeetingSession?: (id: string) => void;
+}) {
+  const chattedBots = useMemo(() => {
+    const withChats = contacts.filter((c) => {
+      const subs = sessionsByBot[c.id] ?? [];
+      const hasContent = subs.some(
+        (s) =>
+          (s.messageCount ?? 0) > 0 ||
+          (s.unreadCount ?? 0) > 0 ||
+          Boolean(s.lastMessagePreview?.trim()),
+      );
+      const isSelectedNow = !meetingRoomActive && activeBotID === c.id && subs.length > 0;
+      if (!hasContent && !isSelectedNow) return false;
+      if (!cleanQuery) return true;
+      const subMatches = subs.some(
+        (s) =>
+          s.title.toLowerCase().includes(cleanQuery) ||
+          (s.lastMessagePreview ?? "").toLowerCase().includes(cleanQuery),
+      );
+      return (
+        subMatches ||
+        c.name.toLowerCase().includes(cleanQuery) ||
+        c.nickname.toLowerCase().includes(cleanQuery) ||
+        (c.lastMessagePreview ?? "").toLowerCase().includes(cleanQuery)
+      );
+    });
+
+    return withChats.sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+  }, [contacts, sessionsByBot, meetingRoomActive, activeBotID, cleanQuery]);
+
+  return (
+    <div className="flex flex-col gap-3">
+      {/* Direct Message History */}
+      <div className="flex flex-col gap-0.5">
+        <div className="mx-1.5 mb-1 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => onToggleGroupCollapsed("chats")}
+            className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
+          >
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              className={`transition-transform duration-150 ${collapsedGroupMap.chats ? "" : "rotate-90"}`}
+            >
+              <path d="M9 6l6 6-6 6" />
+            </svg>
+            <span>{locale === "zh" ? "私聊" : "Direct"}</span>
+          </button>
+        </div>
+
+        {!collapsedGroupMap.chats && (
+          chattedBots.length === 0 ? (
+            <div className="px-2.5 py-2 text-[12px] text-ink-3">
+              {locale === "zh" ? "暂无聊天记录" : "No chats yet"}
+            </div>
+          ) : (
+            <GlideMenu rowSelector="[data-row]" highlightClassName="sidebar-glide-highlight rounded-[8px] bg-hover-2" className="flex flex-col gap-0.5">
+              {chattedBots.map((bot) => {
+                const subSessions = sessionsByBot[bot.id] ?? [];
+                const isBotActive = !meetingRoomActive && activeBotID === bot.id;
+                const hasMultiple = subSessions.length > 1;
+                const isExpanded = hasMultiple && Boolean(expandedBots[bot.id]);
+                const confirmClearID = `clearbot:${bot.id}`;
+                const isConfirmingClear = confirmTargetID === confirmClearID;
+                const rel = formatRelativeTime(bot.updatedAt, locale);
+                const snippet = bot.lastMessagePreview?.trim() || "";
+
+                return (
+                  <div key={bot.id} className="flex flex-col gap-0.5">
+                    <div
+                      data-row
+                      className={`group/bot relative z-10 flex w-full items-center gap-1.5 rounded-[8px] px-1.5 py-1.5 transition-colors ${
+                        isBotActive ? "bg-surface text-ink shadow-hairline" : "text-ink-2 hover:text-ink"
+                      }`}
+                    >
+                      {hasMultiple ? (
+                        <button
+                          type="button"
+                          onClick={() => onToggleBotExpanded(bot.id)}
+                          aria-label="Toggle sessions"
+                          className="flex size-4 shrink-0 items-center justify-center text-ink-3 hover:text-ink"
+                        >
+                          <svg
+                            width="9"
+                            height="9"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.3"
+                            strokeLinecap="round"
+                            className={`transition-transform duration-150 ${isExpanded ? "rotate-90" : ""}`}
+                          >
+                            <path d="M9 6l6 6-6 6" />
+                          </svg>
+                        </button>
+                      ) : (
+                        <span className="w-1 shrink-0" />
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetConfirmTargetID(null);
+                          onOpenDirectChat(bot.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <ContactAvatar name={bot.name} avatarURL={bot.avatarURL} accentHex={bot.accentHex} sizeClass="size-7" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-[13px] font-medium text-ink">{bot.name}</span>
+                            {rel && (
+                              <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover/bot:hidden">
+                                {rel}
+                              </span>
+                            )}
+                          </div>
+                          {snippet && (
+                            <div className="truncate text-[11.5px] text-ink-3">{snippet}</div>
+                          )}
+                        </div>
+                      </button>
+
+                      {bot.unreadCount > 0 && (
+                        <span className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-green px-1 text-[10px] font-semibold tabular-nums text-white group-hover/bot:hidden">
+                          {bot.unreadCount > 99 ? "99+" : bot.unreadCount}
+                        </span>
+                      )}
+
+                      <div className={`${isConfirmingClear ? "flex" : "hidden group-hover/bot:flex"} shrink-0 items-center gap-0.5`}>
+                        {!isConfirmingClear && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNewBotSession(bot.id);
+                            }}
+                            title={locale === "zh" ? "新建会话" : "New Session"}
+                            className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-ink"
+                          >
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                              <path d="M12 5v14M5 12h14" />
+                            </svg>
+                          </button>
+                        )}
+                        {onDeleteBotHistory && subSessions.length > 0 && (
+                          isConfirmingClear ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSetConfirmTargetID(null);
+                                onDeleteBotHistory(bot.id);
+                              }}
+                              onMouseLeave={() => onSetConfirmTargetID(null)}
+                              className="rounded-[5px] bg-red px-1.5 py-0.5 text-[10.5px] font-medium text-white"
+                            >
+                              {locale === "zh" ? "全删" : "Clear"}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSetConfirmTargetID(confirmClearID);
+                              }}
+                              title={locale === "zh" ? "删除全部会话" : "Delete all sessions"}
+                              className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-red"
+                            >
+                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+                              </svg>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="ml-5 flex flex-col gap-0.5 border-l border-line pl-1.5">
+                        {subSessions.map((sub) => {
+                          const isSubActive = isBotActive && activeSessionID === sub.id;
+                          const subRel = formatRelativeTime(sub.updatedAt, locale);
+                          const previewLabel = sub.lastMessagePreview?.trim() || sub.title;
+                          return (
+                            <div
+                              key={sub.id}
+                              className={`group/sub flex items-center gap-1 rounded-[7px] px-2 py-1 transition-colors ${
+                                isSubActive ? "bg-hover-2 text-ink" : "text-ink-3 hover:bg-hover hover:text-ink"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectSession(sub.id)}
+                                className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-left"
+                              >
+                                <span className="truncate text-[12px] font-medium">{previewLabel}</span>
+                                {(sub.unreadCount ?? 0) > 0 ? (
+                                  <span className="size-1.5 shrink-0 rounded-full bg-green" />
+                                ) : (
+                                  subRel && (
+                                    <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover/sub:hidden">
+                                      {subRel}
+                                    </span>
+                                  )
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteSession(sub.id);
+                                }}
+                                title={locale === "zh" ? "删除会话" : "Delete session"}
+                                className="hidden size-4 shrink-0 items-center justify-center rounded-[4px] text-ink-3 group-hover/sub:flex hover:text-red"
+                              >
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                  <path d="M18 6L6 18M6 6l12 12" />
+                                </svg>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </GlideMenu>
+          )
+        )}
+      </div>
+
+      {/* Group Chats */}
+      <div className="flex flex-col gap-0.5">
+        <div className="mx-1.5 mb-1 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => onToggleGroupCollapsed("groups")}
+            className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
+          >
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              className={`transition-transform duration-150 ${collapsedGroupMap.groups ? "" : "rotate-90"}`}
+            >
+              <path d="M9 6l6 6-6 6" />
+            </svg>
+            <span>{locale === "zh" ? "群聊" : "Groups"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onNewGroup}
+            className="flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>{locale === "zh" ? "拉群" : "New"}</span>
+          </button>
+        </div>
+
+        {!collapsedGroupMap.groups && (
+          <div className="flex flex-col gap-0.5">
+            {groups.map((g) => {
+              const isActive = meetingRoomActive && activeMeetingSessionID === g.id;
+              const relTime = formatRelativeTime(g.updatedAt, locale);
+              const confirmGrpID = `grp:${g.id}`;
+              const isConfirming = confirmTargetID === confirmGrpID;
+              return (
+                <div
+                  key={g.id}
+                  className={`group/item relative flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 transition-colors ${
+                    isActive ? "bg-surface text-ink shadow-hairline" : "text-ink-2 hover:bg-hover hover:text-ink"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetConfirmTargetID(null);
+                      onSelectMeetingSession(g.id);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <GroupAvatarMosaic participantIDs={g.participantIDs} contacts={contacts} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex min-w-0 items-center gap-1 truncate text-[13px] font-medium text-ink">
+                          <span className="truncate">{g.title}</span>
+                          {meetingRoomIsConvening && isActive && (
+                            <span className="size-1.5 shrink-0 rounded-full bg-green" />
+                          )}
+                        </span>
+                        {relTime && (
+                          <span className="shrink-0 text-[11px] tabular-nums text-ink-3 group-hover/item:hidden">{relTime}</span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11.5px] text-ink-3 tabular-nums">
+                        {locale === "zh" ? `${g.participantIDs.length} 人` : `${g.participantIDs.length}`}
+                      </div>
+                    </div>
+                  </button>
+
+                  {isConfirming ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetConfirmTargetID(null);
+                        onDissolveMeetingSession?.(g.id);
+                      }}
+                      onMouseLeave={() => onSetConfirmTargetID(null)}
+                      className="shrink-0 rounded-[5px] bg-red px-1.5 py-0.5 text-[10.5px] font-medium text-white"
+                    >
+                      {locale === "zh" ? "解散" : "Dissolve"}
+                    </button>
+                  ) : (
+                    <div className="hidden shrink-0 items-center gap-0.5 group-hover/item:flex">
+                      {onTogglePinMeetingSession && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinMeetingSession(g.id);
+                          }}
+                          title={g.isPinned ? (locale === "zh" ? "取消置顶" : "Unpin") : locale === "zh" ? "置顶" : "Pin"}
+                          className={`flex size-5 items-center justify-center rounded-[5px] hover:bg-hover-2 ${
+                            g.isPinned ? "text-ink" : "text-ink-3"
+                          }`}
+                        >
+                          <svg width="10" height="10" viewBox="0 0 24 24" fill={g.isPinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2.1">
+                            <path d="M12 17v5M5 9l7-7 7 7-3 3v4H8v-4z" />
+                          </svg>
+                        </button>
+                      )}
+                      {onDissolveMeetingSession && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSetConfirmTargetID(confirmGrpID);
+                          }}
+                          title={locale === "zh" ? "解散群聊" : "Dissolve group"}
+                          className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-red"
+                        >
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                            <path d="M18 6L6 18M6 6l12 12" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const ContactsTabList = memo(function ContactsTabList({
+  contacts,
+  activeBotID,
+  meetingRoomActive,
+  locale,
+  cleanQuery,
+  onOpenDirectChat,
+  onNewGroup,
+  onOpenCreateBotSheet,
+}: {
+  contacts: ContactSummary[];
+  activeBotID: string;
+  meetingRoomActive: boolean;
+  locale: "zh" | "en";
+  cleanQuery: string;
+  onOpenDirectChat: (botID: string) => void;
+  onNewGroup: () => void;
+  onOpenCreateBotSheet?: () => void;
+}) {
+  const filtered = useMemo(() => {
+    if (!cleanQuery) return contacts;
+    return contacts.filter(
+      (c) =>
+        c.name.toLowerCase().includes(cleanQuery) ||
+        c.nickname.toLowerCase().includes(cleanQuery) ||
+        c.tagline.toLowerCase().includes(cleanQuery),
+    );
+  }, [contacts, cleanQuery]);
+
+  const sections = useMemo(() => {
+    const butlerList = filtered.filter((c) => c.isButler);
+    const builtInList = filtered.filter((c) => !c.isButler && !c.isCustom);
+    const customList = filtered.filter((c) => c.isCustom);
+    return [
+      { key: "butler", label: locale === "zh" ? "总管" : "Chief", items: butlerList },
+      { key: "builtin", label: locale === "zh" ? "内置助手" : "Specialists", items: builtInList },
+      { key: "custom", label: locale === "zh" ? "自定义" : "Custom", items: customList },
+    ].filter((s) => s.items.length > 0);
+  }, [filtered, locale]);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="mx-1.5 flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={onNewGroup}
+          className="flex h-6.5 flex-1 items-center justify-center gap-1 rounded-[7px] bg-inset text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
+        >
+          <span>+ {locale === "zh" ? "拉群" : "New Group"}</span>
+        </button>
+        {onOpenCreateBotSheet && (
+          <button
+            type="button"
+            onClick={onOpenCreateBotSheet}
+            className="flex h-6.5 flex-1 items-center justify-center gap-1 rounded-[7px] bg-inset text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
+          >
+            <span>+ {locale === "zh" ? "新建 Bot" : "New Bot"}</span>
+          </button>
+        )}
+      </div>
+
+      {sections.map((section) => (
+        <div key={section.key} className="flex flex-col gap-0.5">
+          <div className="mx-2 mb-0.5 text-[11.5px] font-medium text-ink-3">{section.label}</div>
+          {section.items.map((bot) => {
+            const isSelected = !meetingRoomActive && activeBotID === bot.id;
+            return (
+              <button
+                key={bot.id}
+                type="button"
+                onClick={() => onOpenDirectChat(bot.id)}
+                className={`flex w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+                  isSelected ? "bg-surface text-ink shadow-hairline" : "text-ink-2 hover:bg-hover hover:text-ink"
+                }`}
+              >
+                <ContactAvatar name={bot.name} avatarURL={bot.avatarURL} accentHex={bot.accentHex} sizeClass="size-7.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-medium text-ink">{bot.name}</div>
+                  {bot.tagline && (
+                    <div className="truncate text-[11.5px] text-ink-3">{bot.tagline}</div>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+});
+
+const BoardSidebarNav = memo(function BoardSidebarNav({
+  botActivities,
+  boardFilter,
+  locale,
+  onSelectBoardFilter,
+  onOpenDirectChat,
+}: {
+  botActivities: BotActivityItem[];
+  boardFilter: BoardFilter;
+  locale: "zh" | "en";
+  onSelectBoardFilter: (filter: BoardFilter) => void;
+  onOpenDirectChat: (botID: string) => void;
+}) {
+  const counts = useMemo(() => {
+    let working = 0;
+    let active = 0;
+    let standby = 0;
+    for (const item of botActivities) {
+      if (item.status === "working") working += 1;
+      else if (item.status === "active") active += 1;
+      else standby += 1;
+    }
+    return { all: botActivities.length, working, active, standby };
+  }, [botActivities]);
+
+  const busyBots = useMemo(
+    () => botActivities.filter((item) => item.status === "working" || item.status === "active"),
+    [botActivities],
+  );
+
+  const filterRows: Array<{ key: BoardFilter; label: string; count: number; dotClass: string }> = [
+    { key: "all", label: locale === "zh" ? "全部状态" : "All", count: counts.all, dotClass: "bg-ink-3" },
+    { key: "working", label: locale === "zh" ? "进行中" : "Working", count: counts.working, dotClass: "bg-accent" },
+    { key: "active", label: locale === "zh" ? "今日活跃" : "Active Today", count: counts.active, dotClass: "bg-green" },
+    { key: "standby", label: locale === "zh" ? "待命" : "Standby", count: counts.standby, dotClass: "bg-line-strong" },
+  ];
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5">
+        <div className="mx-2 mb-0.5 text-[11.5px] font-medium text-ink-3">
+          {locale === "zh" ? "状态筛选" : "Views"}
+        </div>
+        {filterRows.map((row) => {
+          const isSelected = boardFilter === row.key;
+          return (
+            <button
+              key={row.key}
+              type="button"
+              onClick={() => onSelectBoardFilter(row.key)}
+              className={`flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                isSelected ? "bg-surface font-medium text-ink shadow-hairline" : "text-ink-2 hover:bg-hover hover:text-ink"
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <span className={`size-1.5 rounded-full ${row.dotClass}`} />
+                <span>{row.label}</span>
+              </span>
+              <span className="text-[11.5px] tabular-nums text-ink-3">{row.count}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {busyBots.length > 0 && (
+        <div className="flex flex-col gap-0.5">
+          <div className="mx-2 mb-0.5 text-[11.5px] font-medium text-ink-3">
+            {locale === "zh" ? "活跃成员" : "Active"}
+          </div>
+          {busyBots.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              onClick={() => onOpenDirectChat(act.botID)}
+              className="flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors hover:bg-hover"
+            >
+              <ContactAvatar name={act.botName} avatarURL={act.botAvatarURL} accentHex={act.botAccentHex} sizeClass="size-6.5" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12.5px] font-medium text-ink">{act.botName}</div>
+                {act.currentTaskTitle && (
+                  <div className="truncate text-[11.5px] text-ink-3">{act.currentTaskTitle}</div>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
 
 export type IMSidebarProps = {
   contacts: ContactSummary[];
@@ -130,14 +739,16 @@ export type IMSidebarProps = {
   totalUnread: number;
   collapsed: boolean;
   locale: "zh" | "en";
-  mainView: "chat" | "board";
+  sidebarTab: SidebarTab;
+  boardFilter: BoardFilter;
   botActivities?: BotActivityItem[];
   meetingRoomActive?: boolean;
   meetingRoomIsConvening?: boolean;
   meetingRoomSessions?: MeetingRoomSessionSummary[];
   activeMeetingSessionID?: string;
   onToggleCollapse: () => void;
-  onSelectMainView: (view: "chat" | "board") => void;
+  onSelectSidebarTab: (tab: SidebarTab) => void;
+  onSelectBoardFilter: (filter: BoardFilter) => void;
   onOpenDirectChat: (botID: string) => void;
   onSelectSession: (sessionID: string) => void;
   onDeleteSession: (sessionID: string) => void;
@@ -159,14 +770,16 @@ const IMSidebar = memo(function IMSidebar({
   totalUnread,
   collapsed,
   locale,
-  mainView,
+  sidebarTab,
+  boardFilter,
   botActivities = [],
   meetingRoomActive = false,
   meetingRoomIsConvening = false,
   meetingRoomSessions = [],
   activeMeetingSessionID = "",
   onToggleCollapse,
-  onSelectMainView,
+  onSelectSidebarTab,
+  onSelectBoardFilter,
   onOpenDirectChat,
   onSelectSession,
   onDeleteSession,
@@ -185,8 +798,6 @@ const IMSidebar = memo(function IMSidebar({
   const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>(() => ({ [activeBotID]: true }));
   const [confirmTargetID, setConfirmTargetID] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-
-  const activeTab: SidebarTab = mainView === "board" ? "board" : "messages";
 
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
@@ -235,22 +846,6 @@ const IMSidebar = memo(function IMSidebar({
     return map;
   }, [sessions]);
 
-  const filteredContacts = useMemo(() => {
-    if (!cleanQuery) return contacts;
-    return contacts.filter((c) => {
-      const subMatches = (sessionsByBot[c.id] ?? []).some((s) =>
-        s.title.toLowerCase().includes(cleanQuery) ||
-        (s.lastMessagePreview ?? "").toLowerCase().includes(cleanQuery),
-      );
-      return (
-        subMatches ||
-        c.name.toLowerCase().includes(cleanQuery) ||
-        c.nickname.toLowerCase().includes(cleanQuery) ||
-        (c.lastMessagePreview ?? "").toLowerCase().includes(cleanQuery)
-      );
-    });
-  }, [contacts, sessionsByBot, cleanQuery]);
-
   const filteredGroups = useMemo(() => {
     const sorted = [...meetingRoomSessions].sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
@@ -275,13 +870,12 @@ const IMSidebar = memo(function IMSidebar({
       aria-label="Sessions navigation"
       className="relative flex h-full shrink-0 overflow-hidden border-r border-line bg-canvas transition-[width]"
       style={{
-        width: collapsed ? 50 : 238,
+        width: collapsed ? 50 : 254,
         transitionDuration: "220ms",
         transitionTimingFunction: "cubic-bezier(0.32, 0.72, 0, 1)",
         willChange: "width",
       }}
     >
-      {/* Collapsed rail quick contacts */}
       {collapsed && (
         <div className="absolute inset-0 z-10 flex flex-col items-center py-2">
           <button
@@ -298,15 +892,12 @@ const IMSidebar = memo(function IMSidebar({
 
           <div className="mt-3 flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
             {railContacts.map((c) => {
-              const isSelected = mainView === "chat" && !meetingRoomActive && activeBotID === c.id;
+              const isSelected = sidebarTab !== "board" && !meetingRoomActive && activeBotID === c.id;
               return (
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => {
-                    onSelectMainView("chat");
-                    onOpenDirectChat(c.id);
-                  }}
+                  onClick={() => onOpenDirectChat(c.id)}
                   title={c.name}
                   className={`relative rounded-[8px] p-0.5 transition-colors ${
                     isSelected ? "bg-surface shadow-hairline" : "hover:bg-hover"
@@ -323,10 +914,9 @@ const IMSidebar = memo(function IMSidebar({
         </div>
       )}
 
-      {/* Full expanded sidebar */}
-      <div className={`flex min-h-0 w-[238px] shrink-0 flex-col py-2 transition-opacity duration-150 ${collapsed ? "pointer-events-none opacity-0" : "opacity-100"}`}>
-        {/* Header: collapse + 消息 / 看板 + search */}
-        <div className="mx-2.5 flex items-center gap-1.5">
+      <div className={`flex min-h-0 w-[254px] shrink-0 flex-col py-2 transition-opacity duration-150 ${collapsed ? "pointer-events-none opacity-0" : "opacity-100"}`}>
+        {/* Header: collapse + 消息 | 联系人 | 看板 + search */}
+        <div className="mx-2 flex items-center gap-1">
           <button
             type="button"
             onClick={onToggleCollapse}
@@ -342,23 +932,32 @@ const IMSidebar = memo(function IMSidebar({
           <div className="flex min-w-0 flex-1 items-center rounded-[8px] bg-inset p-0.5 shadow-hairline">
             <button
               type="button"
-              onClick={() => onSelectMainView("chat")}
-              className={`flex h-6 flex-1 items-center justify-center gap-1 rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
-                activeTab === "messages" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+              onClick={() => onSelectSidebarTab("messages")}
+              className={`flex h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
+                sidebarTab === "messages" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
               <span>{locale === "zh" ? "消息" : "Chats"}</span>
               {totalUnread > 0 && (
-                <span className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-ink/85 px-1 text-[10px] font-semibold tabular-nums text-page">
+                <span className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-ink/85 px-1 text-[10px] font-semibold tabular-nums text-page">
                   {totalUnread > 99 ? "99+" : totalUnread}
                 </span>
               )}
             </button>
             <button
               type="button"
-              onClick={() => onSelectMainView("board")}
-              className={`flex h-6 flex-1 items-center justify-center gap-1 rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
-                activeTab === "board" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+              onClick={() => onSelectSidebarTab("contacts")}
+              className={`flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
+                sidebarTab === "contacts" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              <span>{locale === "zh" ? "联系人" : "People"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectSidebarTab("board")}
+              className={`flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
+                sidebarTab === "board" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
               <span>{locale === "zh" ? "看板" : "Board"}</span>
@@ -380,7 +979,6 @@ const IMSidebar = memo(function IMSidebar({
           </button>
         </div>
 
-        {/* Inline search input */}
         {searchOpen && (
           <div className="mx-2.5 mt-2 flex h-7.5 items-center rounded-[8px] bg-surface px-2 shadow-hairline">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-ink-3">
@@ -415,380 +1013,57 @@ const IMSidebar = memo(function IMSidebar({
           </div>
         )}
 
-        {/* Scrollable body */}
         <div className="bui-scroll mt-2.5 min-h-0 flex-1 overflow-y-auto px-1.5">
-          {activeTab === "board" ? (
-            <div className="flex flex-col gap-1 px-0.5">
-              {botActivities.map((act) => (
-                <button
-                  key={act.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectMainView("chat");
-                    onOpenDirectChat(act.botID);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors hover:bg-hover-2"
-                >
-                  <ContactAvatar name={act.botName} avatarURL={act.botAvatarURL} accentHex={act.botAccentHex} sizeClass="size-7" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-[13px] font-medium text-ink">{act.botName}</span>
-                      <span className="shrink-0 text-[10.5px] text-ink-3">{act.moodLabel}</span>
-                    </div>
-                    <div className="truncate text-[11.5px] text-ink-3">{act.recentAction}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
+          {sidebarTab === "board" ? (
+            <BoardSidebarNav
+              botActivities={botActivities}
+              boardFilter={boardFilter}
+              locale={locale}
+              onSelectBoardFilter={onSelectBoardFilter}
+              onOpenDirectChat={onOpenDirectChat}
+            />
+          ) : sidebarTab === "contacts" ? (
+            <ContactsTabList
+              contacts={contacts}
+              activeBotID={activeBotID}
+              meetingRoomActive={meetingRoomActive}
+              locale={locale}
+              cleanQuery={cleanQuery}
+              onOpenDirectChat={onOpenDirectChat}
+              onNewGroup={onNewGroup}
+              onOpenCreateBotSheet={onOpenCreateBotSheet}
+            />
           ) : (
-            <div className="flex flex-col gap-3">
-              {/* Bots & Nested Sub-Sessions */}
-              <div className="flex flex-col gap-0.5">
-                <div className="mx-1.5 mb-1 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroupCollapsed("bots")}
-                    className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
-                  >
-                    <svg
-                      width="10"
-                      height="10"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      className={`transition-transform duration-150 ${collapsedGroupMap.bots ? "" : "rotate-90"}`}
-                    >
-                      <path d="M9 6l6 6-6 6" />
-                    </svg>
-                    <span>{locale === "zh" ? "联系人" : "Bots"}</span>
-                  </button>
-                  {onOpenCreateBotSheet && (
-                    <button
-                      type="button"
-                      onClick={onOpenCreateBotSheet}
-                      title={locale === "zh" ? "新建 Bot" : "New Bot"}
-                      className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-ink"
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                        <path d="M12 5v14M5 12h14" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-
-                {!collapsedGroupMap.bots && (
-                  <GlideMenu rowSelector="[data-row]" highlightClassName="sidebar-glide-highlight rounded-[8px] bg-hover-2" className="flex flex-col gap-0.5">
-                    {filteredContacts.map((bot) => {
-                      const subSessions = sessionsByBot[bot.id] ?? [];
-                      const isBotActive = mainView === "chat" && !meetingRoomActive && activeBotID === bot.id;
-                      const isExpanded = Boolean(expandedBots[bot.id]);
-                      const confirmClearID = `clearbot:${bot.id}`;
-                      const isConfirmingClear = confirmTargetID === confirmClearID;
-
-                      return (
-                        <div key={bot.id} className="flex flex-col gap-0.5">
-                          <div
-                            data-row
-                            className={`group/bot relative z-10 flex w-full items-center gap-1.5 rounded-[8px] px-1.5 py-1.5 transition-colors ${
-                              isBotActive ? "bg-surface text-ink shadow-hairline" : "text-ink-2 hover:text-ink"
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleBotExpanded(bot.id)}
-                              aria-label="Toggle sessions"
-                              className="flex size-4 shrink-0 items-center justify-center text-ink-3 hover:text-ink"
-                            >
-                              <svg
-                                width="9"
-                                height="9"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2.3"
-                                strokeLinecap="round"
-                                className={`transition-transform duration-150 ${isExpanded ? "rotate-90" : ""}`}
-                              >
-                                <path d="M9 6l6 6-6 6" />
-                              </svg>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmTargetID(null);
-                                onSelectMainView("chat");
-                                onOpenDirectChat(bot.id);
-                              }}
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                            >
-                              <ContactAvatar name={bot.name} avatarURL={bot.avatarURL} accentHex={bot.accentHex} sizeClass="size-6.5" />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1">
-                                  <span className="truncate text-[13px] font-medium text-ink">{bot.name}</span>
-                                  {bot.isButler && (
-                                    <span className="shrink-0 rounded-[4px] bg-inset px-1 text-[10px] font-medium text-ink-3">
-                                      {locale === "zh" ? "总管" : "Chief"}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </button>
-
-                            {bot.unreadCount > 0 && (
-                              <span className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-green px-1 text-[10px] font-semibold tabular-nums text-white group-hover/bot:hidden">
-                                {bot.unreadCount > 99 ? "99+" : bot.unreadCount}
-                              </span>
-                            )}
-
-                            <div className={`${isConfirmingClear ? "flex" : "hidden group-hover/bot:flex"} shrink-0 items-center gap-0.5`}>
-                              {!isConfirmingClear && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onSelectMainView("chat");
-                                    onNewBotSession(bot.id);
-                                  }}
-                                  title={locale === "zh" ? "新建会话" : "New Session"}
-                                  className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-ink"
-                                >
-                                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                                    <path d="M12 5v14M5 12h14" />
-                                  </svg>
-                                </button>
-                              )}
-                              {onDeleteBotHistory && subSessions.length > 0 && (
-                                isConfirmingClear ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setConfirmTargetID(null);
-                                      onDeleteBotHistory(bot.id);
-                                    }}
-                                    onMouseLeave={() => setConfirmTargetID(null)}
-                                    className="rounded-[5px] bg-red px-1.5 py-0.5 text-[10px] font-medium text-white"
-                                  >
-                                    {locale === "zh" ? "全删" : "Clear All"}
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setConfirmTargetID(confirmClearID);
-                                    }}
-                                    title={locale === "zh" ? "删除该联系人全部会话" : "Delete all sessions"}
-                                    className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-red"
-                                  >
-                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                                      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
-                                    </svg>
-                                  </button>
-                                )
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Expandable sub-sessions list */}
-                          {isExpanded && subSessions.length > 0 && (
-                            <div className="ml-5 flex flex-col gap-0.5 border-l border-line pl-1.5">
-                              {subSessions.map((sub) => {
-                                const isSubActive = isBotActive && activeSessionID === sub.id;
-                                const rel = formatRelativeTime(sub.updatedAt, locale);
-                                const previewLabel = sub.lastMessagePreview?.trim() || sub.title;
-                                return (
-                                  <div
-                                    key={sub.id}
-                                    className={`group/sub flex items-center gap-1 rounded-[7px] px-2 py-1 transition-colors ${
-                                      isSubActive
-                                        ? "bg-hover-2 text-ink"
-                                        : "text-ink-3 hover:bg-hover hover:text-ink"
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        onSelectMainView("chat");
-                                        onSelectSession(sub.id);
-                                      }}
-                                      className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-left"
-                                    >
-                                      <span className="truncate text-[12px] font-medium">{previewLabel}</span>
-                                      {(sub.unreadCount ?? 0) > 0 ? (
-                                        <span className="size-1.5 shrink-0 rounded-full bg-green" />
-                                      ) : (
-                                        rel && (
-                                          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover/sub:hidden">
-                                            {rel}
-                                          </span>
-                                        )
-                                      )}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onDeleteSession(sub.id);
-                                      }}
-                                      title={locale === "zh" ? "删除会话" : "Delete session"}
-                                      className="hidden size-4 shrink-0 items-center justify-center rounded-[4px] text-ink-3 group-hover/sub:flex hover:text-red"
-                                    >
-                                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                                        <path d="M18 6L6 18M6 6l12 12" />
-                                      </svg>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </GlideMenu>
-                )}
-              </div>
-
-              {/* Group Chats */}
-              <div className="flex flex-col gap-0.5">
-                <div className="mx-1.5 mb-1 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroupCollapsed("groups")}
-                    className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
-                  >
-                    <svg
-                      width="10"
-                      height="10"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      className={`transition-transform duration-150 ${collapsedGroupMap.groups ? "" : "rotate-90"}`}
-                    >
-                      <path d="M9 6l6 6-6 6" />
-                    </svg>
-                    <span>{locale === "zh" ? "群聊" : "Groups"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onNewGroup}
-                    className="flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
-                  >
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                      <path d="M12 5v14M5 12h14" />
-                    </svg>
-                    <span>{locale === "zh" ? "拉群" : "New"}</span>
-                  </button>
-                </div>
-
-                {!collapsedGroupMap.groups && (
-                  <div className="flex flex-col gap-0.5">
-                    {filteredGroups.map((g) => {
-                      const isActive = mainView === "chat" && meetingRoomActive && activeMeetingSessionID === g.id;
-                      const relTime = formatRelativeTime(g.updatedAt, locale);
-                      const confirmGrpID = `grp:${g.id}`;
-                      const isConfirming = confirmTargetID === confirmGrpID;
-                      return (
-                        <div
-                          key={g.id}
-                          className={`group/item relative flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 transition-colors ${
-                            isActive ? "bg-surface text-ink shadow-hairline" : "text-ink-2 hover:bg-hover hover:text-ink"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmTargetID(null);
-                              onSelectMainView("chat");
-                              onSelectMeetingSession(g.id);
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                          >
-                            <GroupAvatarMosaic participantIDs={g.participantIDs} contacts={contacts} />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1.5">
-                                <span className="flex min-w-0 items-center gap-1 truncate text-[13px] font-medium text-ink">
-                                  <span className="truncate">{g.title}</span>
-                                  {meetingRoomIsConvening && isActive && (
-                                    <span className="size-1.5 shrink-0 rounded-full bg-green" />
-                                  )}
-                                </span>
-                                {relTime && (
-                                  <span className="shrink-0 text-[11px] tabular-nums text-ink-3 group-hover/item:hidden">{relTime}</span>
-                                )}
-                              </div>
-                              <div className="truncate text-[11.5px] text-ink-3 tabular-nums">
-                                {locale === "zh" ? `${g.participantIDs.length} 人` : `${g.participantIDs.length}`}
-                              </div>
-                            </div>
-                          </button>
-
-                          {isConfirming ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmTargetID(null);
-                                onDissolveMeetingSession?.(g.id);
-                              }}
-                              onMouseLeave={() => setConfirmTargetID(null)}
-                              className="shrink-0 rounded-[5px] bg-red px-1.5 py-0.5 text-[10.5px] font-medium text-white"
-                            >
-                              {locale === "zh" ? "解散" : "Dissolve"}
-                            </button>
-                          ) : (
-                            <div className="hidden shrink-0 items-center gap-0.5 group-hover/item:flex">
-                              {onTogglePinMeetingSession && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onTogglePinMeetingSession(g.id);
-                                  }}
-                                  title={g.isPinned ? (locale === "zh" ? "取消置顶" : "Unpin") : locale === "zh" ? "置顶" : "Pin"}
-                                  className={`flex size-5 items-center justify-center rounded-[5px] hover:bg-hover-2 ${
-                                    g.isPinned ? "text-ink" : "text-ink-3"
-                                  }`}
-                                >
-                                  <svg width="10" height="10" viewBox="0 0 24 24" fill={g.isPinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2.1">
-                                    <path d="M12 17v5M5 9l7-7 7 7-3 3v4H8v-4z" />
-                                  </svg>
-                                </button>
-                              )}
-                              {onDissolveMeetingSession && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setConfirmTargetID(confirmGrpID);
-                                  }}
-                                  title={locale === "zh" ? "解散群聊" : "Dissolve group"}
-                                  className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-red"
-                                >
-                                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                                    <path d="M18 6L6 18M6 6l12 12" />
-                                  </svg>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+            <MessagesTabList
+              contacts={contacts}
+              sessionsByBot={sessionsByBot}
+              groups={filteredGroups}
+              activeBotID={activeBotID}
+              activeSessionID={activeSessionID}
+              meetingRoomActive={meetingRoomActive}
+              meetingRoomIsConvening={meetingRoomIsConvening}
+              activeMeetingSessionID={activeMeetingSessionID}
+              locale={locale}
+              cleanQuery={cleanQuery}
+              collapsedGroupMap={collapsedGroupMap}
+              expandedBots={expandedBots}
+              confirmTargetID={confirmTargetID}
+              onToggleGroupCollapsed={toggleGroupCollapsed}
+              onToggleBotExpanded={toggleBotExpanded}
+              onSetConfirmTargetID={setConfirmTargetID}
+              onOpenDirectChat={onOpenDirectChat}
+              onSelectSession={onSelectSession}
+              onNewBotSession={onNewBotSession}
+              onDeleteSession={onDeleteSession}
+              onDeleteBotHistory={onDeleteBotHistory}
+              onNewGroup={onNewGroup}
+              onSelectMeetingSession={onSelectMeetingSession}
+              onTogglePinMeetingSession={onTogglePinMeetingSession}
+              onDissolveMeetingSession={onDissolveMeetingSession}
+            />
           )}
         </div>
 
-        {/* Footer: Bots Settings */}
         <div className="mx-2.5 mt-2 border-t border-line pt-2">
           <button
             type="button"

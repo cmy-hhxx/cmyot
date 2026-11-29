@@ -389,7 +389,7 @@ final class CotButlerManager {
     }
     
     
-    func resolvedAvatarDataURL(pointSize: CGFloat = 64) -> String? {
+    func resolvedAvatarDataURL(pointSize: CGFloat = 128) -> String? {
         let cfg = AIBotStore.shared.config(for: .butler)
         let customID = self.customAvatarImage.map { String(UInt(bitPattern: ObjectIdentifier($0))) } ?? "none"
         let cacheKey = "\(Int(pointSize))|\(self.avatarVariantIndex ?? -1)|\(customID)|\(cfg.artworkVariantIndex ?? -1)|\(cfg.endpointID?.uuidString ?? "")|\(cfg.modelOverride)"
@@ -398,12 +398,18 @@ final class CotButlerManager {
         }
         let image = AIBotStore.shared.resolvedAvatarImage(for: .butler, pointSize: pointSize)
             ?? self.customAvatarImage
-            ?? AIGijinkaImageLoader.shared.thumbnail(for: self.resolvedArtwork(), maxPixelSize: pointSize)
-        guard let image,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:])
-        else {
+            ?? AIGijinkaImageLoader.shared.thumbnail(for: self.resolvedArtwork(), maxPixelSize: max(256, pointSize * 2))
+        let pngData: Data? = {
+            guard let image else { return nil }
+            if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+            }
+            guard let tiff = image.tiffRepresentation,
+                  let rep = NSBitmapImageRep(data: tiff)
+            else { return nil }
+            return rep.representation(using: .png, properties: [:])
+        }()
+        guard let png = pngData else {
             self.cachedAvatarDataURLKey = cacheKey
             self.cachedAvatarDataURLValue = nil
             return nil
@@ -804,12 +810,12 @@ final class CotButlerManager {
         let cleanBot = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetBotID = cleanBot.isEmpty ? AIBotID.butler.rawValue : cleanBot
         let title = self.resolvedBotDisplayTitle(for: targetBotID)
-        let botWorkspace = self.database.findButlerWorkspace(botID: targetBotID)
+        let botWorkspace = self.database.ensureDedicatedWorkspace(forBotID: targetBotID, displayName: title)
         let session = self.database.ensureDirectSession(
             forBotID: targetBotID,
             defaultTitle: title,
-            workspaceID: botWorkspace?.id,
-            workspacePath: botWorkspace?.folderPath
+            workspaceID: botWorkspace.id,
+            workspacePath: botWorkspace.folderPath
         )
         let didChange = (self.activeSessionID != session.id)
         if didChange && self.isStreaming {
@@ -843,14 +849,14 @@ final class CotButlerManager {
         }
         let cleanBot = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetBotID = cleanBot.isEmpty ? AIBotID.butler.rawValue : cleanBot
-        let botWorkspace = self.database.findButlerWorkspace(botID: targetBotID)
         let baseTitle = self.resolvedBotDisplayTitle(for: targetBotID)
+        let botWorkspace = self.database.ensureDedicatedWorkspace(forBotID: targetBotID, displayName: baseTitle)
         let existingCount = self.sessions.filter { $0.botID == targetBotID }.count
         let newTitle = existingCount == 0 ? baseTitle : "\(baseTitle) #\(existingCount + 1)"
         let created = self.database.createButlerSession(
             title: newTitle,
-            workspaceID: botWorkspace?.id ?? self.activeWorkspaceID,
-            workspacePath: botWorkspace?.folderPath ?? self.activeWorkspacePath,
+            workspaceID: botWorkspace.id,
+            workspacePath: botWorkspace.folderPath,
             botID: targetBotID
         )
         self.activeSessionID = created.id
@@ -948,11 +954,11 @@ final class CotButlerManager {
         guard self.currentBotID == AIBotID.butler.rawValue else { return }
         guard !self.messages.isEmpty, (self.activeSession?.unreadCount ?? 0) == 0 else { return }
         self.finalizeAndSummarizeSessionIfNeeded(sessionID: self.activeSessionID)
-        let botWorkspace = self.database.findButlerWorkspace(botID: AIBotID.butler.rawValue)
+        let botWorkspace = self.database.ensureDedicatedWorkspace(forBotID: AIBotID.butler.rawValue, displayName: self.name)
         let fresh = self.database.createButlerSession(
             title: AppLanguage.text("总管对话", en: "Butler Chat"),
-            workspaceID: botWorkspace?.id ?? self.activeWorkspaceID,
-            workspacePath: botWorkspace?.folderPath ?? self.activeWorkspacePath,
+            workspaceID: botWorkspace.id,
+            workspacePath: botWorkspace.folderPath,
             botID: AIBotID.butler.rawValue
         )
         self.activeSessionID = fresh.id
@@ -1802,6 +1808,7 @@ final class CotButlerManager {
             - **先聊天，别机械触发工具人设**：当用户跟你打招呼（如「你好」「在吗」）、闲聊、吐槽、发表情包或询问意见时，用你自己的性格和口吻像真人朋友一样自然回应、接梗或互动。绝对不能机械地把「你好」翻译成「Hello」或强行分析总结！
             - 只有当用户明确提出需求或贴入待处理正文（例如「帮我翻译这段」「总结一下」「整理这段周报」）时，才执行你的专业能力并给出高质量结果。
             - **说人话、严禁 AI 腔**：禁止使用「好的！」「当然可以！」「请问有什么我可以帮您的」「综上所述」「希望对你有帮助」等客服套话。
+            - **汇报文档就事论事，严禁转述系统趣味占位名**：文档有真实有意义的名字时直接报正式名并重点讲内容；若是“听歌的独角兽”“雀跃的风铃”等随机临时占位名，绝不要念出该占位名，直接汇报文档实际内容。
             """
         ]
         if !stagePrompt.isEmpty {
@@ -2215,12 +2222,12 @@ final class CotButlerManager {
         let cleanBot = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetBotID = cleanBot.isEmpty ? AIBotID.butler.rawValue : cleanBot
         let displayTitle = self.resolvedBotDisplayTitle(for: targetBotID)
-        let botWorkspace = self.database.findButlerWorkspace(botID: targetBotID)
+        let botWorkspace = self.database.ensureDedicatedWorkspace(forBotID: targetBotID, displayName: displayTitle)
         let session = self.database.ensureDirectSession(
             forBotID: targetBotID,
             defaultTitle: displayTitle,
-            workspaceID: botWorkspace?.id,
-            workspacePath: botWorkspace?.folderPath
+            workspaceID: botWorkspace.id,
+            workspacePath: botWorkspace.folderPath
         )
         var enrichedMeta = metadata
         if targetBotID != AIBotID.butler.rawValue {
@@ -2365,7 +2372,12 @@ final class CotButlerManager {
                 switch source {
                     case "doc":
                         if let title = snap.activeDocumentTitle, let excerpt = snap.activeDocumentExcerpt {
-                            sections.append("<attached_active_document title=\"\(title)\">\n\(excerpt)\n</attached_active_document>")
+                            let safeTitle = DocumentReportTitleResolver.reportLabel(
+                                title: title,
+                                content: excerpt,
+                                hasFilePath: snap.activeDocumentHasFilePath ?? false
+                            )
+                            sections.append("<attached_active_document title=\"\(safeTitle)\">\n\(excerpt)\n</attached_active_document>")
                         }
                     case "selection":
                         if let sel = snap.activeDocumentSelection {
@@ -2499,6 +2511,7 @@ final class CotButlerManager {
           - 问现在几点、今天星期几，直接用上面的「当前本地时间」答。
           - 问你是什么模型，直接报当前模型名，不扯无关配置。
         - 严禁暴露内部技术黑话或标签（不要出现「SQLite」「数据库」「KYC」「Action」「JSON」「<cot_actions>」「Pi RPC」及英文内部 ID）；提到助手时一律用中文名（如「续写幽灵」「双语翻译官」「周报搭子」）。
+        - **汇报文档就事论事，严禁转述系统趣味占位名**：如果文档有真正有意义的正式文件名/标题，直接说那个名字并重点汇报内容；如果是“听歌的独角兽”“雀跃的风铃”“喝茶的睡袋”这类系统随机生成的临时趣味名，绝不要念出这个占位名，直接汇报文档里的真实内容与工作进展。
         """)
         
         if piToolsAvailable {
@@ -2531,13 +2544,18 @@ final class CotButlerManager {
         
         if self.database === CotLocalDatabase.shared {
             let snap = CotAgentCoordinator.shared.lastWorkspaceSnapshot
+            let safeDocTitle = DocumentReportTitleResolver.sanitizeContextTitle(
+                snap?.activeDocumentTitle,
+                content: snap?.activeDocumentExcerpt,
+                hasFilePath: snap?.activeDocumentHasFilePath ?? false
+            )
             let personal = CotButlerProactiveEngine.shared.buildDeepPersonalContextSummary(
                 watchlist: CotMarketService.shared.watchlist,
                 quotes: CotMarketService.shared.quotes,
                 memories: self.memoryStore.memories,
                 unreadPodcasts: CotPodcastService.shared.unreadReminders,
                 browsingHistory: AIHotNewsService.shared.browsingHistory,
-                activeDocTitle: snap?.activeDocumentTitle
+                activeDocTitle: safeDocTitle
             )
             if !personal.isEmpty {
                 lines.append("## 你对这位用户的深度了解（自然融入对话与主动建议中，勿机械复读）\n\(personal)")

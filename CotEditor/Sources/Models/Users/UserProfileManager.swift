@@ -176,12 +176,41 @@ nonisolated struct UserProfile: Identifiable, Codable, Sendable, Equatable {
     
     
     /// Center-crops `image` to a square and encodes a crisp PNG representation capped at `maxSide` px.
-    static func processedAvatarPNGData(from image: NSImage, maxSide: CGFloat = 256) -> Data? {
+    static func processedAvatarPNGData(from image: NSImage, maxSide: CGFloat = 512) -> Data? {
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           cg.width > 2,
+           cg.height > 2
+        {
+            let cropSide = min(cg.width, cg.height)
+            let cropX = max(0, (cg.width - cropSide) / 2)
+            let cropY = max(0, (cg.height - cropSide) / 2)
+            let cropRect = CGRect(x: cropX, y: cropY, width: cropSide, height: cropSide)
+            let croppedCG = cg.cropping(to: cropRect) ?? cg
+            
+            let sideInt = max(64, min(Int(maxSide), cropSide))
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: nil,
+                width: sideInt,
+                height: sideInt,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(croppedCG, in: CGRect(x: 0, y: 0, width: sideInt, height: sideInt))
+                if let outCG = ctx.makeImage() {
+                    let rep = NSBitmapImageRep(cgImage: outCG)
+                    return rep.representation(using: .png, properties: [:])
+                }
+            }
+        }
         
         let sourceSize = image.size
         guard sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         
-        let targetSide = max(32, min(maxSide, max(sourceSize.width, sourceSize.height)))
+        let targetSide = max(64, min(maxSide, max(sourceSize.width, sourceSize.height)))
         let sideInt = Int(round(targetSide))
         
         guard let rep = NSBitmapImageRep(

@@ -494,7 +494,7 @@ final class AIGijinkaImageLoader {
     /// Returns a pre-rasterized 1:1 Retina square avatar (head & bust framed for vertical portraits)
     /// backed by a concrete `NSBitmapImageRep` for 120fps CoreAnimation transforms.
     func squareAvatar(for artwork: AIGijinkaArtwork, pointSize: CGFloat = 122) -> NSImage? {
-        let sideBucket = max(32, Int(pointSize.rounded()))
+        let sideBucket = max(64, Int(pointSize.rounded()))
         let cacheKey = "\(artwork.id)@sq\(sideBucket)"
         if let cached = self.squareAvatars[cacheKey] {
             return cached
@@ -560,7 +560,7 @@ final class AIGijinkaImageLoader {
         let cropRect = CGRect(x: cropX, y: cropY, width: max(1, cropSide), height: max(1, cropSide)).integral
         let croppedCG = cg.cropping(to: cropRect) ?? cg
         
-        let outPx = max(64, Int(sidePts * 2))
+        let outPx = min(512, max(192, Int(sidePts * 3)))
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,

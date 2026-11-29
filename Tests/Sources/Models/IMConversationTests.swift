@@ -4,6 +4,7 @@
 //  Tests
 //
 
+import AppKit
 import Foundation
 import SQLite3
 import Testing
@@ -460,5 +461,49 @@ struct IMConversationTests {
         )
         #expect(translatePrompt.contains("你好"))
         #expect(translatePrompt.contains("STICKER") || translatePrompt.contains("表情包"))
+    }
+    
+    
+    @Test func ensureDedicatedWorkspaceCreatesPerBotDirectoryAndIsIdempotent() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotBotDedicatedWS-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        
+        let db = CotLocalDatabase(customURL: dir.appending(path: "ws.sqlite3"))
+        let first = db.ensureDedicatedWorkspace(forBotID: "translate", displayName: "双语翻译官")
+        let second = db.ensureDedicatedWorkspace(forBotID: "translate", displayName: "双语翻译官")
+        #expect(first.id == second.id)
+        #expect(first.botID == "translate")
+        let folder = try #require(first.folderPath)
+        #expect(!folder.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: folder))
+    }
+    
+    
+    @Test func processedAvatarPNGPreservesHighResPixelsEvenWithSmallPointSize() throws {
+        let px = 320
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: px,
+            height: px,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: px, height: px))
+        let cg = try #require(ctx.makeImage())
+        let rep = NSBitmapImageRep(cgImage: cg)
+        rep.size = NSSize(width: 44, height: 44)
+        let img = NSImage(size: NSSize(width: 44, height: 44))
+        img.addRepresentation(rep)
+        
+        let pngData = try #require(UserProfileManager.processedAvatarPNGData(from: img))
+        let outRep = try #require(NSBitmapImageRep(data: pngData))
+        #expect(outRep.pixelsWide == 320)
+        #expect(outRep.pixelsHigh == 320)
     }
 }

@@ -72,7 +72,8 @@ extension AIBotStore {
         modelOverride: String = "",
         personaPrompt: String,
         baseline: BotPersonalityBaseline = .calm,
-        preferredStickerCategories: [String] = []
+        preferredStickerCategories: [String] = [],
+        proactiveLevel: BotProactiveLevel = .off
     ) -> CustomBotProfile {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = cleanName.isEmpty ? AppLanguage.text("新助手", en: "Custom Bot") : cleanName
@@ -104,7 +105,8 @@ extension AIBotStore {
             preferredStickerCategories: preferredStickerCategories,
             accentHex: Self.customAccentPalette[paletteIdx],
             isEnabled: true,
-            createdAt: now
+            createdAt: now,
+            proactiveLevel: proactiveLevel
         )
         self.saveCustomBot(profile)
         let initialEmotion = BotEmotionEngine.initialState(botID: id, baseline: baseline)
@@ -314,7 +316,7 @@ extension AIBotStore {
         guard let custom = self.customBots.first(where: { $0.id == id }) else { return nil }
         if let assetID = custom.avatarAssetID,
            let asset = UserMediaLibraryStore.shared.avatars.first(where: { $0.id == assetID }),
-           let thumb = UserMediaLibraryStore.shared.thumbnailImage(for: asset, maxPixelSize: pointSize * 2)
+           let thumb = UserMediaLibraryStore.shared.thumbnailImage(for: asset, maxPixelSize: max(320, pointSize * 3))
         {
             self.customBotAvatarCache[id] = thumb
             return thumb
@@ -322,7 +324,7 @@ extension AIBotStore {
         if let artworkID = custom.avatarArtworkID {
             for char in AIGijinkaCharacter.allCharacters {
                 if let art = char.artworks.first(where: { $0.id == artworkID }),
-                   let sq = AIGijinkaImageLoader.shared.squareAvatar(for: art, pointSize: pointSize)
+                   let sq = AIGijinkaImageLoader.shared.squareAvatar(for: art, pointSize: max(128, pointSize))
                 {
                     self.customBotAvatarCache[id] = sq
                     return sq

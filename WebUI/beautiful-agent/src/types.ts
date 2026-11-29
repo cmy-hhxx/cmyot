@@ -95,6 +95,10 @@ export type ContactSummary = {
   isPinned: boolean;
 };
 
+export type SidebarTab = "messages" | "contacts" | "board";
+
+export type BoardFilter = "all" | "working" | "active" | "standby";
+
 export type BotActivityItem = {
   id: string;
   botID: string;
@@ -108,6 +112,29 @@ export type BotActivityItem = {
   updatedAtMs?: number | null;
   sessionCount: number;
   reportedToButler: boolean;
+  status?: "working" | "active" | "standby";
+  currentTaskTitle?: string | null;
+  currentTaskSummary?: string | null;
+  todayTaskCount?: number;
+  deliverableKind?: string | null;
+  deliverableTargetID?: string | null;
+  deliverableTitle?: string | null;
+  lastChatPreview?: string | null;
+};
+
+export type BoardTimelineEvent = {
+  id: string;
+  botID: string;
+  botName: string;
+  botAvatarURL?: string | null;
+  botAccentHex: string;
+  status: "running" | "done" | "error";
+  title: string;
+  detail?: string | null;
+  deliverableKind?: string | null;
+  deliverableTargetID?: string | null;
+  deliverableTitle?: string | null;
+  timestampMs: number;
 };
 
 export type WorkspaceOption = {
@@ -306,6 +333,7 @@ export type HostState = {
   activeBotID?: string;
   totalUnread?: number;
   botActivities?: BotActivityItem[];
+  boardTimeline?: BoardTimelineEvent[];
 };
 
 export type StreamPatch = {

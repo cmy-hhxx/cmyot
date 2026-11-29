@@ -1444,8 +1444,6 @@ struct AIBotsSettingsView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            BotsGlobalProactiveCard()
-            
             HStack(alignment: .top, spacing: 12) {
                 BotMasterListSidebar(
                     selectedTarget: self.$selectedTarget,
@@ -1460,6 +1458,8 @@ struct AIBotsSettingsView: View {
                 self.detailInspector
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            
+            BotsGlobalProactiveCard()
         }
         .frame(width: Self.fixedStageWidth, alignment: .topLeading)
         .onAppear {
@@ -1518,8 +1518,7 @@ struct AIBotsSettingsView: View {
                     CustomBotInspectorView(
                         customBot: customBot,
                         cardSurface: self.cardSurface,
-                        cardBorder: self.cardBorder,
-                        onEdit: { self.editingCustomBot = customBot }
+                        cardBorder: self.cardBorder
                     )
                 } else {
                     AIBotInlineInspectorView(
@@ -1582,6 +1581,7 @@ private struct AIBotInlineInspectorView: View {
     @State private var gatewayGroups: [AIBotStore.SelectableGatewayGroup] = []
     @State private var isRefreshingModels = false
     @State private var isShowingAvatarLibraryPicker = false
+    @State private var isMoreExpanded = false
     @State private var savedBannerVisible = false
     
     private var activeGatewayGroup: AIBotStore.SelectableGatewayGroup? {
@@ -1620,16 +1620,7 @@ private struct AIBotInlineInspectorView: View {
         if self.pendingResetAvatar {
             return nil
         }
-        return self.botStore.resolvedPortraitImage(for: self.botID, pointWidth: 44, pointHeight: 44)
-    }
-    
-    private var selectedModelLabel: String {
-        let defaultModel = self.activeGatewayGroup?.profile.displayModel ?? AIProvider.openCodeGo.defaultModel
-        let trimmedOverride = self.config.modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedOverride.isEmpty {
-            return AppLanguage.text("默认 (\(defaultModel))", en: "Default (\(defaultModel))")
-        }
-        return trimmedOverride
+        return self.botStore.resolvedAvatarImage(for: self.botID, pointSize: 128)
     }
     
     private var hasEffectiveCustomAvatar: Bool {
@@ -1640,37 +1631,49 @@ private struct AIBotInlineInspectorView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SettingsGroupCard(title: AppLanguage.text("身份", en: "Identity")) {
-                VStack(alignment: .leading, spacing: 10) {
+            SettingsGroupCard(title: AppLanguage.text("基本设置", en: "Profile")) {
+                VStack(alignment: .leading, spacing: 12) {
                     self.headerSummaryRow
                     Divider()
-                    self.avatarPickerRow
                     self.nicknameRow
+                    self.personaEditorSection
+                    BotProactiveLevelRow(proactiveLevel: self.$proactiveLevel) { nextLevel in
+                        self.config.proactiveLevel = nextLevel
+                        self.botStore.updateConfig(self.config, for: self.botID)
+                        self.savedBannerVisible = false
+                    }
+                    Divider()
+                    self.actionBar
                 }
                 .padding(12)
             }
             
-            SettingsGroupCard(title: AppLanguage.text("模型", en: "Model")) {
-                self.modelPickerRow
-                    .padding(12)
-            }
-            
-            BotProactiveAndWorkspaceCard(
-                botIDString: self.botID.rawValue,
-                proactiveLevel: self.$proactiveLevel,
-                onProactiveChanged: { nextLevel in
-                    self.config.proactiveLevel = nextLevel
-                    self.botStore.updateConfig(self.config, for: self.botID)
-                    self.savedBannerVisible = false
+            SettingsGroupCard(title: nil) {
+                DisclosureGroup(AppLanguage.text("更多设置", en: "More"), isExpanded: self.$isMoreExpanded) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        BotModelOverrideMenuRow(
+                            endpointID: self.$config.endpointID,
+                            modelOverride: self.$config.modelOverride,
+                            gatewayGroups: self.gatewayGroups,
+                            cardBorder: self.cardBorder,
+                            isRefreshingModels: self.isRefreshingModels,
+                            onChanged: { self.savedBannerVisible = false },
+                            onRefreshModels: { Task { await self.refreshModels() } }
+                        )
+                        
+                        Divider()
+                        
+                        HStack {
+                            Button(AppLanguage.text("恢复默认设置", en: "Reset to Defaults"), role: .destructive) {
+                                self.resetCurrentBot()
+                            }
+                            .controlSize(.small)
+                            Spacer()
+                        }
+                    }
+                    .padding(.top, 8)
                 }
-            )
-            
-            SettingsGroupCard(title: AppLanguage.text("人设", en: "Persona")) {
-                VStack(alignment: .leading, spacing: 10) {
-                    self.personaEditorSection
-                    Divider()
-                    self.actionBar
-                }
+                .font(.system(size: 12.5, weight: .medium))
                 .padding(12)
             }
         }
@@ -1682,34 +1685,58 @@ private struct AIBotInlineInspectorView: View {
     private var headerSummaryRow: some View {
         let accent = Color(hexString: self.resolvedCharacter?.accentHex ?? self.botID.accentHex)
         let shownName = self.displayedNickname
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
             ZStack {
                 if let portrait = self.displayedPortrait {
                     Image(nsImage: portrait)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFill()
-                        .frame(width: 44, height: 44, alignment: .center)
                 } else {
                     accent.opacity(0.16)
                     Text(String(shownName.prefix(1)))
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(accent)
                 }
             }
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(width: 52, height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(self.cardBorder, lineWidth: 0.75)
             )
             
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(shownName)
                     .font(.system(size: 14, weight: .semibold))
-                Text(self.botID.handle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                
+                HStack(spacing: 6) {
+                    Button(AppLanguage.text("上传头像", en: "Upload")) {
+                        self.pickCustomAvatar()
+                    }
+                    .controlSize(.small)
+                    
+                    Button(AppLanguage.text("头像库", en: "Library")) {
+                        self.isShowingAvatarLibraryPicker.toggle()
+                    }
+                    .controlSize(.small)
+                    .popover(isPresented: self.$isShowingAvatarLibraryPicker, arrowEdge: .bottom) {
+                        AvatarLibraryPickerPopover { asset in
+                            self.applyLibraryAvatarAsset(asset)
+                        }
+                    }
+                    
+                    if self.hasEffectiveCustomAvatar {
+                        Button(AppLanguage.text("默认", en: "Reset")) {
+                            self.pendingAvatarData = nil
+                            self.pendingAvatarSourceURL = nil
+                            self.pendingResetAvatar = true
+                            self.savedBannerVisible = false
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
             
             Spacer(minLength: 6)
@@ -1723,56 +1750,6 @@ private struct AIBotInlineInspectorView: View {
                         self.botStore.updateConfig(self.config, for: self.botID)
                     }
             }
-            
-            Button(AppLanguage.text("打开对话", en: "Open Chat")) {
-                _ = self.butlerManager.openDirectChat(botID: self.botID.rawValue)
-                self.butlerManager.requestOpenHub()
-            }
-            .controlSize(.small)
-        }
-    }
-    
-    private var avatarPickerRow: some View {
-        HStack(spacing: 8) {
-            Text(AppLanguage.text("头像", en: "Avatar"))
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 52, alignment: .leading)
-            
-            Button(AppLanguage.text("上传", en: "Upload")) {
-                self.pickCustomAvatar()
-            }
-            .controlSize(.small)
-            
-            Button {
-                self.isShowingAvatarLibraryPicker.toggle()
-            } label: {
-                Label(AppLanguage.text("头像库", en: "Library"), systemImage: "photo.stack")
-            }
-            .controlSize(.small)
-            .popover(isPresented: self.$isShowingAvatarLibraryPicker, arrowEdge: .bottom) {
-                AvatarLibraryPickerPopover { asset in
-                    let url = UserMediaLibraryStore.shared.fileURL(for: asset)
-                    if let data = try? Data(contentsOf: url), !data.isEmpty {
-                        self.pendingAvatarData = data
-                        self.pendingAvatarSourceURL = nil
-                        self.pendingResetAvatar = false
-                        self.savedBannerVisible = false
-                    }
-                    self.isShowingAvatarLibraryPicker = false
-                }
-            }
-            
-            if self.hasEffectiveCustomAvatar {
-                Button(AppLanguage.text("恢复默认", en: "Reset")) {
-                    self.pendingAvatarData = nil
-                    self.pendingAvatarSourceURL = nil
-                    self.pendingResetAvatar = true
-                    self.savedBannerVisible = false
-                }
-                .controlSize(.small)
-            }
-            Spacer(minLength: 0)
         }
     }
     
@@ -1781,7 +1758,7 @@ private struct AIBotInlineInspectorView: View {
             Text(AppLanguage.text("名称", en: "Name"))
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.secondary)
-                .frame(width: 52, alignment: .leading)
+                .frame(width: 56, alignment: .leading)
             
             TextField(
                 self.botID == .butler ? "曜" : self.botID.displayName,
@@ -1795,116 +1772,37 @@ private struct AIBotInlineInspectorView: View {
         }
     }
     
-    private var modelPickerRow: some View {
-        let activeGatewayTitle = self.activeGatewayGroup?.title ?? "API 网关"
-        let defaultModel = self.activeGatewayGroup?.profile.displayModel ?? AIProvider.openCodeGo.defaultModel
-        return HStack(spacing: 8) {
-            Menu {
-                let isFollowingDefault = (self.config.endpointID == nil && self.config.modelOverride.isEmpty)
-                Button {
-                    self.config.endpointID = nil
-                    self.config.modelOverride = ""
-                    self.savedBannerVisible = false
-                } label: {
-                    Text(isFollowingDefault
-                         ? "✓  跟随 \(activeGatewayTitle) 默认 (\(defaultModel))"
-                         : "跟随 \(activeGatewayTitle) 默认 (\(defaultModel))")
-                }
-                
-                ForEach(self.gatewayGroups) { group in
-                    if !group.models.isEmpty {
-                        Divider()
-                        Section(group.title) {
-                            ForEach(group.models, id: \.self) { modelID in
-                                let picked = (self.config.modelOverride == modelID
-                                              && (self.config.endpointID == group.profile.id || (self.config.endpointID == nil && group.isActive)))
-                                Button(picked ? "✓  \(modelID)" : modelID) {
-                                    self.config.endpointID = group.profile.id
-                                    self.config.modelOverride = modelID
-                                    self.savedBannerVisible = false
-                                }
-                            }
-                        }
-                    }
-                }
-                
-                Divider()
-                Button(self.isRefreshingModels ? "正在刷新模型…" : "刷新模型列表") {
-                    Task { await self.refreshModels() }
-                }
-                .disabled(self.isRefreshingModels)
-            } label: {
-                HStack(spacing: 6) {
-                    Text(self.selectedModelLabel)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .frame(minHeight: 28)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(self.cardBorder, lineWidth: 0.75)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            
-            Button {
-                Task { await self.refreshModels() }
-            } label: {
-                Text(self.isRefreshingModels
-                     ? AppLanguage.text("刷新中", en: "Fetching")
-                     : AppLanguage.text("刷新", en: "Refresh"))
-                    .font(.system(size: 12))
-            }
-            .controlSize(.small)
-            .disabled(self.isRefreshingModels)
-        }
-    }
-    
     private var personaEditorSection: some View {
-        ZStack(alignment: .topLeading) {
-            TextEditor(text: self.$personaDraft)
-                .font(.system(size: 12.5))
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .onChange(of: self.personaDraft) { _, _ in
-                    self.savedBannerVisible = false
-                }
-            if self.personaDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(AppLanguage.text("性格、语气与边界", en: "Personality and tone"))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(AppLanguage.text("人设", en: "Persona"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: self.$personaDraft)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .allowsHitTesting(false)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .onChange(of: self.personaDraft) { _, _ in
+                        self.savedBannerVisible = false
+                    }
+                if self.personaDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(AppLanguage.text("性格、语气与边界", en: "Personality and tone"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                }
             }
+            .frame(height: 88)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.8))
         }
-        .frame(height: 82)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.8))
     }
     
     private var actionBar: some View {
         HStack(spacing: 10) {
-            Button(AppLanguage.text("恢复默认", en: "Reset"), role: .destructive) {
-                self.botStore.resetBotToDefaults(self.botID)
-                if self.botID == .butler {
-                    self.butlerManager.name = "曜"
-                    self.butlerManager.nickname = "总管"
-                    self.butlerManager.syncArtworkVariant(nil)
-                }
-                self.loadInitialState()
-            }
-            .controlSize(.small)
-            
             Spacer()
             
             if self.savedBannerVisible {
@@ -1920,6 +1818,27 @@ private struct AIBotInlineInspectorView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
+    }
+    
+    private func applyLibraryAvatarAsset(_ asset: UserMediaAsset) {
+        let url = UserMediaLibraryStore.shared.fileURL(for: asset)
+        if let data = try? Data(contentsOf: url), !data.isEmpty {
+            self.pendingAvatarData = data
+            self.pendingAvatarSourceURL = nil
+            self.pendingResetAvatar = false
+            self.savedBannerVisible = false
+        }
+        self.isShowingAvatarLibraryPicker = false
+    }
+    
+    private func resetCurrentBot() {
+        self.botStore.resetBotToDefaults(self.botID)
+        if self.botID == .butler {
+            self.butlerManager.name = "曜"
+            self.butlerManager.nickname = "总管"
+            self.butlerManager.syncArtworkVariant(nil)
+        }
+        self.loadInitialState()
     }
     
     private func pickCustomAvatar() {

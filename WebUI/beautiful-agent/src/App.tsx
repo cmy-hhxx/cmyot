@@ -15,7 +15,9 @@ import type {
   AgentMessage,
   AttachedDocumentRef,
   AutonomousDeliverable,
+  BoardFilter,
   HostState,
+  SidebarTab,
   StreamPatch,
 } from "./types";
 
@@ -468,8 +470,11 @@ declare global {
 export default function App() {
   const [state, setState] = useState<HostState>(DEFAULT_STATE);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mainView, setMainView] = useState<"chat" | "board">("chat");
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("messages");
+  const [boardFilter, setBoardFilter] = useState<BoardFilter>("all");
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
+  const [membersDrawerFocus, setMembersDrawerFocus] = useState<"members" | "invite">("members");
+  const mainView: "chat" | "board" = sidebarTab === "board" ? "board" : "chat";
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmDeleteAllBotSessions, setConfirmDeleteAllBotSessions] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -745,7 +750,7 @@ export default function App() {
   );
 
   const handleSelectSession = useCallback((id: string) => {
-    setMainView("chat");
+    setSidebarTab("messages");
     postToNative("selectSession", { id });
   }, []);
 
@@ -847,11 +852,13 @@ export default function App() {
     postToNative("openDeliverable", { kind: d.kind, targetId: d.targetID, title: d.title });
   }, []);
 
-  const butlerEmptyHeading = activeSession?.workspaceName
-    ? state.locale === "zh"
-      ? `在「${activeSession.workspaceName}」中提问`
-      : `Ask in ${activeSession.workspaceName}`
-    : activeContact?.name || state.botName;
+  const activeContactName = activeContact?.name || state.botName;
+  const butlerEmptyHeading =
+    activeSession?.workspaceName && activeSession.workspaceName !== activeContactName
+      ? state.locale === "zh"
+        ? `在「${activeSession.workspaceName}」中提问`
+        : `Ask in ${activeSession.workspaceName}`
+      : activeContactName;
 
   return (
     <main className="flex h-full w-full overflow-hidden bg-page text-ink">
@@ -864,28 +871,33 @@ export default function App() {
           totalUnread={totalUnread}
           collapsed={sidebarCollapsed}
           locale={state.locale}
-          mainView={mainView}
+          sidebarTab={sidebarTab}
+          boardFilter={boardFilter}
           botActivities={state.botActivities ?? []}
           meetingRoomActive={isMeetingRoom}
           meetingRoomIsConvening={Boolean(state.meetingRoomIsConvening)}
           meetingRoomSessions={state.meetingRoomSessions ?? []}
           activeMeetingSessionID={state.activeMeetingSessionID ?? ""}
           onToggleCollapse={handleToggleCollapse}
-          onSelectMainView={setMainView}
+          onSelectSidebarTab={setSidebarTab}
+          onSelectBoardFilter={(filter) => {
+            setBoardFilter(filter);
+            setSidebarTab("board");
+          }}
           onOpenDirectChat={(botId) => {
-            setMainView("chat");
+            setSidebarTab("messages");
             postToNative("openDirectChat", { botId });
           }}
           onSelectSession={handleSelectSession}
           onNewBotSession={(botId) => {
-            setMainView("chat");
+            setSidebarTab("messages");
             postToNative("newBotSession", { botId });
           }}
           onDeleteSession={handleDeleteSession}
           onDeleteBotHistory={(botId) => postToNative("deleteBotHistory", { botId })}
           onNewGroup={() => setCreateGroupOpen(true)}
           onSelectMeetingSession={(id) => {
-            setMainView("chat");
+            setSidebarTab("messages");
             postToNative("selectMeetingSession", { id });
           }}
           onTogglePinMeetingSession={(id) => postToNative("togglePinMeetingSession", { id })}
@@ -958,43 +970,72 @@ export default function App() {
 
           <div className="flex shrink-0 items-center gap-1">
             {!isNews && mainView === "chat" && isMeetingRoom && (
-              <button
-                type="button"
-                data-members-toggle
-                onClick={() => setMembersDrawerOpen((v) => !v)}
-                title={state.locale === "zh" ? "群成员管理" : "Members"}
-                className={`flex h-8 items-center gap-1.5 rounded-[7px] px-2 text-[12.5px] font-medium transition-colors duration-100 ${
-                  membersDrawerOpen
-                    ? "bg-hover-2 text-ink"
-                    : "text-ink-2 hover:bg-hover hover:text-ink"
-                }`}
-              >
-                <span className="flex items-center -space-x-1.5">
-                  {activeMeetingParticipants.slice(0, 4).map((bot) => {
-                    const isActiveBot = bot.status === "thinking" || bot.status === "speaking";
-                    return (
-                      <span
-                        key={bot.id}
-                        className="relative flex size-5 items-center justify-center overflow-hidden rounded-[5px] bg-surface ring-[1.5px] ring-page"
-                        style={
-                          !bot.avatarURL
-                            ? { backgroundColor: `${bot.accentHex}24`, color: bot.accentHex }
-                            : isActiveBot
-                              ? { boxShadow: `0 0 0 1.5px ${bot.accentHex || "var(--accent)"}` }
-                              : undefined
-                        }
-                      >
-                        {bot.avatarURL ? (
-                          <img src={bot.avatarURL} alt={bot.name} className="size-full object-cover" />
-                        ) : (
-                          <span className="text-[10px] font-semibold">{bot.name.slice(0, 1)}</span>
-                        )}
-                      </span>
-                    );
-                  })}
-                </span>
-                <span className="tabular-nums">{activeMeetingParticipants.length}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-members-toggle
+                  onClick={() => {
+                    if (membersDrawerOpen && membersDrawerFocus === "invite") {
+                      setMembersDrawerOpen(false);
+                    } else {
+                      setMembersDrawerFocus("invite");
+                      setMembersDrawerOpen(true);
+                    }
+                  }}
+                  title={state.locale === "zh" ? "拉 Bot 进群" : "Invite Bots"}
+                  className={`flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium transition-colors duration-100 ${
+                    membersDrawerOpen && membersDrawerFocus === "invite"
+                      ? "bg-hover-2 text-ink"
+                      : "text-ink-2 hover:bg-hover hover:text-ink"
+                  }`}
+                >
+                  <span>+ {state.locale === "zh" ? "拉人" : "Invite"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-members-toggle
+                  onClick={() => {
+                    if (membersDrawerOpen && membersDrawerFocus === "members") {
+                      setMembersDrawerOpen(false);
+                    } else {
+                      setMembersDrawerFocus("members");
+                      setMembersDrawerOpen(true);
+                    }
+                  }}
+                  title={state.locale === "zh" ? "群成员管理" : "Members"}
+                  className={`flex h-8 items-center gap-1.5 rounded-[7px] px-2 text-[12.5px] font-medium transition-colors duration-100 ${
+                    membersDrawerOpen && membersDrawerFocus === "members"
+                      ? "bg-hover-2 text-ink"
+                      : "text-ink-2 hover:bg-hover hover:text-ink"
+                  }`}
+                >
+                  <span className="flex items-center -space-x-1.5">
+                    {activeMeetingParticipants.slice(0, 4).map((bot) => {
+                      const isActiveBot = bot.status === "thinking" || bot.status === "speaking";
+                      return (
+                        <span
+                          key={bot.id}
+                          className="relative flex size-5 items-center justify-center overflow-hidden rounded-[5px] bg-surface ring-[1.5px] ring-page"
+                          style={
+                            !bot.avatarURL
+                              ? { backgroundColor: `${bot.accentHex}24`, color: bot.accentHex }
+                              : isActiveBot
+                                ? { boxShadow: `0 0 0 1.5px ${bot.accentHex || "var(--accent)"}` }
+                                : undefined
+                          }
+                        >
+                          {bot.avatarURL ? (
+                            <img src={bot.avatarURL} alt={bot.name} className="size-full object-cover" />
+                          ) : (
+                            <span className="text-[10px] font-semibold">{bot.name.slice(0, 1)}</span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </span>
+                  <span className="tabular-nums">{activeMeetingParticipants.length}</span>
+                </button>
+              </>
             )}
 
             {!isNews && mainView === "chat" && (
@@ -1289,11 +1330,15 @@ export default function App() {
         {!isNews && mainView === "board" ? (
           <BotActivityBoard
             items={state.botActivities ?? []}
+            timeline={state.boardTimeline ?? []}
+            filter={boardFilter}
             locale={state.locale}
+            onChangeFilter={setBoardFilter}
             onOpenDirectChat={(botID) => {
-              setMainView("chat");
+              setSidebarTab("messages");
               postToNative("openDirectChat", { botId: botID });
             }}
+            onOpenDeliverable={handleOpenDeliverable}
           />
         ) : isMeetingRoom ? (
           <MeetingRoomView
@@ -1310,6 +1355,7 @@ export default function App() {
             stickers={state.stickerCatalog ?? []}
             userAvatarURL={state.userAvatarURL}
             membersDrawerOpen={membersDrawerOpen}
+            membersDrawerFocus={membersDrawerFocus}
             onCloseMembersDrawer={() => setMembersDrawerOpen(false)}
             onSend={handleMeetingSend}
             onAbort={handleMeetingAbort}

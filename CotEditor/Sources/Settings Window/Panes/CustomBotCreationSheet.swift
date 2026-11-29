@@ -38,9 +38,11 @@ struct CustomBotCreationSheet: View {
     @State private var endpointID: UUID? = nil
     @State private var modelOverride: String = ""
     @State private var personaPrompt: String = ""
+    @State private var proactiveLevel: BotProactiveLevel = .off
     @State private var gatewayGroups: [AIBotStore.SelectableGatewayGroup] = []
     @State private var isRefreshingModels = false
     @State private var showAvatarPicker = false
+    @State private var showMoreOptions = false
     
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -53,8 +55,14 @@ struct CustomBotCreationSheet: View {
             }
             
             self.avatarAndNicknameSection
-            self.modelSection
             self.personaSection
+            BotProactiveLevelRow(proactiveLevel: self.$proactiveLevel) { _ in }
+            
+            DisclosureGroup(AppLanguage.text("更多设置", en: "More"), isExpanded: self.$showMoreOptions) {
+                self.modelSection
+                    .padding(.top, 8)
+            }
+            .font(.system(size: 12.5, weight: .medium))
             
             HStack {
                 if let editingBot = self.editingBot {
@@ -88,6 +96,7 @@ struct CustomBotCreationSheet: View {
                 if let previewImage {
                     Image(nsImage: previewImage)
                         .resizable()
+                        .interpolation(.high)
                         .scaledToFill()
                 } else {
                     Text(String((self.nickname.isEmpty ? "B" : self.nickname).prefix(1)))
@@ -118,7 +127,7 @@ struct CustomBotCreationSheet: View {
                             self.avatarAssetID = asset.id
                             self.avatarArtworkID = nil
                             self.avatarData = nil
-                            self.previewImage = UserMediaLibraryStore.shared.thumbnailImage(for: asset, maxPixelSize: 160)
+                            self.previewImage = UserMediaLibraryStore.shared.thumbnailImage(for: asset, maxPixelSize: 320)
                             self.showAvatarPicker = false
                         }
                     }
@@ -248,7 +257,8 @@ struct CustomBotCreationSheet: View {
         self.endpointID = editingBot.endpointID
         self.modelOverride = editingBot.modelOverride
         self.personaPrompt = editingBot.personaPrompt
-        self.previewImage = self.botStore.resolvedAvatarImage(forBotID: editingBot.id, pointSize: 120)
+        self.proactiveLevel = editingBot.proactiveLevel
+        self.previewImage = self.botStore.resolvedAvatarImage(forBotID: editingBot.id, pointSize: 128)
     }
     
     
@@ -300,6 +310,7 @@ struct CustomBotCreationSheet: View {
             existing.endpointID = self.endpointID
             existing.modelOverride = self.modelOverride
             existing.personaPrompt = cleanPersona
+            existing.proactiveLevel = self.proactiveLevel
             existing.baseline = .calm
             existing.preferredStickerCategories = []
             self.botStore.updateCustomBot(existing)
@@ -315,7 +326,8 @@ struct CustomBotCreationSheet: View {
                 modelOverride: self.modelOverride,
                 personaPrompt: cleanPersona,
                 baseline: .calm,
-                preferredStickerCategories: []
+                preferredStickerCategories: [],
+                proactiveLevel: self.proactiveLevel
             )
             self.onSaved(created)
         }

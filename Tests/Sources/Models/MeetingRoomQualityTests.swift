@@ -373,4 +373,55 @@ struct MeetingRoomQualityTests {
         #expect(chartHTML.contains("kineticScroll"))
         #expect(chartHTML.contains("didChangeSeriesContext"))
     }
+    
+    
+    @Test
+    func documentReportTitleResolverPrefersContentOverWhimsicalNames() {
+        #expect(DocumentReportTitleResolver.isWhimsicalOrGenericTitle("听歌的独角兽") == true)
+        #expect(DocumentReportTitleResolver.isWhimsicalOrGenericTitle("听歌的独角兽.md", hasFilePath: true) == true)
+        #expect(DocumentReportTitleResolver.isWhimsicalOrGenericTitle("Q4产品路线图.md", hasFilePath: true) == false)
+        
+        let resolved = DocumentReportTitleResolver.reportLabel(
+            title: "听歌的独角兽.md",
+            content: "# 接口联调排查笔记\n先检查网关鉴权头和超时设置",
+            hasFilePath: true
+        )
+        #expect(resolved == "接口联调排查笔记")
+        #expect(!resolved.contains("独角兽"))
+        
+        let meaningful = DocumentReportTitleResolver.reportLabel(
+            title: "Q4产品路线图.md",
+            content: "正文第一行",
+            hasFilePath: true
+        )
+        #expect(meaningful == "Q4产品路线图.md")
+        
+        #expect(DocumentReportTitleResolver.sanitizeContextTitle("听歌的独角兽", content: "", hasFilePath: false) == nil)
+    }
+    
+    
+    @Test
+    func meetingRoomRouterIgnoresMentionsOfBotsNotInGroup() {
+        let planAbsentTranslate = MeetingRoomRouter.parsePrompt(
+            "@双语翻译官 帮我翻译这句",
+            explicitBotID: .translate,
+            availableBots: [.butler, .weeklyReport]
+        )
+        #expect(!planAbsentTranslate.mentionedBots.contains(.translate))
+        if case .directCallout(let targets, _) = planAbsentTranslate.mode {
+            #expect(!targets.contains(.translate))
+        }
+        
+        let planAbsentButler = MeetingRoomRouter.parsePrompt(
+            "@总管 你来协调一下",
+            availableBots: [.weeklyReport, .ghost]
+        )
+        #expect(!planAbsentButler.mentionedBots.contains(.butler))
+        
+        let planPresentTranslate = MeetingRoomRouter.parsePrompt(
+            "@双语翻译官 帮我翻译这句",
+            availableBots: [.butler, .translate]
+        )
+        #expect(planPresentTranslate.mentionedBots == [.translate])
+    }
 }

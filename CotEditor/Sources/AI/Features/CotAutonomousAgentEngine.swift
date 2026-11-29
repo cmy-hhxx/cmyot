@@ -558,10 +558,15 @@ final class CotAutonomousAgentEngine {
                 filePath: doc.filePath,
                 groupName: group
             )
+            let reportableTitle = DocumentReportTitleResolver.reportLabel(
+                title: doc.title,
+                content: doc.content,
+                hasFilePath: doc.filePath != nil
+            )
             updatedDeliverables.append(AutonomousDeliverable(
                 kind: "document",
                 targetID: doc.id,
-                title: doc.title,
+                title: reportableTitle,
                 subtitle: "已归入「\(group)」"
             ))
         }

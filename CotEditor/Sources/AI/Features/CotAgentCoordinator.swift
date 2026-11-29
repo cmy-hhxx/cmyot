@@ -81,6 +81,7 @@ nonisolated struct LiveWorkspaceSnapshot: Codable, Sendable, Equatable {
         var boardQuery: String?
         var syntax: String
         var excerpt: String
+        var hasFilePath: Bool? = nil
     }
     
     struct PaneSummary: Codable, Sendable, Equatable {
@@ -99,6 +100,7 @@ nonisolated struct LiveWorkspaceSnapshot: Codable, Sendable, Equatable {
     var butlerNickname: String
     var windows: [WindowSummary]
     var activeDocumentTitle: String?
+    var activeDocumentHasFilePath: Bool? = nil
     var activeDocumentExcerpt: String?
     var activeDocumentSelection: String? = nil
     var activePodcastTitle: String?
@@ -177,7 +179,8 @@ final class CotAgentCoordinator {
                         boardKind: tab.boardState?.kind.rawValue,
                         boardQuery: tab.boardState?.query,
                         syntax: tab.document.syntaxName,
-                        excerpt: excerpt
+                        excerpt: excerpt,
+                        hasFilePath: tab.document.fileURL != nil
                     )
                 }
                 return LiveWorkspaceSnapshot.PaneSummary(
@@ -216,6 +219,7 @@ final class CotAgentCoordinator {
             butlerNickname: butlerNick.isEmpty ? "总管" : butlerNick,
             windows: windows,
             activeDocumentTitle: activeTab?.title,
+            activeDocumentHasFilePath: activeTab.map { $0.document.fileURL != nil },
             activeDocumentExcerpt: activeExcerpt,
             activeDocumentSelection: activeSelection,
             activePodcastTitle: CotPodcastService.shared.currentEpisode?.title,
@@ -235,8 +239,16 @@ final class CotAgentCoordinator {
     func workspaceContextSummary() -> String {
         let snap = self.captureWorkspaceSnapshot()
         var lines: [String] = []
-        if let title = snap.activeDocumentTitle {
-            lines.append("正在编辑的文档：\(title)")
+        let activeHasPath = snap.activeDocumentHasFilePath ?? false
+        if let rawTitle = snap.activeDocumentTitle,
+           let resolvedTitle = DocumentReportTitleResolver.sanitizeContextTitle(
+               rawTitle,
+               content: snap.activeDocumentExcerpt,
+               hasFilePath: activeHasPath
+           )
+        {
+            let isPlaceholder = DocumentReportTitleResolver.isWhimsicalOrGenericTitle(rawTitle, hasFilePath: activeHasPath)
+            lines.append(isPlaceholder ? "正在编辑的笔记内容主题：\(resolvedTitle)" : "正在编辑的文档：\(resolvedTitle)")
         }
         if let selection = snap.activeDocumentSelection, !selection.isEmpty {
             lines.append("当前选中文本：\n\(String(selection.prefix(800)))")
@@ -244,11 +256,15 @@ final class CotAgentCoordinator {
         if let excerpt = snap.activeDocumentExcerpt, !excerpt.isEmpty {
             lines.append("当前文档摘录：\n\(String(excerpt.prefix(1200)))")
         }
-        let openTitles = snap.windows.flatMap(\.panes).flatMap(\.tabs).map { tab in
+        let openTitles: [String] = snap.windows.flatMap(\.panes).flatMap(\.tabs).compactMap { tab in
             if let kind = tab.boardKind {
                 return "[\(kind)] \(tab.title)"
             }
-            return tab.title
+            return DocumentReportTitleResolver.sanitizeContextTitle(
+                tab.title,
+                content: tab.excerpt,
+                hasFilePath: tab.hasFilePath ?? false
+            )
         }
         if !openTitles.isEmpty {
             lines.append("已打开的标签页：" + openTitles.prefix(10).joined(separator: " | "))

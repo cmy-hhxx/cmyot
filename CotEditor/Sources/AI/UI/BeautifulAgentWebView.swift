@@ -242,6 +242,30 @@ nonisolated struct BeautifulAgentBotActivityPayload: Codable, Equatable, Identif
     var updatedAtMs: Double? = nil
     var sessionCount: Int
     var reportedToButler: Bool
+    var status: String? = nil // "working" | "active" | "standby"
+    var currentTaskTitle: String? = nil
+    var currentTaskSummary: String? = nil
+    var todayTaskCount: Int? = nil
+    var deliverableKind: String? = nil
+    var deliverableTargetID: String? = nil
+    var deliverableTitle: String? = nil
+    var lastChatPreview: String? = nil
+}
+
+
+nonisolated struct BeautifulAgentBoardTimelineEventPayload: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var botID: String
+    var botName: String
+    var botAvatarURL: String? = nil
+    var botAccentHex: String
+    var status: String // "running" | "done" | "error"
+    var title: String
+    var detail: String? = nil
+    var deliverableKind: String? = nil
+    var deliverableTargetID: String? = nil
+    var deliverableTitle: String? = nil
+    var timestampMs: Double
 }
 
 
@@ -310,6 +334,7 @@ nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable 
     var activeBotID: String? = nil
     var totalUnread: Int? = nil
     var botActivities: [BeautifulAgentBotActivityPayload]? = nil
+    var boardTimeline: [BeautifulAgentBoardTimelineEventPayload]? = nil
 }
 
 
