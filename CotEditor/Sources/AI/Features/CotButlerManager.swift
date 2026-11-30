@@ -846,6 +846,24 @@ final class CotButlerManager {
         }
         let cleanBot = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetBotID = cleanBot.isEmpty ? AIBotID.butler.rawValue : cleanBot
+        let existingEmpty = self.sessions.filter {
+            $0.botID == targetBotID
+                && $0.messageCount == 0
+                && $0.lastMessagePreview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if let reusable = existingEmpty.first {
+            for extra in existingEmpty.dropFirst() {
+                self.database.deleteButlerSession(id: extra.id)
+            }
+            self.activeSessionID = reusable.id
+            self.database.set(reusable.id, forKey: CotLocalDatabase.ConfigKey.butlerActiveSessionID)
+            self.sessions = self.database.fetchButlerSessions()
+            self.messages = []
+            if self.database === CotLocalDatabase.shared {
+                PiKernelManager.shared.resetRPCSession(channel: .butler, forceAbort: true)
+            }
+            return reusable
+        }
         let baseTitle = self.resolvedBotDisplayTitle(for: targetBotID)
         let botWorkspace = self.database.ensureDedicatedWorkspace(forBotID: targetBotID, displayName: baseTitle)
         let existingCount = self.sessions.filter { $0.botID == targetBotID }.count

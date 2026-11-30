@@ -842,9 +842,22 @@ const IMSidebar = memo(function IMSidebar({
         if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
         return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
       });
+      const isSessionEmpty = (s: SessionSummary) =>
+        (s.messageCount ?? 0) === 0 && !s.lastMessagePreview?.trim();
+      const hasActiveEmpty = map[bid].some((s) => s.id === activeSessionID && isSessionEmpty(s));
+      let keptEmpty = false;
+      map[bid] = map[bid].filter((s) => {
+        if (!isSessionEmpty(s)) return true;
+        if (hasActiveEmpty) return s.id === activeSessionID;
+        if (!keptEmpty) {
+          keptEmpty = true;
+          return true;
+        }
+        return false;
+      });
     }
     return map;
-  }, [sessions]);
+  }, [sessions, activeSessionID]);
 
   const filteredGroups = useMemo(() => {
     const sorted = [...meetingRoomSessions].sort((a, b) => {

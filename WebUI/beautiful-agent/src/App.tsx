@@ -259,21 +259,7 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
           )}
 
           {message.stickerURL && (
-            <div className="mt-2 flex items-start gap-2">
-              <button
-                type="button"
-                onClick={() => onOpenBotConfig(message.delegatedBotID || "butler")}
-                title={locale === "zh" ? `配置 ${message.delegatedBotName || botName}` : `Configure ${message.delegatedBotName || botName}`}
-                className="flex size-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[8px] border border-line bg-surface transition-opacity hover:border-line-strong hover:opacity-90"
-              >
-                {botAvatarURL ? (
-                  <img src={botAvatarURL} alt={message.delegatedBotName || botName} className="size-full object-cover" />
-                ) : (
-                  <span className="text-[12px] font-semibold text-ink-2">
-                    {(message.delegatedBotName || botName).slice(0, 1)}
-                  </span>
-                )}
-              </button>
+            <div className="mt-2">
               <button
                 type="button"
                 onClick={() => message.stickerURL && onPreviewSticker(message.stickerURL, message.stickerCaption)}

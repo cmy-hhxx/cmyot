@@ -761,7 +761,7 @@ nonisolated enum EvalSunburstLayoutEngine {
             requests: ai30Totals.requests,
             children: modelNodes
         )
-        return Self.prepareTree(rawRoot, fold: true)
+        return Self.prepareTree(rawRoot, fold: false)
     }
 }
 
@@ -777,13 +777,13 @@ enum DashMotion {
     }
     
     static let quick = Animation.easeOut(duration: 0.12)
-    static let standard = Animation.timingCurve(0.20, 0.90, 0.30, 1.0, duration: 0.20)
-    static let travel = Animation.timingCurve(0.32, 0.0, 0.15, 1.0, duration: 0.20)
-    static let sunburst = Animation.timingCurve(0.20, 0.90, 0.30, 1.0, duration: 0.22)
-    static let springCard = Animation.snappy(duration: 0.22, extraBounce: 0)
-    static let press = Animation.easeOut(duration: 0.09)
-    static let chartReveal = Animation.timingCurve(0.18, 0.92, 0.28, 1.0, duration: 0.34)
-    static let staggeredEntrance = Animation.easeOut(duration: 0.16)
+    static let standard = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let travel = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
+    static let sunburst = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)
+    static let springCard = Animation.spring(response: 0.32, dampingFraction: 0.86)
+    static let press = Animation.easeOut(duration: 0.10)
+    static let chartReveal = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.42)
+    static let staggeredEntrance = Animation.easeOut(duration: 0.18)
     static let pageTransition: AnyTransition = .opacity
 }
 
@@ -826,7 +826,7 @@ private enum DashboardQuadMetric: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
             case .typed: "今日码字"
-            case .aiUsage: "词元用量"
+            case .aiUsage: "Token 用量"
             case .busyness: "忙碌指数"
             case .mood: "心境流向"
         }
@@ -5689,7 +5689,7 @@ private struct DashboardAIUsageWideCard: View {
                         HStack(alignment: .top, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text(AppLanguage.text("词元用量", en: "AI Usage"))
+                                    Text(AppLanguage.text("Token 用量", en: "Token Usage"))
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(self.palette.mutedInk)
                                     if totals.requests > 0 {
@@ -5704,7 +5704,7 @@ private struct DashboardAIUsageWideCard: View {
                                         .font(.system(size: cardGeo.size.height < 120 ? 18 : 21, weight: .bold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(self.palette.pine)
                                         .contentTransition(.numericText())
-                                    Text(AppLanguage.text("词元", en: "tok"))
+                                    Text(AppLanguage.text("Token", en: "tok"))
                                         .font(.system(size: 11, weight: .regular))
                                         .foregroundStyle(self.palette.mutedInk)
                                 }
@@ -5901,7 +5901,7 @@ private struct DashboardCompactQuadCard: View {
     private var heroUnitText: String {
         switch self.metric {
             case .typed: "字"
-            case .aiUsage: AppLanguage.text("词元", en: "tok")
+            case .aiUsage: AppLanguage.text("Token", en: "tok")
             case .busyness: "%"
             case .mood: ""
         }
@@ -6229,7 +6229,7 @@ private struct SunburstDialCanvas: View, Equatable {
             self.renderArcs.first(where: { $0.nodeID == hid && !$0.isMark })?.parentID
         }
         
-        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true) { context, canvasSize in
+        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
             guard canvasSize.width.isFinite, canvasSize.height.isFinite,
                   canvasSize.width > 8, canvasSize.height > 8 else { return }
             let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
@@ -6276,7 +6276,6 @@ private struct SunburstDialCanvas: View, Equatable {
                 )
             }
         }
-        .drawingGroup()
     }
 }
 
@@ -6478,7 +6477,7 @@ private struct AIUsageSunburstChartView: View {
         if let nextID, let node = self.snapshot.sunburstIndex[nextID] {
             let parentVal = max(1.0, node.parent?.value ?? self.snapshot.sunburstRoot.value)
             let pct = Self.percentString(node.value / parentVal)
-            onHoverDetail("\(node.name) · \(Self.compactTokens(Int(node.value.rounded()))) \(AppLanguage.text("词元", en: "tok")) (\(pct))")
+            onHoverDetail("\(node.name) · \(Self.compactTokens(Int(node.value.rounded()))) \(AppLanguage.text("Token", en: "tok")) (\(pct))")
         } else {
             onHoverDetail(nil)
         }
@@ -6503,7 +6502,7 @@ private struct AIUsageSunburstChartView: View {
                     palette: self.palette
                 )
                 .equatable()
-                .scaleEffect(0.90 + 0.10 * self.dialReveal)
+                .scaleEffect(0.95 + 0.05 * self.dialReveal)
                 .opacity(self.dialReveal)
                 .allowsHitTesting(false)
             } else {
@@ -6512,7 +6511,7 @@ private struct AIUsageSunburstChartView: View {
                     HStack(alignment: .center, spacing: 18) {
                         self.sunburstDial(focus: focus, openNode: openNode, arcs: arcs, renderArcs: renderArcs)
                             .frame(width: dialSide, height: dialSide)
-                            .scaleEffect((0.92 + 0.08 * self.dialReveal) * self.drillPulseScale)
+                            .scaleEffect((0.95 + 0.05 * self.dialReveal) * self.drillPulseScale)
                             .opacity(self.dialReveal)
                         
                         self.ledgerView(rows: rows, openNode: openNode)
@@ -6632,7 +6631,7 @@ private struct AIUsageSunburstChartView: View {
     
     private func triggerDrillTransition() {
         if !DashMotion.isReducedMotion {
-            self.drillPulseScale = 0.955
+            self.drillPulseScale = 0.97
         }
         withAnimation(DashMotion.resolve(DashMotion.springCard)) {
             self.syncLayout()
