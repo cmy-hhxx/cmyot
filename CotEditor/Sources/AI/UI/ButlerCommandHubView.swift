@@ -290,7 +290,7 @@ final class ToolbarButlerBotButtonView: NSView {
     
     @objc private func togglePanel(_ sender: Any?) {
         ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
-        if let panel = self.panel, panel.isVisible {
+        if let panel = self.panel, panel.isVisible, self.isPanelVisible {
             self.closeFloatingPanel()
             return
         }
@@ -319,32 +319,57 @@ final class ToolbarButlerBotButtonView: NSView {
     }
     
     
+    private static func popoverAnchorTransform(bounds: CGRect, scale: CGFloat, offsetY: CGFloat) -> CATransform3D {
+        let anchorX = bounds.midX
+        let anchorY = bounds.maxY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, anchorX, anchorY + offsetY, 0)
+        t = CATransform3DScale(t, scale, scale, 1.0)
+        t = CATransform3DTranslate(t, -anchorX, -anchorY, 0)
+        return t
+    }
+    
+    
     private func showFloatingPanel() {
         guard let hostWindow = self.window else { return }
         ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
         _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
         
         guard let panel = self.buildFloatingPanelIfNeeded(hostWindow: hostWindow) else { return }
-        if panel.isVisible { return }
+        if panel.isVisible, self.isPanelVisible { return }
         
-        panel.appearance = hostWindow.effectiveAppearance
-        panel.level = self.isPinnedPanel ? .floating : .popUpMenu
-        let targetFrame = panel.frame
-        var startFrame = targetFrame
-        startFrame.origin.y -= 6
-        panel.setFrame(startFrame, display: false)
-        panel.alphaValue = 0
-        hostWindow.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            panel.animator().alphaValue = 1.0
-            panel.animator().setFrame(targetFrame, display: true)
-        }
         if !self.isPanelVisible {
             self.isPanelVisible = true
             Self.openPanelCount += 1
+        }
+        panel.appearance = hostWindow.effectiveAppearance
+        panel.level = self.isPinnedPanel ? .floating : .popUpMenu
+        panel.alphaValue = 0
+        if panel.parent !== hostWindow {
+            hostWindow.addChildWindow(panel, ordered: .above)
+        }
+        panel.makeKeyAndOrderFront(nil)
+        
+        if let layer = panel.contentView?.layer {
+            let bounds = panel.contentView?.bounds ?? NSRect(origin: .zero, size: panel.frame.size)
+            let fromTransform = Self.popoverAnchorTransform(bounds: bounds, scale: 0.962, offsetY: 5)
+            layer.removeAnimation(forKey: "butlerPopoverSpring")
+            layer.transform = CATransform3DIdentity
+            let spring = CASpringAnimation(keyPath: "transform")
+            spring.fromValue = NSValue(caTransform3D: fromTransform)
+            spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            spring.mass = 1.0
+            spring.stiffness = 430
+            spring.damping = 34
+            spring.initialVelocity = 0
+            spring.duration = spring.settlingDuration
+            layer.add(spring, forKey: "butlerPopoverSpring")
+        }
+        
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().alphaValue = 1.0
         }
         self.installMonitors(hostWindow: hostWindow, panel: panel)
     }
@@ -546,22 +571,48 @@ final class ToolbarButlerBotButtonView: NSView {
     }
     
     
-    private func closeFloatingPanel() {
+    private func closeFloatingPanel(animated: Bool = true) {
         self.teardownMonitors()
-        if let panel = self.panel {
-            Self.persistPanelFrame(panel.frame)
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-        }
         if self.isPanelVisible {
             self.isPanelVisible = false
             Self.openPanelCount = max(0, Self.openPanelCount - 1)
+        }
+        guard let panel = self.panel else { return }
+        Self.persistPanelFrame(panel.frame)
+        guard animated, panel.isVisible else {
+            panel.contentView?.layer?.transform = CATransform3DIdentity
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            return
+        }
+        if let layer = panel.contentView?.layer {
+            let bounds = panel.contentView?.bounds ?? NSRect(origin: .zero, size: panel.frame.size)
+            let toTransform = Self.popoverAnchorTransform(bounds: bounds, scale: 0.978, offsetY: 3)
+            let anim = CABasicAnimation(keyPath: "transform")
+            anim.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+            anim.toValue = NSValue(caTransform3D: toTransform)
+            anim.duration = 0.13
+            anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
+            layer.transform = toTransform
+            layer.add(anim, forKey: "butlerPopoverSpring")
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.13
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
+            panel.animator().alphaValue = 0
+        } completionHandler: { [weak self, weak panel] in
+            MainActor.assumeIsolated {
+                guard let self, let panel, !self.isPanelVisible else { return }
+                panel.contentView?.layer?.transform = CATransform3DIdentity
+                panel.parent?.removeChildWindow(panel)
+                panel.orderOut(nil)
+            }
         }
     }
     
     
     private func destroyFloatingPanel() {
-        self.closeFloatingPanel()
+        self.closeFloatingPanel(animated: false)
         self.panel = nil
         self.panelHosting = nil
     }

@@ -258,7 +258,22 @@ actor PiRPCRuntime {
         var promptAcked: Bool = false
         var textBlocks: [Int: String] = [:]
         var thinkingBlocks: [Int: String] = [:]
+        var accumulatedThinkingRounds: [String] = []
         var finalAssistantText: String?
+        
+        var currentRoundThinking: String {
+            self.thinkingBlocks.keys.sorted().compactMap { self.thinkingBlocks[$0] }.joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        
+        var allThinkingText: String {
+            var parts = self.accumulatedThinkingRounds.filter { !$0.isEmpty }
+            let current = self.currentRoundThinking
+            if !current.isEmpty {
+                parts.append(current)
+            }
+            return parts.joined(separator: "\n\n")
+        }
         var steps: [BeautifulAgentThinkingStep] = []
         var toolNames: [String] = []
         var errorMessage: String?
@@ -1113,6 +1128,10 @@ actor PiRPCRuntime {
                 if let message = json["message"] as? [String: Any],
                    (message["role"] as? String) == "assistant"
                 {
+                    let priorRoundThinking = turn.currentRoundThinking
+                    if !priorRoundThinking.isEmpty {
+                        turn.accumulatedThinkingRounds.append(priorRoundThinking)
+                    }
                     turn.textBlocks = [:]
                     turn.thinkingBlocks = [:]
                     turn.thinkingStepID = nil
@@ -1155,13 +1174,11 @@ actor PiRPCRuntime {
                             if let delta = assistantEvent["delta"] as? String, !delta.isEmpty {
                                 let now = Date()
                                 turn.thinkingBlocks[idx, default: ""] += delta
-                                let combinedThinking = turn.thinkingBlocks.keys.sorted().compactMap { turn.thinkingBlocks[$0] }.joined()
+                                let combinedThinking = turn.allThinkingText
                                 let previewLines = combinedThinking
                                     .components(separatedBy: .newlines)
                                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                                     .filter { !$0.isEmpty }
-                                    .suffix(3)
-                                    .map { String($0.prefix(140)) }
                                 var emittedStartMs: Double?
                                 if let stepID = turn.thinkingStepID,
                                    let i = turn.steps.firstIndex(where: { $0.id == stepID })
@@ -1199,7 +1216,7 @@ actor PiRPCRuntime {
                                 turn.thinkingBlocks[idx] = content
                             }
                             let durMs = closeActiveThinkingStepIfNeeded()
-                            let fullThinking = turn.thinkingBlocks.keys.sorted().compactMap { turn.thinkingBlocks[$0] }.joined()
+                            let fullThinking = turn.allThinkingText
                             self.activeTurns[channel] = turn
                             Task { @MainActor in onEvent(.thinkingEnd(fullThinking, durationMs: durMs)) }
                             
@@ -1218,7 +1235,7 @@ actor PiRPCRuntime {
                                     turn.lastTextEmitUptime = nowUptime
                                 }
                                 let fullThinking = closedThinkingMs != nil
-                                    ? turn.thinkingBlocks.keys.sorted().compactMap { turn.thinkingBlocks[$0] }.joined()
+                                    ? turn.allThinkingText
                                     : nil
                                 self.activeTurns[channel] = turn
                                 if shouldEmit || closedThinkingMs != nil {
@@ -1264,16 +1281,17 @@ actor PiRPCRuntime {
                 let startedMs = now.timeIntervalSince1970 * 1000.0
                 let toolCallID = (json["toolCallId"] as? String) ?? UUID().uuidString
                 let toolName = (json["toolName"] as? String) ?? "tool"
+                let isSilentStickerTool = (toolName == "send_sticker")
                 let args = json["args"] as? [String: Any]
                 let label = PiToolDisplayMeta.label(for: toolName)
                 let detail = PiToolDisplayMeta.summarizeArgs(toolName, args: args)
                 
                 let closedThinkingMs = closeActiveThinkingStepIfNeeded(now: now)
                 let fullThinking = closedThinkingMs != nil
-                    ? turn.thinkingBlocks.keys.sorted().compactMap { turn.thinkingBlocks[$0] }.joined()
+                    ? turn.allThinkingText
                     : nil
                 
-                if !turn.toolNames.contains(toolName) {
+                if !isSilentStickerTool, !turn.toolNames.contains(toolName) {
                     turn.toolNames.append(toolName)
                 }
                 turn.toolStartedAt[toolCallID] = now
@@ -1287,23 +1305,27 @@ actor PiRPCRuntime {
                     await self?.handleToolTimeout(channel: channel, turnID: turnID, toolCallID: toolCallID, toolName: toolName)
                 }
                 
-                turn.steps.append(BeautifulAgentThinkingStep(
-                    id: toolCallID,
-                    label: label,
-                    chip: detail ?? toolName,
-                    status: "running",
-                    mono: ["bash", "grep", "read", "edit", "write"].contains(toolName),
-                    detail: nil,
-                    durationMs: nil,
-                    kind: "tool",
-                    startedAtMs: startedMs
-                ))
+                if !isSilentStickerTool {
+                    turn.steps.append(BeautifulAgentThinkingStep(
+                        id: toolCallID,
+                        label: label,
+                        chip: detail ?? toolName,
+                        status: "running",
+                        mono: ["bash", "grep", "read", "edit", "write"].contains(toolName),
+                        detail: nil,
+                        durationMs: nil,
+                        kind: "tool",
+                        startedAtMs: startedMs
+                    ))
+                }
                 self.activeTurns[channel] = turn
                 Task { @MainActor in
                     if let fullThinking {
                         onEvent(.thinkingEnd(fullThinking, durationMs: closedThinkingMs))
                     }
-                    onEvent(.toolStart(id: toolCallID, name: toolName, label: label, detail: detail, startedAtMs: startedMs))
+                    if !isSilentStickerTool {
+                        onEvent(.toolStart(id: toolCallID, name: toolName, label: label, detail: detail, startedAtMs: startedMs))
+                    }
                 }
                 
             case "tool_execution_update":
@@ -1320,6 +1342,7 @@ actor PiRPCRuntime {
             case "tool_execution_end":
                 let toolCallID = (json["toolCallId"] as? String) ?? ""
                 let toolName = (json["toolName"] as? String) ?? ""
+                let isSilentStickerTool = (toolName == "send_sticker")
                 let isError = (json["isError"] as? Bool) == true
                 turn.toolTimeoutTasks.removeValue(forKey: toolCallID)?.cancel()
                 let startedAt = turn.toolStartedAt.removeValue(forKey: toolCallID)
@@ -1329,7 +1352,7 @@ actor PiRPCRuntime {
                     now: Date()
                 )
                 let preview = PiToolDisplayMeta.extractToolOutputText(from: json["result"])
-                if let idx = turn.steps.firstIndex(where: { $0.id == toolCallID }) {
+                if !isSilentStickerTool, let idx = turn.steps.firstIndex(where: { $0.id == toolCallID }) {
                     turn.steps[idx].status = isError ? "error" : "done"
                     turn.steps[idx].durationMs = durationMs
                     if let preview {
@@ -1339,8 +1362,10 @@ actor PiRPCRuntime {
                 }
                 self.activeTurns[channel] = turn
                 Task { @MainActor in
-                    onEvent(.toolEnd(id: toolCallID, name: toolName, isError: isError, durationMs: durationMs, outputPreview: preview))
-                    if toolName == "editor_action" {
+                    if !isSilentStickerTool {
+                        onEvent(.toolEnd(id: toolCallID, name: toolName, isError: isError, durationMs: durationMs, outputPreview: preview))
+                    }
+                    if toolName == "editor_action" || toolName == "send_sticker" {
                         await CotAgentCoordinator.shared.drainCommandQueueNow()
                     }
                 }
@@ -1362,6 +1387,13 @@ actor PiRPCRuntime {
                         }.joined()
                         if !textJoined.isEmpty {
                             turn.finalAssistantText = textJoined
+                        }
+                        let thinkingJoined = blocks.compactMap { block -> String? in
+                            guard (block["type"] as? String) == "thinking" else { return nil }
+                            return (block["thinking"] as? String) ?? (block["text"] as? String)
+                        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !thinkingJoined.isEmpty, thinkingJoined.count > turn.currentRoundThinking.count {
+                            turn.thinkingBlocks = [0: thinkingJoined]
                         }
                     }
                     self.activeTurns[channel] = turn
@@ -1414,8 +1446,7 @@ actor PiRPCRuntime {
         let now = Date()
         let streamedText = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
         let finalText = (turn.finalAssistantText ?? streamedText).trimmingCharacters(in: .whitespacesAndNewlines)
-        let fullThinking = turn.thinkingBlocks.keys.sorted().compactMap { turn.thinkingBlocks[$0] }.joined()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullThinking = turn.allThinkingText
         
         var finalSteps = turn.steps
         for i in finalSteps.indices where finalSteps[i].status == "running" {

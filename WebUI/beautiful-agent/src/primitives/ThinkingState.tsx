@@ -84,6 +84,15 @@ export default function ThinkingState({
     : undefined;
 
   const toolSteps = steps.filter((s) => !isThinkingStep(s));
+  const fullThinkingText = (() => {
+    const trimmed = thinking.trim();
+    if (trimmed) return trimmed;
+    return steps
+      .filter((s) => isThinkingStep(s) && s.detail && s.detail.length > 0)
+      .map((s) => s.detail!.join("\n"))
+      .join("\n\n")
+      .trim();
+  })();
 
   const doneSummary = (() => {
     const resolvedMs =
@@ -195,13 +204,13 @@ export default function ThinkingState({
                 }}
               />
               <div ref={traceRef} className="flex flex-col gap-1 py-1">
-                {thinking.trim() && (
-                  <p className="select-text whitespace-pre-wrap px-1.5 py-0.5 text-[13px] leading-relaxed text-ink-2">
-                    {thinking.trim()}
+                {fullThinkingText && (
+                  <p className="select-text whitespace-pre-wrap break-words px-1.5 py-0.5 text-[13px] leading-relaxed text-ink-2">
+                    {fullThinkingText}
                   </p>
                 )}
 
-                {steps.map((step, i) => {
+                {toolSteps.map((step, i) => {
                   const hasDetail = Boolean(step.detail && step.detail.length > 0);
                   const isOpen = openStepIds.has(step.id);
                   return (
@@ -275,7 +284,7 @@ export default function ThinkingState({
                         >
                           <div className="min-h-0 overflow-hidden">
                             <div className="mt-0.5 mb-1 ml-2 flex flex-col gap-0.5 border-l border-line py-0.5 pl-3">
-                              {step.detail!.slice(0, 12).map((line, lineIdx) => (
+                              {step.detail!.slice(0, 40).map((line, lineIdx) => (
                                 <span
                                   key={lineIdx}
                                   className="select-text break-words font-mono text-[12.5px] leading-[1.55] text-ink-2"

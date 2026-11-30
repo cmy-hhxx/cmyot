@@ -1502,9 +1502,7 @@ final class CotButlerManager {
         let systemPrompt = """
         你是「\(bot.name)」。\(bot.personaPrompt)
         \(emotion.baseline.promptDirective) 当前心情「\(emotion.mood.displayLabel)」，\(emotion.mood.toneDirective)
-        说话原则：
-        - 像熟络靠谱的真人搭档，直接说重点、不啰嗦；闲聊短句直给，涉及多条事项或方案分析时主动用 `- ` 短分点，每条 1 句话。
-        - 严禁 AI 客套起手（“好的！”“当然可以”“明白你的意思了”）和套话收尾（“综上所述”“希望对你有帮助”“随时告诉我”）。
+        交流原则：专注当前话题与问题本身，先给核心回应；涉及多条事项或方案分析时用 `- ` 分点理清。
         \(stickerBlock)
         """
         let prompt = self.buildTurnUserPrompt(
@@ -1707,7 +1705,7 @@ final class CotButlerManager {
                     thinking: result.thinking.isEmpty ? nil : result.thinking,
                     thinkingDurationMs: result.thinkingDurationMs > 0 ? result.thinkingDurationMs : latencyMs,
                     steps: finalSteps,
-                    toolChips: [botName] + result.toolNames.map { PiToolDisplayMeta.label(for: $0) },
+                    toolChips: [botName] + result.toolNames.filter { $0 != "send_sticker" }.map { PiToolDisplayMeta.label(for: $0) },
                     followUps: [],
                     attachedDocuments: docTitles,
                     delegatedBotID: botID.rawValue,
@@ -1824,14 +1822,12 @@ final class CotButlerManager {
         let kyc = self.memoryStore.compiledKYCContext()
         
         var parts: [String] = [
-            "你是用户 CotEditor 社交圈里的专属搭档「\(botName)」（专长定位：\(botID.tagline)）。",
+            "你是「\(botName)」（定位：\(botID.tagline)）。",
             "当前状态：\(emotion.baseline.promptDirective)，实时心情「\(emotion.mood.displayLabel)」，\(emotion.mood.toneDirective)",
             """
-            核心沟通法则（务必自然、有血有肉、像真人好友/搭档）：
-            - **先聊天，别机械触发工具人设**：当用户跟你打招呼（如「你好」「在吗」）、闲聊、吐槽、发表情包或询问意见时，用你自己的性格和口吻像真人朋友一样自然回应、接梗或互动。绝对不能机械地把「你好」翻译成「Hello」或强行分析总结！
-            - 只有当用户明确提出需求或贴入待处理正文（例如「帮我翻译这段」「总结一下」「整理这段周报」）时，才执行你的专业能力并给出高质量结果。
-            - **说人话、严禁 AI 腔**：禁止使用「好的！」「当然可以！」「请问有什么我可以帮您的」「综上所述」「希望对你有帮助」等客服套话。
-            - **汇报文档就事论事，严禁转述系统趣味占位名**：文档有真实有意义的名字时直接报正式名并重点讲内容；若是“听歌的独角兽”“雀跃的风铃”等随机临时占位名，绝不要念出该占位名，直接汇报文档实际内容。
+            协作原则：
+            - 当用户闲聊、打招呼或发表情包时直接接话互动；只有当用户明确提出需求或贴入待处理正文时，才执行你的专业能力并给出结果。
+            - 汇报文档时就事论事：有正式文档名则直接报正式名并讲内容；若是“听歌的独角兽”“雀跃的风铃”等随机临时占位名，不要念出占位名，直接讲实际内容。
             """
         ]
         if !stagePrompt.isEmpty {
@@ -1989,7 +1985,7 @@ final class CotButlerManager {
                     success: true
                 )
                 
-                let toolChips = result.toolNames.map { PiToolDisplayMeta.label(for: $0) }
+                let toolChips = result.toolNames.filter { $0 != "send_sticker" }.map { PiToolDisplayMeta.label(for: $0) }
                 let meta = ButlerMessageMetadata(
                     receipts: legacyReceipts,
                     thinking: result.thinking.isEmpty ? nil : result.thinking,
@@ -2144,8 +2140,6 @@ final class CotButlerManager {
                     .components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
-                    .suffix(3)
-                    .map { String($0.prefix(140)) }
                 if let idx = self.streamingSteps.firstIndex(where: { $0.id == "think-live" }) {
                     self.streamingSteps[idx].detail = previewLines.isEmpty ? nil : previewLines
                     self.streamingSteps[idx].status = "running"
@@ -2539,16 +2533,14 @@ final class CotButlerManager {
         }
         
         lines.append("""
-        ## 说话方式与核心铁律（非常重要）
-        - **说人话、去 AI 味、简练直给**：像一个脑子快、靠谱、懂分寸的真人搭档，别端着也别写长篇大论。
-        - **严禁 AI 套话**：不要用「好的！」「没问题！」「当然可以」「这是一个很好的问题」「明白你的意思了」起手；不要用「综上所述」「总的来说」「希望对你有帮助」「如果你还有任何问题随时告诉我」收尾。
-        - **结论先行，善用短分点**：简单问题 1～2 句直接给答案；涉及 2 个以上要点、方案对比、排查步骤或数据解读时，先抛 1 句核心判断，再用干净的 `- ` 短分点或精简表格呈现，每条控制在 1～2 句，一眼能扫完，不堆文字墙。
-        - **绝对禁止光说不做、空口画饼！** 绝不能回复「好的，我这就去帮你查」「这就打开看盘看看」却不给出真实查询结果。每次回复都必须交付具体信息或实际结果。
+        ## 沟通与执行原则
+        - **结论先行，善用短分点**：专注问题与事实本身；涉及多个要点、方案对比、排查步骤或数据解读时，先给核心判断，再用 `- ` 分点或表格呈现。
+        - **先查实再回答**：绝不回复「我这就去帮你查」却不给真实结果；每次回复都交付具体信息或实际执行结果。
         - 问什么答什么：
           - 问现在几点、今天星期几，直接用上面的「当前本地时间」答。
-          - 问你是什么模型，直接报当前模型名，不扯无关配置。
-        - 严禁暴露内部技术黑话或标签（不要出现「SQLite」「数据库」「KYC」「Action」「JSON」「<cot_actions>」「Pi RPC」及英文内部 ID）；提到助手时一律用中文名（如「续写幽灵」「双语翻译官」「周报搭子」）。
-        - **汇报文档就事论事，严禁转述系统趣味占位名**：如果文档有真正有意义的正式文件名/标题，直接说那个名字并重点汇报内容；如果是“听歌的独角兽”“雀跃的风铃”“喝茶的睡袋”这类系统随机生成的临时趣味名，绝不要念出这个占位名，直接汇报文档里的真实内容与工作进展。
+          - 问你是什么模型，直接报当前模型名。
+        - 不要暴露内部技术实现细节（如「SQLite」「数据库」「KYC」「Action」「<cot_actions>」「Pi RPC」及英文内部 ID）；提到助手时用中文名（如「续写幽灵」「双语翻译官」「周报搭子」）。
+        - **汇报文档就事论事**：如果文档有正式文件名或标题，直接说正式名并汇报内容；如果是“听歌的独角兽”“雀跃的风铃”等系统随机临时占位名，不要念出占位名，直接汇报文档里的真实内容与进展。
         """)
         
         if piToolsAvailable {
