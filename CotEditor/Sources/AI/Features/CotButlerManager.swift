@@ -818,9 +818,6 @@ final class CotButlerManager {
             workspacePath: botWorkspace.folderPath
         )
         let didChange = (self.activeSessionID != session.id)
-        if didChange && self.isStreaming {
-            self.cancelAndResetStreaming(savePartial: true, resetRPC: false)
-        }
         self.lastErrorMessage = nil
         self.database.markSessionRead(id: session.id)
         self.activeSessionID = session.id
@@ -852,7 +849,7 @@ final class CotButlerManager {
         let baseTitle = self.resolvedBotDisplayTitle(for: targetBotID)
         let botWorkspace = self.database.ensureDedicatedWorkspace(forBotID: targetBotID, displayName: baseTitle)
         let existingCount = self.sessions.filter { $0.botID == targetBotID }.count
-        let newTitle = existingCount == 0 ? baseTitle : "\(baseTitle) #\(existingCount + 1)"
+        let newTitle = existingCount == 0 ? baseTitle : AppLanguage.text("新对话", en: "New Chat")
         let created = self.database.createButlerSession(
             title: newTitle,
             workspaceID: botWorkspace.id,
@@ -873,9 +870,6 @@ final class CotButlerManager {
     func selectSession(_ sessionID: String) {
         guard self.sessions.contains(where: { $0.id == sessionID }) else { return }
         let didChange = (self.activeSessionID != sessionID)
-        if didChange && self.isStreaming {
-            self.cancelAndResetStreaming(savePartial: true, resetRPC: false)
-        }
         self.lastErrorMessage = nil
         self.database.markSessionRead(id: sessionID)
         self.activeSessionID = sessionID
@@ -1536,7 +1530,10 @@ final class CotButlerManager {
                 stickerURL: sticker.map { CotMediaSchemeHandler.stickerURLString(id: $0.id) },
                 stickerCaption: sticker?.searchableSummary
             )
-            self.appendAssistantMessage(parsed.text, metadata: meta, sessionID: sessionID)
+            let replyBody = (parsed.text.isEmpty && sticker == nil)
+                ? AppLanguage.text("在的，收到。", en: "Got it.")
+                : parsed.text
+            self.appendAssistantMessage(replyBody, metadata: meta, sessionID: sessionID)
         } catch {
             guard self.activeTurnGeneration == generation else { return }
             let meta = ButlerMessageMetadata(errorMessage: error.localizedDescription, delegatedBotID: bot.id, delegatedBotName: bot.name)
@@ -2294,7 +2291,9 @@ final class CotButlerManager {
                 stickerOnlyCountInTurn: 0,
                 allowOnlineSearch: OnlineStickerSearchService.isAutoExpansionEnabled
             )
-            let resolvedText = parsed.text
+            let resolvedText = (parsed.text.isEmpty && parsed.stickerID == nil)
+                ? AppLanguage.text("在的，收到。", en: "Got it.")
+                : parsed.text
             if let sid = parsed.stickerID, let stk = CotStickerLibraryStore.shared.sticker(id: sid) {
                 CotStickerLibraryStore.shared.recordUse(id: stk.id)
                 enrichedMeta.stickerID = stk.id

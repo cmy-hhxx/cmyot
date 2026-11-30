@@ -75,8 +75,7 @@ const BoardSummaryHeader = memo(function BoardSummaryHeader({
       else standby += 1;
       todayTasks += item.todayTaskCount ?? 0;
     }
-    const total = Math.max(1, items.length);
-    return { working, active, standby, todayTasks, total };
+    return { working, active, standby, todayTasks };
   }, [items]);
 
   const pills: Array<{ key: BoardFilter; label: string; count: number; dotClass: string }> = [
@@ -86,52 +85,33 @@ const BoardSummaryHeader = memo(function BoardSummaryHeader({
     { key: "standby", label: locale === "zh" ? "待命" : "Standby", count: stats.standby, dotClass: "bg-line-strong" },
   ];
 
-  const workingPct = (stats.working / stats.total) * 100;
-  const activePct = (stats.active / stats.total) * 100;
-  const standbyPct = Math.max(0, 100 - workingPct - activePct);
-
   return (
-    <div className="flex flex-col gap-2.5 rounded-[12px] border border-line bg-surface p-3.5 shadow-hairline">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {pills.map((pill) => {
-            const selected = filter === pill.key;
-            return (
-              <button
-                key={pill.key}
-                type="button"
-                onClick={() => onChangeFilter(pill.key)}
-                className={`flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium transition-colors ${
-                  selected
-                    ? "bg-hover-2 text-ink shadow-hairline"
-                    : "bg-inset text-ink-2 hover:bg-hover hover:text-ink"
-                }`}
-              >
-                <span className={`size-1.5 rounded-full ${pill.dotClass}`} />
-                <span>{pill.label}</span>
-                <span className="tabular-nums text-ink-3">{pill.count}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <span className="text-[12px] tabular-nums text-ink-3">
-          {locale === "zh" ? `今日任务 ${stats.todayTasks}` : `${stats.todayTasks} tasks today`}
-        </span>
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-line bg-surface px-3 py-2 shadow-hairline">
+      <div className="flex flex-wrap items-center gap-1">
+        {pills.map((pill) => {
+          const selected = filter === pill.key;
+          return (
+            <button
+              key={pill.key}
+              type="button"
+              onClick={() => onChangeFilter(pill.key)}
+              className={`flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium transition-colors ${
+                selected
+                  ? "bg-hover-2 text-ink shadow-hairline"
+                  : "text-ink-2 hover:bg-hover hover:text-ink"
+              }`}
+            >
+              <span className={`size-1.5 rounded-full ${pill.dotClass}`} />
+              <span>{pill.label}</span>
+              <span className="tabular-nums text-ink-3">{pill.count}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Status distribution bar */}
-      <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-inset">
-        {workingPct > 0 && (
-          <div className="h-full bg-accent transition-all duration-300" style={{ width: `${workingPct}%` }} />
-        )}
-        {activePct > 0 && (
-          <div className="h-full bg-green transition-all duration-300" style={{ width: `${activePct}%` }} />
-        )}
-        {standbyPct > 0 && (
-          <div className="h-full bg-line-strong transition-all duration-300" style={{ width: `${standbyPct}%` }} />
-        )}
-      </div>
+      <span className="px-1 text-[12px] tabular-nums text-ink-3">
+        {locale === "zh" ? `今日任务 ${stats.todayTasks}` : `${stats.todayTasks} tasks today`}
+      </span>
     </div>
   );
 });
@@ -158,7 +138,7 @@ const ActiveBotCard = memo(function ActiveBotCard({
         : null;
 
   return (
-    <div className="flex items-start gap-3 rounded-[12px] border border-line bg-surface p-3.5 shadow-hairline transition-colors hover:border-line-strong">
+    <div className="flex items-start gap-3 rounded-[11px] border border-line bg-surface p-3 shadow-hairline transition-colors hover:border-line-strong hover:bg-hover/35">
       <div className="relative">
         <BoardAvatar name={item.botName} avatarURL={item.botAvatarURL} accentHex={item.botAccentHex} />
         <span

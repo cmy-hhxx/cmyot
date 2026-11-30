@@ -407,8 +407,7 @@ extension ButlerMeetingRoomManager {
             context.shouldRefresh ? (self.collectDailyTelemetryByBot()[bid] ?? context.telemetryMap[bid]) : context.telemetryMap[bid]
         }
         let config = botStore.resolvedConfiguration(forBotID: bot.id)
-        let canCallRemote = context.allowRemoteAI && AIService.shared.isConfigured
-            && !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canCallRemote = context.allowRemoteAI && config.isUsable
         
         if !canCallRemote && !context.isMentioned && !context.mustRespond && !context.isButlerSynthesis && !(telemetry?.hasTodayActivity ?? false) && receipts.isEmpty {
             return nil
@@ -628,8 +627,7 @@ extension ButlerMeetingRoomManager {
         if let builtIn = bot.builtInID, botStore.config(for: builtIn).temperature == nil {
             config.temperature = context.isProgressCheck ? 0.62 : 0.78
         }
-        let canCallRemote = context.allowRemoteAI && AIService.shared.isConfigured
-            && !config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canCallRemote = context.allowRemoteAI && config.isUsable
         
         guard canCallRemote else {
             return Self.buildOfflineFallbackReport(

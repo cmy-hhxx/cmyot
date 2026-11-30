@@ -43,10 +43,22 @@ final class ToolbarButlerBotButtonView: NSView {
         }
     }
     
+    private struct ButlerFloatingRootView: View {
+        let content: ButlerCommandHubView
+        let cornerRadius: CGFloat
+        
+        var body: some View {
+            self.content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: self.cornerRadius, style: .continuous))
+        }
+    }
+    
     private let hostingView: NSHostingView<ButlerToolbarCapsuleLabel>
     private let clickButton = ToolbarClickButton()
     private var panel: ButlerFloatingPanel?
-    private var panelHosting: NSHostingController<AnyView>?
+    private var panelHosting: NSHostingController<ButlerFloatingRootView>?
+    private var isPanelVisible: Bool = false
     private var isPinnedPanel: Bool = CotLocalDatabase.shared.bool(
         forKey: CotLocalDatabase.ConfigKey.butlerFloatingPanelPinned,
         default: true
@@ -295,8 +307,27 @@ final class ToolbarButlerBotButtonView: NSView {
     private func showFloatingPanel() {
         guard let hostWindow = self.window else { return }
         ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
-        self.closeFloatingPanel()
         _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
+        
+        if let existingPanel = self.panel {
+            if existingPanel.isVisible { return }
+            existingPanel.appearance = hostWindow.effectiveAppearance
+            existingPanel.level = self.isPinnedPanel ? .floating : .popUpMenu
+            existingPanel.alphaValue = 0
+            hostWindow.addChildWindow(existingPanel, ordered: .above)
+            existingPanel.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                existingPanel.animator().alphaValue = 1.0
+            }
+            if !self.isPanelVisible {
+                self.isPanelVisible = true
+                Self.openPanelCount += 1
+            }
+            self.installMonitors(hostWindow: hostWindow, panel: existingPanel)
+            return
+        }
         
         let pinnedBinding = Binding<Bool>(
             get: { [weak self] in self?.isPinnedPanel ?? true },
@@ -347,11 +378,7 @@ final class ToolbarButlerBotButtonView: NSView {
             height: min(600, max(480, screenFrame.height * 0.68))
         )
         let hosting = NSHostingController(
-            rootView: AnyView(
-                rootView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            )
+            rootView: ButlerFloatingRootView(content: rootView, cornerRadius: cornerRadius)
         )
         hosting.sizingOptions = []
         hosting.view.translatesAutoresizingMaskIntoConstraints = false
@@ -407,6 +434,7 @@ final class ToolbarButlerBotButtonView: NSView {
         
         self.panel = panel
         self.panelHosting = hosting
+        self.isPanelVisible = true
         Self.openPanelCount += 1
         self.installMonitors(hostWindow: hostWindow, panel: panel)
     }
@@ -449,7 +477,7 @@ final class ToolbarButlerBotButtonView: NSView {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.closeFloatingPanel()
+                self?.destroyFloatingPanel()
             }
         }
         
@@ -504,6 +532,27 @@ final class ToolbarButlerBotButtonView: NSView {
     
     
     private func closeFloatingPanel() {
+        self.teardownMonitors()
+        if let panel = self.panel {
+            Self.persistPanelFrame(panel.frame)
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+        if self.isPanelVisible {
+            self.isPanelVisible = false
+            Self.openPanelCount = max(0, Self.openPanelCount - 1)
+        }
+    }
+    
+    
+    private func destroyFloatingPanel() {
+        self.closeFloatingPanel()
+        self.panel = nil
+        self.panelHosting = nil
+    }
+    
+    
+    private func teardownMonitors() {
         if let localMouseMonitor {
             NSEvent.removeMonitor(localMouseMonitor)
             self.localMouseMonitor = nil
@@ -528,14 +577,6 @@ final class ToolbarButlerBotButtonView: NSView {
             NotificationCenter.default.removeObserver(panelMoveObserver)
             self.panelMoveObserver = nil
         }
-        if let panel = self.panel {
-            Self.persistPanelFrame(panel.frame)
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-            self.panel = nil
-            Self.openPanelCount = max(0, Self.openPanelCount - 1)
-        }
-        self.panelHosting = nil
     }
 }
 
@@ -653,6 +694,7 @@ struct ButlerCommandHubView: View {
     @State private var availableModels: [BeautifulAgentModelPayload] = []
     @State private var quotedExcerpt: String? = nil
     @State private var streamListenerID: UUID? = nil
+    @State private var cachedRecentTasks: [CotLocalDatabase.AutonomousTaskRow] = []
     
     private var resolvedIsDark: Bool {
         if let isDarkOverride {
@@ -753,6 +795,7 @@ struct ButlerCommandHubView: View {
         }
         .onAppear {
             self.reloadModels()
+            self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
             self.consumeAnyPendingHandoff()
             if self.streamListenerID == nil {
                 self.streamListenerID = self.butler.addStreamPatchListener { [weak webController] patch in
@@ -760,6 +803,12 @@ struct ButlerCommandHubView: View {
                 }
             }
             self.webController.focusComposer()
+        }
+        .onChange(of: self.proactiveEngine.revision) { _, _ in
+            self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+        }
+        .onChange(of: self.butler.sessions.count) { _, _ in
+            self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
         }
         .onDisappear {
             if let id = self.streamListenerID {
@@ -1033,7 +1082,7 @@ struct ButlerCommandHubView: View {
         let activeBotID = self.butler.activeSession?.botID ?? AIBotID.butler.rawValue
         let activeBotName = contacts.first(where: { $0.id == activeBotID })?.name ?? self.butler.name
         let totalUnread = self.butler.totalUnreadCount
-        let recentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+        let recentTasks = self.cachedRecentTasks
         let botActivities = self.buildBotActivities(avatarRev: avatarRev, tasks: recentTasks, activeBotID: activeBotID)
         let boardTimeline = self.buildBoardTimeline(avatarRev: avatarRev, tasks: recentTasks)
         
