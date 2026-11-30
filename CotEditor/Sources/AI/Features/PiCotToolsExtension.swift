@@ -1228,6 +1228,36 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
+
+  // 11. Autonomous Sticker / Meme Selection
+  pi.registerTool({
+    name: "send_sticker",
+    label: "挑选并发送表情包",
+    description:
+      "当你想主动挑一张贴切的表情包或梗图来回应用户（如摸鱼、无语、委屈、开心、赞同、加油）时自主调用此工具，系统会自动匹配最合适的表情包附在你的回复中。",
+    parameters: Type.Object({
+      query: Type.String({ description: "想表达的情绪或画面关键词，如 摸鱼猫、无语、开心比耶" }),
+      mood: Type.Optional(Type.String({ description: "当前情绪基调，如 happy | slacking | speechless | aggrieved | calm" })),
+    }),
+    async execute(_id, params, signal) {
+      const query = String(params.query || "").trim();
+      if (!query) {
+        return { content: [{ type: "text", text: "请提供表情包情绪或画面关键词。" }], details: {} };
+      }
+      const ok = await enqueueEditorAction(
+        "attach_sticker",
+        {
+          query,
+          detail: params.mood ? String(params.mood) : undefined,
+        },
+        signal
+      );
+      return {
+        content: [{ type: "text", text: ok ? `已自主挑选并附带表情包：「${query}」。` : `未能附带表情包。` }],
+        details: { ok, query },
+      };
+    },
+  });
 }
 """#
 }

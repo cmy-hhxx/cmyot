@@ -1533,10 +1533,18 @@ final class CotButlerManager {
             )
             var sticker = parsed.stickerID.flatMap { CotStickerLibraryStore.shared.sticker(id: $0) }
             if sticker == nil, let sq = parsed.searchStickerQuery {
-                sticker = await OnlineStickerSearchService.searchAndAutoExpand(
+                sticker = CotStickerLibraryStore.shared.searchRelevantForReply(
                     query: sq,
-                    preferredCategory: bot.preferredStickerCategories.first ?? "reaction"
-                )
+                    mood: emotion.mood.displayLabel,
+                    preferredCategories: bot.preferredStickerCategories,
+                    limit: 1
+                ).first
+                if sticker == nil, OnlineStickerSearchService.isAutoExpansionEnabled {
+                    sticker = await OnlineStickerSearchService.searchAndAutoExpand(
+                        query: sq,
+                        preferredCategory: bot.preferredStickerCategories.first ?? "reaction"
+                    )
+                }
             }
             if let sticker { CotStickerLibraryStore.shared.recordUse(id: sticker.id) }
             AIBotStore.shared.updateEmotion(for: bot.id, userPrompt: userText, botReply: parsed.text, explicitMood: parsed.mood)
@@ -2309,10 +2317,22 @@ final class CotButlerManager {
                 stickerOnlyCountInTurn: 0,
                 allowOnlineSearch: OnlineStickerSearchService.isAutoExpansionEnabled
             )
-            let resolvedText = (parsed.text.isEmpty && parsed.stickerID == nil)
+            var resolvedSticker = parsed.stickerID.flatMap { CotStickerLibraryStore.shared.sticker(id: $0) }
+            if resolvedSticker == nil, let toolStickerID = CotAgentCoordinator.shared.consumePendingTurnStickerID() {
+                resolvedSticker = CotStickerLibraryStore.shared.sticker(id: toolStickerID)
+            }
+            if resolvedSticker == nil, let sq = parsed.searchStickerQuery {
+                resolvedSticker = CotStickerLibraryStore.shared.searchRelevantForReply(
+                    query: sq,
+                    mood: parsed.mood?.displayLabel ?? "",
+                    preferredCategories: [],
+                    limit: 1
+                ).first
+            }
+            let resolvedText = (parsed.text.isEmpty && resolvedSticker == nil)
                 ? AppLanguage.text("在的，收到。", en: "Got it.")
                 : parsed.text
-            if let sid = parsed.stickerID, let stk = CotStickerLibraryStore.shared.sticker(id: sid) {
+            if let stk = resolvedSticker {
                 CotStickerLibraryStore.shared.recordUse(id: stk.id)
                 enrichedMeta.stickerID = stk.id
                 enrichedMeta.stickerURL = CotMediaSchemeHandler.stickerURLString(id: stk.id)

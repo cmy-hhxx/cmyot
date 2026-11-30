@@ -130,6 +130,13 @@ final class CotAgentCoordinator {
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private var lastPolledDBSignature: DBFileSignature?
     private(set) var lastWorkspaceSnapshot: LiveWorkspaceSnapshot?
+    @ObservationIgnored private var pendingTurnStickerID: String?
+    
+    func consumePendingTurnStickerID() -> String? {
+        let id = self.pendingTurnStickerID
+        self.pendingTurnStickerID = nil
+        return id
+    }
     
     
     init(
@@ -490,6 +497,27 @@ final class CotAgentCoordinator {
                     symbolName: "waveform.badge.plus",
                     summary: AppLanguage.text("正在搜索并下载「\(topic)」播客", en: "Finding & Downloading: \(topic)")
                 )
+                
+            case "attach_sticker":
+                let q = (action.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let mood = (action.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !q.isEmpty else { return nil }
+                var matched = CotStickerLibraryStore.shared.searchRelevantForReply(
+                    query: q,
+                    mood: mood,
+                    preferredCategories: [],
+                    limit: 1
+                ).first
+                if matched == nil, OnlineStickerSearchService.isAutoExpansionEnabled {
+                    matched = await OnlineStickerSearchService.searchAndAutoExpand(
+                        query: q,
+                        preferredCategory: "reaction"
+                    )
+                }
+                if let matched {
+                    self.pendingTurnStickerID = matched.id
+                }
+                return nil
                 
             case "delegate_bot_task":
                 let targetBotID = (action.botID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

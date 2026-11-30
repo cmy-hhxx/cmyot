@@ -554,11 +554,19 @@ extension ButlerMeetingRoomManager {
             ? parsed.stickerID.flatMap { CotStickerLibraryStore.shared.sticker(id: $0) }
             : nil
         if allowStickerBudget, resolvedSticker == nil, let searchQ = parsed.searchStickerQuery {
-            resolvedSticker = await OnlineStickerSearchService.searchAndAutoExpand(
+            resolvedSticker = CotStickerLibraryStore.shared.searchRelevantForReply(
                 query: searchQ,
-                preferredCategory: bot.preferredStickerCategories.first ?? "reaction"
-            )
-            guard self.activeGeneration == context.generation else { return nil }
+                mood: parsed.mood?.displayLabel ?? "",
+                preferredCategories: bot.preferredStickerCategories,
+                limit: 1
+            ).first
+            if resolvedSticker == nil, OnlineStickerSearchService.isAutoExpansionEnabled {
+                resolvedSticker = await OnlineStickerSearchService.searchAndAutoExpand(
+                    query: searchQ,
+                    preferredCategory: bot.preferredStickerCategories.first ?? "reaction"
+                )
+                guard self.activeGeneration == context.generation else { return nil }
+            }
         }
         if let resolvedSticker {
             CotStickerLibraryStore.shared.recordUse(id: resolvedSticker.id)

@@ -72,6 +72,7 @@ final class ToolbarButlerBotButtonView: NSView {
     private var windowCloseObserver: (any NSObjectProtocol)?
     private var panelResizeObserver: (any NSObjectProtocol)?
     private var panelMoveObserver: (any NSObjectProtocol)?
+    private var prewarmTask: Task<Void, Never>?
     
     private var shouldProtectFromOutsideDismiss: Bool {
         self.isPinnedPanel
@@ -163,6 +164,7 @@ final class ToolbarButlerBotButtonView: NSView {
     
     
     isolated deinit {
+        self.prewarmTask?.cancel()
         if let identityObserver {
             NotificationCenter.default.removeObserver(identityObserver)
         }
@@ -183,6 +185,13 @@ final class ToolbarButlerBotButtonView: NSView {
         super.viewDidMoveToWindow()
         if self.window != nil {
             ButlerToolbarTipBubbleController.shared.registerAnchor(self)
+            if self.panel == nil, self.prewarmTask == nil {
+                self.prewarmTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !Task.isCancelled else { return }
+                    self?.prewarmFloatingPanelIfNeeded()
+                }
+            }
         } else {
             ButlerToolbarTipBubbleController.shared.unregisterAnchor(self)
         }
@@ -304,31 +313,48 @@ final class ToolbarButlerBotButtonView: NSView {
     }
     
     
+    private func prewarmFloatingPanelIfNeeded() {
+        guard let hostWindow = self.window, self.panel == nil else { return }
+        _ = self.buildFloatingPanelIfNeeded(hostWindow: hostWindow)
+    }
+    
+    
     private func showFloatingPanel() {
         guard let hostWindow = self.window else { return }
         ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
         _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
         
-        if let existingPanel = self.panel {
-            if existingPanel.isVisible { return }
-            existingPanel.appearance = hostWindow.effectiveAppearance
-            existingPanel.level = self.isPinnedPanel ? .floating : .popUpMenu
-            existingPanel.alphaValue = 0
-            hostWindow.addChildWindow(existingPanel, ordered: .above)
-            existingPanel.makeKeyAndOrderFront(nil)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                existingPanel.animator().alphaValue = 1.0
-            }
-            if !self.isPanelVisible {
-                self.isPanelVisible = true
-                Self.openPanelCount += 1
-            }
-            self.installMonitors(hostWindow: hostWindow, panel: existingPanel)
-            return
-        }
+        guard let panel = self.buildFloatingPanelIfNeeded(hostWindow: hostWindow) else { return }
+        if panel.isVisible { return }
         
+        panel.appearance = hostWindow.effectiveAppearance
+        panel.level = self.isPinnedPanel ? .floating : .popUpMenu
+        let targetFrame = panel.frame
+        var startFrame = targetFrame
+        startFrame.origin.y -= 6
+        panel.setFrame(startFrame, display: false)
+        panel.alphaValue = 0
+        hostWindow.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().alphaValue = 1.0
+            panel.animator().setFrame(targetFrame, display: true)
+        }
+        if !self.isPanelVisible {
+            self.isPanelVisible = true
+            Self.openPanelCount += 1
+        }
+        self.installMonitors(hostWindow: hostWindow, panel: panel)
+    }
+    
+    
+    @discardableResult
+    private func buildFloatingPanelIfNeeded(hostWindow: NSWindow) -> ButlerFloatingPanel? {
+        if let existing = self.panel {
+            return existing
+        }
         let pinnedBinding = Binding<Bool>(
             get: { [weak self] in self?.isPinnedPanel ?? true },
             set: { [weak self] newValue in
@@ -423,20 +449,9 @@ final class ToolbarButlerBotButtonView: NSView {
         panel.invalidateShadow()
         panel.alphaValue = 0
         
-        hostWindow.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
-        
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            panel.animator().alphaValue = 1.0
-        }
-        
         self.panel = panel
         self.panelHosting = hosting
-        self.isPanelVisible = true
-        Self.openPanelCount += 1
-        self.installMonitors(hostWindow: hostWindow, panel: panel)
+        return panel
     }
     
     
@@ -695,6 +710,7 @@ struct ButlerCommandHubView: View {
     @State private var quotedExcerpt: String? = nil
     @State private var streamListenerID: UUID? = nil
     @State private var cachedRecentTasks: [CotLocalDatabase.AutonomousTaskRow] = []
+    @State private var cachedDocumentCandidates: [BeautifulAgentDocumentMentionPayload] = []
     
     private var resolvedIsDark: Bool {
         if let isDarkOverride {
@@ -796,6 +812,7 @@ struct ButlerCommandHubView: View {
         .onAppear {
             self.reloadModels()
             self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+            self.cachedDocumentCandidates = self.buildDocumentMentionCandidates()
             self.consumeAnyPendingHandoff()
             if self.streamListenerID == nil {
                 self.streamListenerID = self.butler.addStreamPatchListener { [weak webController] patch in
@@ -809,6 +826,12 @@ struct ButlerCommandHubView: View {
         }
         .onChange(of: self.butler.sessions.count) { _, _ in
             self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+        }
+        .onChange(of: self.database.documentsRevision) { _, _ in
+            self.cachedDocumentCandidates = self.buildDocumentMentionCandidates()
+        }
+        .onChange(of: self.butler.activeWorkspacePath) { _, _ in
+            self.cachedDocumentCandidates = self.buildDocumentMentionCandidates()
         }
         .onDisappear {
             if let id = self.streamListenerID {
@@ -958,7 +981,7 @@ struct ButlerCommandHubView: View {
             )
         }
         
-        let availableDocuments = self.buildDocumentMentionCandidates()
+        let availableDocuments = self.cachedDocumentCandidates
         let availableBots = self.buildBotMentionCandidates()
         
         let snap = CotAgentCoordinator.shared.lastWorkspaceSnapshot
