@@ -329,6 +329,30 @@ M1 期间修掉的两个实现缺陷：
 | 未验证 | 真实 App 里 300s 默认阈值的实际回收时刻未跑（只跑过 0.4s 阈值的端到端）；`pi` / `omp` 真实二进制未回归 |
 | 已知警告 | `PiRPCSession.swift` 涨到约 2109 行，触发 SwiftLint `file_length` warning（阈值 2000），不卡门禁；「不新增源文件」约束下 M2 还会继续往这个文件加内容，留到 protocol 抽象时一起处理（不动 `.swiftlint.yml` 阈值） |
 
+### 4.10 M4(b) 前置结果（2026-12-07，同通道多 bot 并发）
+
+**实测结论：B —— 单 daemon 真并发不可行，改为「通道 + 会话槽位」多开 daemon。**
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `PiRPCSession.swift`、`Round35AIBackendAndDashboardHeroTests.swift`（追加 5 个测试）、`plan.md`；无新增源文件 |
+| pi 实测 | 临时探针（`PI_CODING_AGENT_DIR` + 自定义 provider 指向本地慢速流式假模型，跑完即删）：第一个 prompt 流式期间发第二个 → `{"success":false,"error":"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."}`；带 `streamingBehavior` → `success:true, data.disposition:"queued"`，但模型请求严格串行（#2 在 #1 结束后才发出，#3 在 #2 结束后），整轮只有 1 个 `agent_start` / `agent_end` / `agent_settled` |
+| pi 源码 | `agent-session.js` `_preparePrompt`：`isStreaming` 且无 `streamingBehavior` 直接 throw；`rpc-mode.js` `case "prompt"` 全程只有一个 `session` 对象，`abort` 是 `session.abort()`（会话级，无法只停一个 turn） |
+| 帧关联 | pi 全部帧键集合只有 `aborted / assistantMessageEvent / command / data / error / followUp / id / message / messages / steering / success / toolResults / type / usage / willRetry`——`id` 只出现在 `response`（命令 ack）上，`turn_start` / `turn_end` 只有 `type`，**流事件没有任何 turn / prompt id** |
+| omp 实测 | 同样拒绝：`"Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."`，并额外发一条 `prompt_result{status:"error", agentInvoked:false}`；`prompt_result` 带 command id，但 `message_update` / `tool_*` 只有 `messageId`，仍无法把流事件归到具体 turn |
+| 多 daemon 实测 | 两个 pi 进程各自 session dir 同时跑一轮：2 个模型请求同时在飞（maxConcurrent=2），各自 `agent_settled`，互不影响（共用 session dir 也能跑通，但为隔离历史仍按槽位分目录） |
+| 方案 | daemon 键 = `PiDaemonKey(channel, slot)`；slot `0` 是通道主 daemon（默认路径），slot `>= 1` 是显式 opt-in 的额外 daemon |
+| opt-in | `PiRPCTurnRequest.concurrentSlot: Int?`（默认 `nil` = 今天语义；`<= 0` 直接报错）；`TimeoutPolicy.maxConcurrentSlotDaemons`（默认 4，超限报 503）。既有调用点一个字没改 |
+| 隔离 | slot 的 session 目录 `sessions/rpc-<channel>-s<slot>`、系统提示文件 `runtime/<channel>-s<slot>-system.md`（并发轮不会互相覆盖动态提示）；`COT_CHANNEL` 仍是 channel rawValue |
+| 复用解码 | `handleIncomingJSON` 拆成 dispatcher + `decodeTurnEvent` + 每帧一个聚焦小函数（`handleMessageStartFrame` / `handleMessageUpdateFrame` / `handleThinking*` / `handleText*` / `handleToolStart|Update|EndFrame` / `handleMessageEndFrame` / `handleAgentEndFrame` / `handleResponseFrame`），全部按 daemon key 生效；主 daemon 走 `handleIncomingJSON(channel:daemonID:json:)`，slot 走 `handleSlotFrame(key:daemonID:json:)`，**两条路径共用同一批解码函数**，写回点与原实现逐条对齐 |
+| 状态 | `daemons` / `activeTurns` 主字典保留（`handleIncomingJSON` 入口与 `pendingExtensionUI` 语义不变），新增 `slotDaemons` / `slotTurns`；`pendingResponses` / `promptCommands` 条目带 key，响应按 id + key 双重匹配 |
+| 回收 | `lastDaemonActivityUptime` / `idleReclaimTasks` 改成按 key：每个 daemon 各自计时；快照里的在飞 turn / 挂起提问 / 待处理响应都按 key 判定，纯判定 `PiDaemonIdleReclaim` 未改 |
+| abort / reset / shutdown | `abort(channel:)` 只动主 daemon（语义不变）；新增 `abort(channel:slot:)` / `resetSession(channel:slot:)` 只动目标槽位；`shutdownAll()` 收掉主 daemon + 全部 slot daemon；slot 回收 / EOF **不会**取消主 daemon 的提问 |
+| 测试 | 追加 5 个：两个并发 slot 互不取消且响应不串线（各自文本 / 工具事件 / 结果只进自己的 turn，两个 daemon 都没收到 `abort`，外来 id 的诱饵响应不结算任何人）；并发下只回收安静的 slot、在飞 slot 存活并正常收口；默认路径仍取消上一轮且发出 `abort`；槽位预算超限报错；`concurrentSlot` 默认 `nil` |
+| 门禁 | 形式验证自测 27/27、`mode=diff files=2 errors=0 warnings=0 (clean)`；104 个测试（7 个 suite）通过，`** TEST SUCCEEDED **`，exit 0 |
+| 未验证 | 真实 `pi` / `omp` 二进制未跑并发回归（并发测试用 mock daemon）；omp 槽位的 `prompt_result` 收口只走了代码路径未实测；300s 默认回收阈值未实测 |
+| 已知后续项 | ① slot daemon 上的提问（`extension_ui_request` / Needs-you）本刀**不做**，直接 headless cancel，后续要把 `pendingExtensionUI` 也 key 化；② 子 agent / 审批（omp `--approval-mode`）在 slot 上未接；③ slot 目前是调用方给的稳定整数，M4(b) 接入时由会议 / 群聊按 bot 分配；④ `AgentHarnessSession` protocol 抽象仍未做（现在仍是 `PiRPCRuntime` + 调用点分流）；⑤ `PiRPCSession.swift` 继续变长，SwiftLint `file_length` warning 仍在（不卡门禁） |
+
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
 - bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。

@@ -38,6 +38,23 @@ nonisolated enum PiAgentChannel: String, Sendable, CaseIterable {
 }
 
 
+/// Composite key of one warm harness daemon: a logical channel plus a concurrency slot.
+///
+/// Slot `0` is the channel's main daemon and keeps the single-daemon path byte-identical; slots `>= 1` are
+/// opt-in extra daemons, one per concurrently running turn.
+nonisolated struct PiDaemonKey: Hashable, Sendable {
+
+    let channel: PiAgentChannel
+    let slot: Int
+
+    static func main(_ channel: PiAgentChannel) -> PiDaemonKey {
+        PiDaemonKey(channel: channel, slot: 0)
+    }
+
+    var isMain: Bool { self.slot == 0 }
+}
+
+
 /// Harness dialect describing the frame-level differences between the `pi` and `omp` RPC families.
 ///
 /// Pure descriptor: argv construction, handshake requirement, settle signals, and command names are
@@ -308,6 +325,10 @@ nonisolated struct PiRPCTurnRequest: Sendable {
     var systemPrompt: String
     var userPrompt: String
     var priorHistoryContext: String?
+    /// Explicit opt-in concurrency: this turn runs on its own daemon keyed by `(channel, concurrentSlot)` and
+    /// never cancels the channel's in-flight turn. `nil` keeps today's single-daemon semantics; values `>= 1`
+    /// name a stable slot so one bot keeps one warm daemon across its turns.
+    var concurrentSlot: Int?
 }
 
 
@@ -330,6 +351,8 @@ actor PiRPCRuntime {
         var abortGraceMilliseconds: Int = 600
         /// Quiet window a warm daemon may stay alive before the idle reaper reclaims it.
         var idleReclaimSeconds: Double = PiDaemonIdleReclaim.defaultIdleThresholdSeconds
+        /// Extra opt-in slot daemons one channel may keep alive at the same time.
+        var maxConcurrentSlotDaemons: Int = 4
 
         static let `default` = TimeoutPolicy()
     }
@@ -344,6 +367,8 @@ actor PiRPCRuntime {
     private final class ChannelDaemon: @unchecked Sendable {
         let id = UUID()
         let channel: PiAgentChannel
+        /// Daemon key this process is registered under (`slot == 0` for the channel's main daemon).
+        let key: PiDaemonKey
         let dialect: PiHarnessDialect
         let process: Process
         let stdinHandle: FileHandle
@@ -367,6 +392,7 @@ actor PiRPCRuntime {
         init(
             channel: PiAgentChannel,
             dialect: PiHarnessDialect = .pi,
+            slot: Int = 0,
             process: Process,
             stdinHandle: FileHandle,
             stdoutHandle: FileHandle,
@@ -378,6 +404,7 @@ actor PiRPCRuntime {
             modelID: String
         ) {
             self.channel = channel
+            self.key = PiDaemonKey(channel: channel, slot: slot)
             self.dialect = dialect
             self.process = process
             self.stdinHandle = stdinHandle
@@ -392,10 +419,17 @@ actor PiRPCRuntime {
     }
     
     private struct PendingResponseEntry {
-        let channel: PiAgentChannel
+        let key: PiDaemonKey
         let daemonID: UUID
         let continuation: CheckedContinuation<[String: Any], Error>
         var timeoutTask: Task<Void, Never>?
+    }
+
+    /// One submitted `prompt` command awaiting its acknowledgement on a specific daemon key.
+    private struct PromptCommandMeta {
+        let key: PiDaemonKey
+        let turnID: UUID
+        let daemonID: UUID
     }
     
     private struct ActiveTurn {
@@ -453,24 +487,104 @@ actor PiRPCRuntime {
             }
             self.toolTimeoutTasks.removeAll()
         }
+
+        /// Closes the running reasoning step (if any) and returns its measured duration.
+        mutating func closeActiveThinkingStepIfNeeded(now: Date = Date()) -> Int? {
+            guard let thinkID = self.thinkingStepID,
+                  let idx = self.steps.firstIndex(where: { $0.id == thinkID && $0.status == "running" })
+            else { return nil }
+            let durMs = self.thinkingStartedAt.map { max(1, Int((now.timeIntervalSince($0) * 1000.0).rounded())) }
+            self.steps[idx].status = "done"
+            if let durMs {
+                self.steps[idx].durationMs = durMs
+            }
+            self.thinkingStartedAt = nil
+            return durMs
+        }
     }
     
     private let timeoutPolicy: TimeoutPolicy
+    /// The channel's main daemon — the single-daemon path every existing caller keeps using.
     private var daemons: [PiAgentChannel: ChannelDaemon] = [:]
+    /// Opt-in extra daemons keyed by `(channel, slot)`.
+    private var slotDaemons: [PiDaemonKey: ChannelDaemon] = [:]
     private var pendingResponses: [String: PendingResponseEntry] = [:]
-    private var promptCommandChannels: [String: (channel: PiAgentChannel, turnID: UUID, daemonID: UUID)] = [:]
+    private var promptCommands: [String: PromptCommandMeta] = [:]
+    /// The channel's main in-flight turn; slot turns live in `slotTurns`.
     private var activeTurns: [PiAgentChannel: ActiveTurn] = [:]
+    private var slotTurns: [PiDaemonKey: ActiveTurn] = [:]
     /// Blocking extension-UI dialogs awaiting a host answer, keyed by the request id Pi assigned.
+    /// Main daemon only: slot daemons answer dialogs headlessly in this cut.
     private var pendingExtensionUI: [String: (channel: PiAgentChannel, daemonID: UUID)] = [:]
-    /// Monotonic "last activity" stamp per channel feeding the pure idle-reclaim rule.
-    private var lastChannelActivityUptime: [PiAgentChannel: TimeInterval] = [:]
-    /// The single armed one-shot reclaim timer per channel (never a resident poll).
-    private var idleReclaimTasks: [PiAgentChannel: Task<Void, Never>] = [:]
+    /// Monotonic "last activity" stamp per daemon key feeding the pure idle-reclaim rule.
+    private var lastDaemonActivityUptime: [PiDaemonKey: TimeInterval] = [:]
+    /// The single armed one-shot reclaim timer per daemon key (never a resident poll).
+    private var idleReclaimTasks: [PiDaemonKey: Task<Void, Never>] = [:]
     private var nextCommandSeq: Int = 1
     
     
     init(timeoutPolicy: TimeoutPolicy = .default) {
         self.timeoutPolicy = timeoutPolicy
+    }
+
+
+    // MARK: - Daemon Key Access
+
+    private func daemon(for key: PiDaemonKey) -> ChannelDaemon? {
+        key.isMain ? self.daemons[key.channel] : self.slotDaemons[key]
+    }
+
+
+    private func setDaemon(_ daemon: ChannelDaemon?, for key: PiDaemonKey) {
+        if key.isMain {
+            self.daemons[key.channel] = daemon
+        } else {
+            self.slotDaemons[key] = daemon
+        }
+    }
+
+
+    @discardableResult
+    private func removeDaemon(for key: PiDaemonKey) -> ChannelDaemon? {
+        key.isMain ? self.daemons.removeValue(forKey: key.channel) : self.slotDaemons.removeValue(forKey: key)
+    }
+
+
+    private func turn(for key: PiDaemonKey) -> ActiveTurn? {
+        key.isMain ? self.activeTurns[key.channel] : self.slotTurns[key]
+    }
+
+
+    private func setTurn(_ turn: ActiveTurn?, for key: PiDaemonKey) {
+        if key.isMain {
+            self.activeTurns[key.channel] = turn
+        } else {
+            self.slotTurns[key] = turn
+        }
+    }
+
+
+    @discardableResult
+    private func removeTurn(for key: PiDaemonKey) -> ActiveTurn? {
+        key.isMain ? self.activeTurns.removeValue(forKey: key.channel) : self.slotTurns.removeValue(forKey: key)
+    }
+
+
+    /// Every key that currently owns a daemon, main and opt-in slots alike.
+    private func allDaemonKeys() -> [PiDaemonKey] {
+        Array(self.daemons.keys).map { PiDaemonKey.main($0) } + Array(self.slotDaemons.keys)
+    }
+
+
+    /// Caps how many extra daemons one channel may keep alive so an opt-in caller can never fork without bound.
+    private func enforceSlotBudget(channel: PiAgentChannel, slot: Int) throws {
+        let siblingSlots = self.slotDaemons.keys.filter { $0.channel == channel && $0.slot != slot }.count
+        guard siblingSlots < self.timeoutPolicy.maxConcurrentSlotDaemons else {
+            throw AIError.http(
+                status: 503,
+                message: AppLanguage.text("并发内核数量已达上限", en: "Concurrent harness daemon limit reached")
+            )
+        }
     }
     
     
@@ -482,24 +596,79 @@ actor PiRPCRuntime {
     ) async throws -> PiAgentRunResult {
         try Task.checkCancellation()
 
+        // Explicit opt-in: a slot turn runs on its own daemon and never cancels the channel's in-flight turn.
+        if let slot = request.concurrentSlot {
+            guard slot >= 1 else {
+                throw AIError.http(
+                    status: 400,
+                    message: AppLanguage.text("并发槽位编号必须大于 0", en: "Concurrent slot must be greater than 0")
+                )
+            }
+            return try await self.runSlotTurn(
+                request,
+                key: PiDaemonKey(channel: request.channel, slot: slot),
+                onEvent: onEvent
+            )
+        }
+
+        let key = PiDaemonKey.main(request.channel)
         // A new turn is in-flight work: stop the idle reaper and re-arm it whenever this turn leaves, so a
         // warm daemon can never be reclaimed while the channel is busy.
-        self.markChannelBusy(request.channel)
-        defer { self.markChannelQuiet(request.channel) }
+        self.markDaemonBusy(key)
+        defer { self.markDaemonQuiet(key) }
 
-        // 1. Force-clear any previous stuck or in-flight turn on this channel without leaking its continuation
-        if let priorTurn = self.activeTurns[request.channel] {
-            self.cancelActiveTurn(channel: request.channel, turnID: priorTurn.id, sendAbort: true)
+        let prepared = try await self.prepareTurn(key: key, request: request)
+        return try await self.submitTurn(
+            key: key,
+            request: request,
+            daemon: prepared.daemon,
+            effectivePrompt: prepared.effectivePrompt,
+            onEvent: onEvent
+        )
+    }
+    
+    
+    /// Runs one turn on an opt-in slot daemon: same preparation and settling as the main path, but scoped to
+    /// `(channel, slot)` so sibling slots and the channel's main turn keep running.
+    private func runSlotTurn(
+        _ request: PiRPCTurnRequest,
+        key: PiDaemonKey,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+    ) async throws -> PiAgentRunResult {
+        try self.enforceSlotBudget(channel: key.channel, slot: key.slot)
+        self.markDaemonBusy(key)
+        defer { self.markDaemonQuiet(key) }
+
+        let prepared = try await self.prepareTurn(key: key, request: request)
+        return try await self.submitTurn(
+            key: key,
+            request: request,
+            daemon: prepared.daemon,
+            effectivePrompt: prepared.effectivePrompt,
+            onEvent: onEvent
+        )
+    }
+    
+    
+    /// Cancels the previous turn of the same daemon key, recycles a wedged daemon, then syncs the warm daemon
+    /// (dynamic system prompt, logical session, model, thinking level, startup handshake) for this turn.
+    private func prepareTurn(
+        key: PiDaemonKey,
+        request: PiRPCTurnRequest
+    ) async throws -> (daemon: ChannelDaemon, effectivePrompt: String) {
+        // 1. Force-clear any previous stuck or in-flight turn on this key without leaking its continuation
+        if let priorTurn = self.turn(for: key) {
+            self.cancelActiveTurn(key: key, turnID: priorTurn.id, sendAbort: true)
         }
-        if let existingDaemon = self.daemons[request.channel], existingDaemon.isRunningTurn {
+        if let existingDaemon = self.daemon(for: key), existingDaemon.isRunningTurn {
             let settled = await self.waitForDaemonIdle(
-                channel: request.channel,
+                key: key,
                 daemonID: existingDaemon.id,
                 maxWaitMs: self.timeoutPolicy.abortGraceMilliseconds
             )
             if !settled {
                 self.terminateDaemon(
-                    channel: request.channel,
+                    key: key,
                     expectedDaemonID: existingDaemon.id,
                     reason: AppLanguage.text("上一次工具执行未及时退出，已自动重启内核", en: "Previous run wedged; recycled Pi daemon")
                 )
@@ -508,7 +677,7 @@ actor PiRPCRuntime {
         
         try Task.checkCancellation()
         
-        var daemon = try self.ensureDaemon(for: request)
+        var daemon = try self.ensureDaemon(for: request, key: key)
         
         // Write fresh per-turn dynamic system prompt read by `cot-tools.ts`'s `before_agent_start` hook
         try Data(request.systemPrompt.utf8).write(to: daemon.systemPromptFileURL, options: .atomic)
@@ -523,11 +692,11 @@ actor PiRPCRuntime {
                 } catch {
                     // If warm daemon refuses or stalls on `new_session`, recycle cleanly rather than hanging
                     self.terminateDaemon(
-                        channel: request.channel,
+                        key: key,
                         expectedDaemonID: daemon.id,
                         reason: AppLanguage.text("切换会话超时，正在重启 Pi 内核", en: "Session reset timed out; restarting Pi daemon")
                     )
-                    daemon = try self.ensureDaemon(for: request)
+                    daemon = try self.ensureDaemon(for: request, key: key)
                     try Data(request.systemPrompt.utf8).write(to: daemon.systemPromptFileURL, options: .atomic)
                 }
             }
@@ -568,11 +737,11 @@ actor PiRPCRuntime {
                 daemon.currentModelID = request.modelID
             } else {
                 self.terminateDaemon(
-                    channel: request.channel,
+                    key: key,
                     expectedDaemonID: daemon.id,
                     reason: AppLanguage.text("模型切换需要刷新 Pi 内核", en: "Restarting Pi daemon for model switch")
                 )
-                daemon = try self.ensureDaemon(for: request)
+                daemon = try self.ensureDaemon(for: request, key: key)
                 try Data(request.systemPrompt.utf8).write(to: daemon.systemPromptFileURL, options: .atomic)
                 daemon.activeLogicalSessionKey = request.logicalSessionKey
             }
@@ -598,16 +767,26 @@ actor PiRPCRuntime {
             try await self.awaitHarnessReady(daemon: daemon)
         }
         
+        return (daemon, effectivePrompt)
+    }
+    
+    
+    /// Registers the turn on its daemon key, arms the prompt-ack / idle / duration watchdogs, and writes `prompt`.
+    private func submitTurn(
+        key: PiDaemonKey,
+        request: PiRPCTurnRequest,
+        daemon: ChannelDaemon,
+        effectivePrompt: String,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+    ) async throws -> PiAgentRunResult {
         daemon.isRunningTurn = true
         let promptCommandID = self.makeCommandID(prefix: request.channel.rawValue)
-        let activeDaemon = daemon
-        let channel = request.channel
         let turnBox = TurnIDBox()
         
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 var turn = ActiveTurn(
-                    daemonID: activeDaemon.id,
+                    daemonID: daemon.id,
                     logicalSessionKey: request.logicalSessionKey,
                     continuation: continuation,
                     onEvent: onEvent,
@@ -619,7 +798,7 @@ actor PiRPCRuntime {
                 
                 // Guard against pre-cancelled tasks entering the continuation
                 if Task.isCancelled {
-                    activeDaemon.isRunningTurn = false
+                    daemon.isRunningTurn = false
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -629,7 +808,7 @@ actor PiRPCRuntime {
                 turn.promptAckTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(ackSec))
                     guard !Task.isCancelled else { return }
-                    await self?.handlePromptAckTimeout(channel: channel, turnID: turnID, daemonID: activeDaemon.id)
+                    await self?.handlePromptAckTimeout(key: key, turnID: turnID, daemonID: daemon.id)
                 }
                 
                 // Turn idle & overall duration watchdog
@@ -640,9 +819,9 @@ actor PiRPCRuntime {
                         try? await Task.sleep(for: .seconds(2))
                         guard !Task.isCancelled else { return }
                         let shouldContinue = await self?.checkTurnWatchdog(
-                            channel: channel,
+                            key: key,
                             turnID: turnID,
-                            daemonID: activeDaemon.id,
+                            daemonID: daemon.id,
                             idleTimeoutSec: idleSec,
                             maxTurnSec: maxTurnSec
                         ) ?? false
@@ -650,8 +829,8 @@ actor PiRPCRuntime {
                     }
                 }
                 
-                self.activeTurns[channel] = turn
-                self.promptCommandChannels[promptCommandID] = (channel: channel, turnID: turnID, daemonID: activeDaemon.id)
+                self.setTurn(turn, for: key)
+                self.promptCommands[promptCommandID] = PromptCommandMeta(key: key, turnID: turnID, daemonID: daemon.id)
                 
                 let cmd: [String: Any] = [
                     "id": promptCommandID,
@@ -659,52 +838,80 @@ actor PiRPCRuntime {
                     "message": effectivePrompt,
                 ]
                 do {
-                    try self.writeJSONLine(cmd, to: activeDaemon.stdinHandle)
+                    try self.writeJSONLine(cmd, to: daemon.stdinHandle)
                 } catch {
-                    self.promptCommandChannels.removeValue(forKey: promptCommandID)
-                    self.finishTurn(channel: channel, expectedTurnID: turnID, error: error)
+                    self.promptCommands.removeValue(forKey: promptCommandID)
+                    self.finishTurn(key: key, expectedTurnID: turnID, error: error)
                     return
                 }
             }
         } onCancel: {
             Task { [weak self] in
-                await self?.cancelActiveTurn(channel: channel, turnID: turnBox.get(), sendAbort: true)
+                await self?.cancelActiveTurn(key: key, turnID: turnBox.get(), sendAbort: true)
             }
         }
     }
     
     
+    /// Aborts the channel's main turn — unchanged single-daemon semantics.
     func abort(channel: PiAgentChannel) async {
-        self.cancelPendingExtensionUI(for: channel)
-        if let active = self.activeTurns[channel] {
-            self.cancelActiveTurn(channel: channel, turnID: active.id, sendAbort: true)
+        self.abort(key: .main(channel))
+    }
+    
+    
+    /// Aborts one opt-in slot only; sibling slots and the channel's main turn keep running.
+    func abort(channel: PiAgentChannel, slot: Int) async {
+        guard slot >= 1 else { return }
+        self.abort(key: PiDaemonKey(channel: channel, slot: slot))
+    }
+    
+    
+    private func abort(key: PiDaemonKey) {
+        // Needs-you dialogs only exist on the main daemon; a slot abort must never close the channel's questions.
+        if key.isMain {
+            self.cancelPendingExtensionUI(for: key.channel)
+        }
+        if let active = self.turn(for: key) {
+            self.cancelActiveTurn(key: key, turnID: active.id, sendAbort: true)
             return
         }
-        guard let daemon = self.daemons[channel], daemon.process.isRunning else { return }
+        guard let daemon = self.daemon(for: key), daemon.process.isRunning else { return }
         self.sendAbortPacket(to: daemon)
     }
     
     
     func resetSession(channel: PiAgentChannel, forceAbort: Bool = true) async {
-        if forceAbort, let active = self.activeTurns[channel] {
-            self.cancelActiveTurn(channel: channel, turnID: active.id, sendAbort: true)
+        await self.resetSession(key: .main(channel), forceAbort: forceAbort)
+    }
+    
+    
+    /// Resets the logical session of one opt-in slot without touching any other daemon of the channel.
+    func resetSession(channel: PiAgentChannel, slot: Int, forceAbort: Bool = true) async {
+        guard slot >= 1 else { return }
+        await self.resetSession(key: PiDaemonKey(channel: channel, slot: slot), forceAbort: forceAbort)
+    }
+    
+    
+    private func resetSession(key: PiDaemonKey, forceAbort: Bool) async {
+        if forceAbort, let active = self.turn(for: key) {
+            self.cancelActiveTurn(key: key, turnID: active.id, sendAbort: true)
         }
-        guard let daemon = self.daemons[channel] else { return }
+        guard let daemon = self.daemon(for: key) else { return }
         daemon.activeLogicalSessionKey = nil
         
         guard daemon.process.isRunning else {
-            self.daemons.removeValue(forKey: channel)
+            self.removeDaemon(for: key)
             return
         }
         if daemon.isRunningTurn {
             let settled = await self.waitForDaemonIdle(
-                channel: channel,
+                key: key,
                 daemonID: daemon.id,
                 maxWaitMs: self.timeoutPolicy.abortGraceMilliseconds
             )
             if !settled {
                 self.terminateDaemon(
-                    channel: channel,
+                    key: key,
                     expectedDaemonID: daemon.id,
                     reason: AppLanguage.text("已重置会话并重启 Pi 内核", en: "Reset session and recycled Pi daemon")
                 )
@@ -715,7 +922,7 @@ actor PiRPCRuntime {
             _ = try await self.sendCommand(to: daemon, payload: ["type": "new_session"], timeoutSec: 3.5)
         } catch {
             self.terminateDaemon(
-                channel: channel,
+                key: key,
                 expectedDaemonID: daemon.id,
                 reason: AppLanguage.text("新建会话超时，已重置 Pi 内核", en: "New session timed out; recycled Pi daemon")
             )
@@ -723,9 +930,10 @@ actor PiRPCRuntime {
     }
     
     
+    /// Reaps every daemon: the channel's main process and all opt-in slot processes.
     func shutdownAll() {
-        for channel in Array(self.daemons.keys) {
-            self.terminateDaemon(channel: channel, expectedDaemonID: nil, reason: "Pi 内核已关闭")
+        for key in self.allDaemonKeys() {
+            self.terminateDaemon(key: key, expectedDaemonID: nil, reason: "Pi 内核已关闭")
         }
     }
     
@@ -771,27 +979,27 @@ actor PiRPCRuntime {
     
     // MARK: - Watchdogs & Cancellation
     
-    private func cancelActiveTurn(channel: PiAgentChannel, turnID: UUID?, sendAbort: Bool) {
-        if let current = self.activeTurns[channel],
+    private func cancelActiveTurn(key: PiDaemonKey, turnID: UUID?, sendAbort: Bool) {
+        if let current = self.turn(for: key),
            turnID == nil || current.id == turnID
         {
-            var removed = self.activeTurns.removeValue(forKey: channel)!
+            var removed = self.removeTurn(for: key)!
             removed.cancelAllWatchdogs()
             removed.aborted = true
-            self.clearPromptCommands(for: channel, turnID: removed.id)
+            self.clearPromptCommands(key: key, turnID: removed.id)
             
-            let daemon = self.daemons[channel]
+            let daemon = self.daemon(for: key)
             if sendAbort, let daemon, daemon.id == removed.daemonID, daemon.process.isRunning {
                 self.sendAbortPacket(to: daemon)
                 let targetDaemonID = daemon.id
                 let graceMs = max(900, self.timeoutPolicy.abortGraceMilliseconds * 2)
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(graceMs))
-                    await self?.recycleDaemonIfStillRunningTurn(channel: channel, daemonID: targetDaemonID)
+                    await self?.recycleDaemonIfStillRunningTurn(key: key, daemonID: targetDaemonID)
                 }
             }
             removed.continuation.resume(throwing: CancellationError())
-            self.markChannelQuiet(channel)
+            self.markDaemonQuiet(key)
         }
     }
     
@@ -805,43 +1013,43 @@ actor PiRPCRuntime {
     }
     
     
-    private func waitForDaemonIdle(channel: PiAgentChannel, daemonID: UUID, maxWaitMs: Int) async -> Bool {
+    private func waitForDaemonIdle(key: PiDaemonKey, daemonID: UUID, maxWaitMs: Int) async -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + Double(max(50, maxWaitMs)) / 1000.0
         while ProcessInfo.processInfo.systemUptime < deadline {
-            guard let daemon = self.daemons[channel], daemon.id == daemonID else { return true }
+            guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return true }
             if !daemon.process.isRunning || !daemon.isRunningTurn {
                 return true
             }
             try? await Task.sleep(for: .milliseconds(40))
         }
-        guard let daemon = self.daemons[channel], daemon.id == daemonID else { return true }
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return true }
         return !daemon.process.isRunning || !daemon.isRunningTurn
     }
     
     
-    private func recycleDaemonIfStillRunningTurn(channel: PiAgentChannel, daemonID: UUID) {
-        guard let daemon = self.daemons[channel], daemon.id == daemonID else { return }
-        guard self.activeTurns[channel] == nil, daemon.isRunningTurn else { return }
+    private func recycleDaemonIfStillRunningTurn(key: PiDaemonKey, daemonID: UUID) {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
+        guard self.turn(for: key) == nil, daemon.isRunningTurn else { return }
         self.terminateDaemon(
-            channel: channel,
+            key: key,
             expectedDaemonID: daemonID,
             reason: AppLanguage.text("中断后后台进程未响应，已回收重启", en: "Recycled unresponsive Pi daemon after abort")
         )
     }
     
     
-    private func handlePromptAckTimeout(channel: PiAgentChannel, turnID: UUID, daemonID: UUID) {
-        guard let turn = self.activeTurns[channel], turn.id == turnID, !turn.promptAcked else { return }
-        let stderrHint = self.daemons[channel]?.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private func handlePromptAckTimeout(key: PiDaemonKey, turnID: UUID, daemonID: UUID) {
+        guard let turn = self.turn(for: key), turn.id == turnID, !turn.promptAcked else { return }
+        let stderrHint = self.daemon(for: key)?.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let baseMsg = AppLanguage.text("Pi 内核响应超时，已自动重置连接", en: "Pi RPC prompt acknowledgement timed out")
         let msg = stderrHint.isEmpty ? baseMsg : "\(baseMsg) (\(String(stderrHint.prefix(200))))"
-        self.terminateDaemon(channel: channel, expectedDaemonID: daemonID, reason: msg)
-        self.finishTurn(channel: channel, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
+        self.terminateDaemon(key: key, expectedDaemonID: daemonID, reason: msg)
+        self.finishTurn(key: key, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
     }
     
     
-    private func handleToolTimeout(channel: PiAgentChannel, turnID: UUID, toolCallID: String, toolName: String) {
-        guard var turn = self.activeTurns[channel], turn.id == turnID else { return }
+    private func handleToolTimeout(key: PiDaemonKey, turnID: UUID, toolCallID: String, toolName: String) {
+        guard var turn = self.turn(for: key), turn.id == turnID else { return }
         guard let startedAt = turn.toolStartedAt.removeValue(forKey: toolCallID) else { return }
         turn.toolTimeoutTasks.removeValue(forKey: toolCallID)?.cancel()
         
@@ -855,7 +1063,7 @@ actor PiRPCRuntime {
         let label = PiToolDisplayMeta.label(for: toolName)
         let msg = AppLanguage.text("工具「\(label)」执行超时，已自动中断并解除会话锁定", en: "Tool '\(label)' timed out and was aborted")
         turn.errorMessage = msg
-        self.activeTurns[channel] = turn
+        self.setTurn(turn, for: key)
         
         let onEvent = turn.onEvent
         Task { @MainActor in
@@ -863,35 +1071,35 @@ actor PiRPCRuntime {
             onEvent(.error(msg))
         }
         
-        // Abort & recycle wedged daemon so the channel is immediately ready for the next message
-        self.terminateDaemon(channel: channel, expectedDaemonID: turn.daemonID, reason: msg)
-        self.finishTurn(channel: channel, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
+        // Abort & recycle wedged daemon so the key is immediately ready for the next message
+        self.terminateDaemon(key: key, expectedDaemonID: turn.daemonID, reason: msg)
+        self.finishTurn(key: key, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
     }
     
     
     private func checkTurnWatchdog(
-        channel: PiAgentChannel,
+        key: PiDaemonKey,
         turnID: UUID,
         daemonID: UUID,
         idleTimeoutSec: Double,
         maxTurnSec: Double
     ) -> Bool {
-        guard let turn = self.activeTurns[channel], turn.id == turnID else { return false }
+        guard let turn = self.turn(for: key), turn.id == turnID else { return false }
         let nowUptime = ProcessInfo.processInfo.systemUptime
         let totalElapsed = Date().timeIntervalSince(turn.startedAt)
         
         if totalElapsed >= maxTurnSec {
             let msg = AppLanguage.text("本轮推理总耗时超过上限，已自动中止", en: "Turn exceeded maximum duration and was aborted")
-            self.terminateDaemon(channel: channel, expectedDaemonID: daemonID, reason: msg)
-            self.finishTurn(channel: channel, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
+            self.terminateDaemon(key: key, expectedDaemonID: daemonID, reason: msg)
+            self.finishTurn(key: key, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
             return false
         }
         
         // While a tool is running, the per-tool watchdog handles its timeout; otherwise enforce idle timeout
         if turn.toolStartedAt.isEmpty, (nowUptime - turn.lastActivityUptime) >= idleTimeoutSec {
             let msg = AppLanguage.text("模型长时间无响应，已自动释放会话", en: "Model stream stalled; released session")
-            self.terminateDaemon(channel: channel, expectedDaemonID: daemonID, reason: msg)
-            self.finishTurn(channel: channel, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
+            self.terminateDaemon(key: key, expectedDaemonID: daemonID, reason: msg)
+            self.finishTurn(key: key, expectedTurnID: turnID, error: AIError.http(status: 504, message: msg))
             return false
         }
         return true
@@ -900,36 +1108,51 @@ actor PiRPCRuntime {
     
     // MARK: - Daemon Lifecycle
     
-    private func ensureDaemon(for request: PiRPCTurnRequest) throws -> ChannelDaemon {
+    private func ensureDaemon(for request: PiRPCTurnRequest, key: PiDaemonKey) throws -> ChannelDaemon {
         let safeCWD = Self.safeWorkingDirectory(
             preferred: request.workingDirectoryURL,
             agentDirectoryURL: request.agentDirectoryURL
         )
-        if let existing = self.daemons[request.channel] {
+        if let existing = self.daemon(for: key) {
             let sameCWD = existing.workingDirectoryURL.standardizedFileURL == safeCWD.standardizedFileURL
             let sameDialect = existing.dialect == request.dialect
             if existing.process.isRunning, existing.workspaceConfigStamp == request.workspaceConfigStamp, sameCWD, sameDialect {
                 return existing
             }
             self.terminateDaemon(
-                channel: request.channel,
+                key: key,
                 expectedDaemonID: existing.id,
                 reason: "配置或工作目录已更新，正在重启 Pi 内核"
             )
         }
-        
+        let daemon = try self.spawnDaemon(for: request, key: key, workingDirectoryURL: safeCWD)
+        // Register before the pipes start pumping so no early frame is dropped by the key guard.
+        self.setDaemon(daemon, for: key)
+        self.attachDaemonStreams(daemon: daemon, key: key)
+        return daemon
+    }
+    
+    
+    /// Launches one harness process for `key`. Slot `0` keeps the channel's original session directory and
+    /// system-prompt file names; slots `>= 1` get their own so concurrent turns never clobber each other.
+    private func spawnDaemon(
+        for request: PiRPCTurnRequest,
+        key: PiDaemonKey,
+        workingDirectoryURL safeCWD: URL
+    ) throws -> ChannelDaemon {
+        let slotSuffix = key.isMain ? "" : "-s\(key.slot)"
         let fm = FileManager.default
         let runtimeDir = request.agentDirectoryURL.appending(path: "runtime", directoryHint: .isDirectory)
         let sessionDir = request.agentDirectoryURL
             .appending(path: "sessions", directoryHint: .isDirectory)
-            .appending(path: "rpc-\(request.channel.rawValue)", directoryHint: .isDirectory)
+            .appending(path: "rpc-\(key.channel.rawValue)\(slotSuffix)", directoryHint: .isDirectory)
         let extensionURL = request.agentDirectoryURL
             .appending(path: "extensions", directoryHint: .isDirectory)
             .appending(path: PiCotToolsExtension.filename)
         try fm.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
         
-        let systemPromptFile = runtimeDir.appending(path: "\(request.channel.rawValue)-system.md")
+        let systemPromptFile = runtimeDir.appending(path: "\(key.channel.rawValue)\(slotSuffix)-system.md")
         try Data(request.systemPrompt.utf8).write(to: systemPromptFile, options: .atomic)
         
         let args = request.dialect.launchArguments(
@@ -938,7 +1161,7 @@ actor PiRPCRuntime {
             modelID: request.modelID,
             sessionDirectoryPath: sessionDir.path(percentEncoded: false),
             systemPromptFilePath: systemPromptFile.path(percentEncoded: false),
-            allowsBuiltinTools: request.channel.allowsBuiltinTools,
+            allowsBuiltinTools: key.channel.allowsBuiltinTools,
             thinkingLevel: Self.normalizedPiThinkingLevel(request.thinkingLevel)
         )
 
@@ -952,7 +1175,7 @@ actor PiRPCRuntime {
             databasePath: request.databasePath
         )
         env["COT_DYNAMIC_SYSTEM_PROMPT_FILE"] = systemPromptFile.path(percentEncoded: false)
-        env["COT_CHANNEL"] = request.channel.rawValue
+        env["COT_CHANNEL"] = key.channel.rawValue
         process.environment = env
         
         let stdinPipe = Pipe()
@@ -965,8 +1188,9 @@ actor PiRPCRuntime {
         try process.run()
         
         let daemon = ChannelDaemon(
-            channel: request.channel,
+            channel: key.channel,
             dialect: request.dialect,
+            slot: key.slot,
             process: process,
             stdinHandle: stdinPipe.fileHandleForWriting,
             stdoutHandle: stdoutPipe.fileHandleForReading,
@@ -978,9 +1202,13 @@ actor PiRPCRuntime {
             modelID: request.modelID
         )
         daemon.currentThinkingLevel = Self.normalizedPiThinkingLevel(request.thinkingLevel)
-        self.daemons[request.channel] = daemon
-        
-        let channel = request.channel
+        return daemon
+    }
+    
+    
+    /// Wires the event-driven stdout/stderr pumps of one daemon and routes its frames by daemon key: the main
+    /// daemon keeps the pi-shaped decoder, an opt-in slot daemon gets the slot frame path.
+    private func attachDaemonStreams(daemon: ChannelDaemon, key: PiDaemonKey) {
         let daemonID = daemon.id
         let outHandle = daemon.stdoutHandle
         let errHandle = daemon.stderrHandle
@@ -1020,7 +1248,7 @@ actor PiRPCRuntime {
         daemon.stderrTask = Task.detached(priority: .utility) { [weak self] in
             for await chunk in stderrStream {
                 if let text = String(data: chunk, encoding: .utf8), !text.isEmpty {
-                    await self?.appendStderr(channel: channel, daemonID: daemonID, text: text)
+                    await self?.appendStderr(key: key, daemonID: daemonID, text: text)
                 }
             }
         }
@@ -1037,25 +1265,30 @@ actor PiRPCRuntime {
                           let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
                     else { continue }
                     // Dialect-only frames (omp `ready` / settle signals) never reach the pi-shaped decoder.
-                    if await self?.handleDialectFrame(channel: channel, daemonID: daemonID, json: obj) == true { continue }
-                    await self?.handleIncomingJSON(channel: channel, daemonID: daemonID, json: obj)
+                    if await self?.handleDialectFrame(key: key, daemonID: daemonID, json: obj) == true { continue }
+                    if key.isMain {
+                        await self?.handleIncomingJSON(channel: key.channel, daemonID: daemonID, json: obj)
+                    } else {
+                        await self?.handleSlotFrame(key: key, daemonID: daemonID, json: obj)
+                    }
                 }
             }
-            await self?.handleDaemonEOF(channel: channel, daemonID: daemonID)
+            await self?.handleDaemonEOF(key: key, daemonID: daemonID)
         }
-        
-        return daemon
     }
     
     
-    private func terminateDaemon(channel: PiAgentChannel, expectedDaemonID: UUID?, reason: String) {
-        self.cancelPendingExtensionUI(for: channel)
-        if let expectedDaemonID, let current = self.daemons[channel], current.id != expectedDaemonID {
+    private func terminateDaemon(key: PiDaemonKey, expectedDaemonID: UUID?, reason: String) {
+        // Needs-you dialogs only exist on the main daemon: recycling a slot must never close the channel's questions.
+        if key.isMain {
+            self.cancelPendingExtensionUI(for: key.channel)
+        }
+        if let expectedDaemonID, let current = self.daemon(for: key), current.id != expectedDaemonID {
             return
         }
-        if let daemon = self.daemons.removeValue(forKey: channel) {
-            self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
-            self.lastChannelActivityUptime.removeValue(forKey: channel)
+        if let daemon = self.removeDaemon(for: key) {
+            self.idleReclaimTasks.removeValue(forKey: key)?.cancel()
+            self.lastDaemonActivityUptime.removeValue(forKey: key)
             daemon.finishStreams?()
             daemon.finishStreams = nil
             daemon.stdoutTask?.cancel()
@@ -1072,19 +1305,19 @@ actor PiRPCRuntime {
                     }
                 }
             }
-            self.failPendingResponses(for: channel, daemonID: daemon.id, reason: reason)
-            self.clearPromptCommands(for: channel, daemonID: daemon.id)
-            if let active = self.activeTurns[channel], active.daemonID == daemon.id {
-                self.finishTurn(channel: channel, expectedTurnID: active.id, error: AIError.http(status: 502, message: reason))
+            self.failPendingResponses(key: key, daemonID: daemon.id, reason: reason)
+            self.clearPromptCommands(key: key, daemonID: daemon.id)
+            if let active = self.turn(for: key), active.daemonID == daemon.id {
+                self.finishTurn(key: key, expectedTurnID: active.id, error: AIError.http(status: 502, message: reason))
             }
-        } else if expectedDaemonID == nil, let active = self.activeTurns[channel] {
-            self.finishTurn(channel: channel, expectedTurnID: active.id, error: AIError.http(status: 502, message: reason))
+        } else if expectedDaemonID == nil, let active = self.turn(for: key) {
+            self.finishTurn(key: key, expectedTurnID: active.id, error: AIError.http(status: 502, message: reason))
         }
     }
     
     
-    private func appendStderr(channel: PiAgentChannel, daemonID: UUID, text: String) {
-        guard let daemon = self.daemons[channel], daemon.id == daemonID else { return }
+    private func appendStderr(key: PiDaemonKey, daemonID: UUID, text: String) {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
         daemon.stderrBuffer += text
         if daemon.stderrBuffer.count > 4000 {
             daemon.stderrBuffer = String(daemon.stderrBuffer.suffix(3000))
@@ -1092,33 +1325,35 @@ actor PiRPCRuntime {
     }
     
     
-    private func handleDaemonEOF(channel: PiAgentChannel, daemonID: UUID) {
-        guard let daemon = self.daemons[channel], daemon.id == daemonID else {
+    private func handleDaemonEOF(key: PiDaemonKey, daemonID: UUID) {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else {
             // Late EOF from an already-replaced daemon — ignore so we never disrupt a fresh daemon!
             return
         }
         let stderrText = daemon.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.cancelPendingExtensionUI(for: channel)
-        self.daemons.removeValue(forKey: channel)
-        self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
-        self.lastChannelActivityUptime.removeValue(forKey: channel)
+        if key.isMain {
+            self.cancelPendingExtensionUI(for: key.channel)
+        }
+        self.removeDaemon(for: key)
+        self.idleReclaimTasks.removeValue(forKey: key)?.cancel()
+        self.lastDaemonActivityUptime.removeValue(forKey: key)
         let message = stderrText.isEmpty
             ? AppLanguage.text("Pi 内核进程意外退出", en: "Pi RPC process exited unexpectedly")
             : "Pi 内核退出：\(String(stderrText.prefix(240)))"
-        self.failPendingResponses(for: channel, daemonID: daemonID, reason: message)
-        self.clearPromptCommands(for: channel, daemonID: daemonID)
-        if let active = self.activeTurns[channel], active.daemonID == daemonID {
-            self.finishTurn(channel: channel, expectedTurnID: active.id, error: AIError.http(status: 502, message: message))
+        self.failPendingResponses(key: key, daemonID: daemonID, reason: message)
+        self.clearPromptCommands(key: key, daemonID: daemonID)
+        if let active = self.turn(for: key), active.daemonID == daemonID {
+            self.finishTurn(key: key, expectedTurnID: active.id, error: AIError.http(status: 502, message: message))
         }
     }
     
     
-    private func failPendingResponses(for channel: PiAgentChannel, daemonID: UUID, reason: String) {
-        let matchingKeys = self.pendingResponses.compactMap { key, entry -> String? in
-            (entry.channel == channel && entry.daemonID == daemonID) ? key : nil
+    private func failPendingResponses(key: PiDaemonKey, daemonID: UUID, reason: String) {
+        let matchingKeys = self.pendingResponses.compactMap { id, entry -> String? in
+            (entry.key == key && entry.daemonID == daemonID) ? id : nil
         }
-        for key in matchingKeys {
-            if let entry = self.pendingResponses.removeValue(forKey: key) {
+        for id in matchingKeys {
+            if let entry = self.pendingResponses.removeValue(forKey: id) {
                 entry.timeoutTask?.cancel()
                 entry.continuation.resume(throwing: AIError.http(status: 502, message: reason))
             }
@@ -1126,15 +1361,15 @@ actor PiRPCRuntime {
     }
     
     
-    private func clearPromptCommands(for channel: PiAgentChannel, turnID: UUID? = nil, daemonID: UUID? = nil) {
-        let keys = self.promptCommandChannels.compactMap { key, meta -> String? in
-            guard meta.channel == channel else { return nil }
+    private func clearPromptCommands(key: PiDaemonKey, turnID: UUID? = nil, daemonID: UUID? = nil) {
+        let ids = self.promptCommands.compactMap { id, meta -> String? in
+            guard meta.key == key else { return nil }
             if let turnID, meta.turnID != turnID { return nil }
             if let daemonID, meta.daemonID != daemonID { return nil }
-            return key
+            return id
         }
-        for key in keys {
-            self.promptCommandChannels.removeValue(forKey: key)
+        for id in ids {
+            self.promptCommands.removeValue(forKey: id)
         }
     }
     
@@ -1147,58 +1382,66 @@ actor PiRPCRuntime {
     }
     
     
-    /// Stamps the channel busy and cancels its armed reclaim timer: a new turn, an in-flight command, or a
+    /// Whether one opt-in slot currently keeps a live warm daemon.
+    func hasWarmDaemon(channel: PiAgentChannel, slot: Int) -> Bool {
+        self.daemon(for: PiDaemonKey(channel: channel, slot: slot))?.process.isRunning == true
+    }
+    
+    
+    /// Stamps the daemon key busy and cancels its armed reclaim timer: a new turn, an in-flight command, or a
     /// blocking question all mean the daemon must stay alive.
-    private func markChannelBusy(_ channel: PiAgentChannel) {
-        self.lastChannelActivityUptime[channel] = ProcessInfo.processInfo.systemUptime
-        self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
+    private func markDaemonBusy(_ key: PiDaemonKey) {
+        self.lastDaemonActivityUptime[key] = ProcessInfo.processInfo.systemUptime
+        self.idleReclaimTasks.removeValue(forKey: key)?.cancel()
     }
     
     
-    /// Stamps the channel quiet and arms its single one-shot reclaim timer.
-    private func markChannelQuiet(_ channel: PiAgentChannel) {
-        self.lastChannelActivityUptime[channel] = ProcessInfo.processInfo.systemUptime
-        self.armIdleReclaimTimer(for: channel, delaySeconds: self.timeoutPolicy.idleReclaimSeconds)
+    /// Stamps the daemon key quiet and arms its single one-shot reclaim timer.
+    private func markDaemonQuiet(_ key: PiDaemonKey) {
+        self.lastDaemonActivityUptime[key] = ProcessInfo.processInfo.systemUptime
+        self.armIdleReclaimTimer(for: key, delaySeconds: self.timeoutPolicy.idleReclaimSeconds)
     }
     
     
-    /// Arms (replacing any previous) the one-shot reclaim timer of a channel. One `Task.sleep`, no resident poll.
-    private func armIdleReclaimTimer(for channel: PiAgentChannel, delaySeconds: Double) {
-        self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
-        guard let daemonID = self.daemons[channel]?.id else { return }
-        self.idleReclaimTasks[channel] = Task { [weak self] in
+    /// Arms (replacing any previous) the one-shot reclaim timer of a daemon key. One `Task.sleep`, no resident poll.
+    private func armIdleReclaimTimer(for key: PiDaemonKey, delaySeconds: Double) {
+        self.idleReclaimTasks.removeValue(forKey: key)?.cancel()
+        guard let daemonID = self.daemon(for: key)?.id else { return }
+        self.idleReclaimTasks[key] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, delaySeconds)))
             guard !Task.isCancelled else { return }
-            await self?.reclaimIdleDaemonIfEligible(channel: channel, daemonID: daemonID)
+            await self?.reclaimIdleDaemonIfEligible(key: key, daemonID: daemonID)
         }
     }
     
     
-    /// Fires once per armed timer: evaluates the pure rule against the live channel state and either reclaims
-    /// through `terminateDaemon` or re-arms only the remaining quiet window.
-    private func reclaimIdleDaemonIfEligible(channel: PiAgentChannel, daemonID: UUID) {
-        guard let daemon = self.daemons[channel], daemon.id == daemonID else { return }
+    /// Fires once per armed timer: evaluates the pure rule against the live state of that daemon key and either
+    /// reclaims through `terminateDaemon` or re-arms only the remaining quiet window. Keys are timed separately,
+    /// so a busy sibling slot can never be reclaimed by another key's timer.
+    private func reclaimIdleDaemonIfEligible(key: PiDaemonKey, daemonID: UUID) {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let snapshot = PiDaemonIdleReclaim.Snapshot(
-            idleSeconds: max(0, now - (self.lastChannelActivityUptime[channel] ?? now)),
+            idleSeconds: max(0, now - (self.lastDaemonActivityUptime[key] ?? now)),
             isDaemonRunning: daemon.process.isRunning,
-            hasInFlightTurn: self.activeTurns[channel] != nil || daemon.isRunningTurn,
-            hasPendingExtensionUI: self.pendingExtensionUI.values.contains { $0.channel == channel },
-            hasPendingResponses: self.pendingResponses.values.contains { $0.channel == channel }
+            hasInFlightTurn: self.turn(for: key) != nil || daemon.isRunningTurn,
+            // Slot daemons answer dialogs headlessly, so only the main key can own a pending question.
+            hasPendingExtensionUI: key.isMain && self.pendingExtensionUI.values.contains { $0.channel == key.channel },
+            hasPendingResponses: self.pendingResponses.values.contains { $0.key == key }
         )
         if PiDaemonIdleReclaim.shouldReclaim(snapshot, idleThresholdSeconds: self.timeoutPolicy.idleReclaimSeconds) {
             self.terminateDaemon(
-                channel: channel,
+                key: key,
                 expectedDaemonID: daemonID,
                 reason: AppLanguage.text("内核空闲超时，已回收", en: "Reclaimed idle Pi daemon")
             )
             return
         }
-        // In-flight work re-arms at its own end; a quiet channel only waits out the remaining window.
+        // In-flight work re-arms at its own end; a quiet key only waits out the remaining window.
         guard snapshot.isDaemonRunning, !snapshot.hasInFlightWork else { return }
         let remaining = self.timeoutPolicy.idleReclaimSeconds - snapshot.idleSeconds
         self.armIdleReclaimTimer(
-            for: channel,
+            for: key,
             delaySeconds: max(PiDaemonIdleReclaim.minimumRecheckSeconds, remaining)
         )
     }
@@ -1225,9 +1468,9 @@ actor PiRPCRuntime {
         payload: [String: Any],
         timeoutSec: Double
     ) async throws -> [String: Any] {
-        let channel = daemon.channel
-        self.markChannelBusy(channel)
-        defer { self.markChannelQuiet(channel) }
+        let key = daemon.key
+        self.markDaemonBusy(key)
+        defer { self.markDaemonQuiet(key) }
 
         if daemon.dialect.requiresReadyHandshake {
             try await self.awaitHarnessReady(daemon: daemon)
@@ -1249,7 +1492,7 @@ actor PiRPCRuntime {
                     await self?.timeoutPendingResponse(id: id)
                 }
                 self.pendingResponses[id] = PendingResponseEntry(
-                    channel: channel,
+                    key: key,
                     daemonID: daemonID,
                     continuation: continuation,
                     timeoutTask: timeoutTask
@@ -1388,11 +1631,11 @@ actor PiRPCRuntime {
 
     /// Waits until a family that requires a startup handshake has emitted its `ready` frame.
     private func awaitHarnessReady(daemon: ChannelDaemon, timeoutSec: Double = 20) async throws {
-        let channel = daemon.channel
+        let key = daemon.key
         let daemonID = daemon.id
         let deadline = ProcessInfo.processInfo.systemUptime + timeoutSec
         while ProcessInfo.processInfo.systemUptime < deadline {
-            guard let current = self.daemons[channel], current.id == daemonID else {
+            guard let current = self.daemon(for: key), current.id == daemonID else {
                 throw AIError.http(
                     status: 502,
                     message: AppLanguage.text("内核在启动握手完成前退出", en: "Harness exited before the ready handshake")
@@ -1401,19 +1644,19 @@ actor PiRPCRuntime {
             if current.isReady { return }
             try await Task.sleep(for: .milliseconds(20))
         }
-        let stderrHint = self.daemons[channel]?.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let stderrHint = self.daemon(for: key)?.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let base = AppLanguage.text("内核启动握手超时", en: "Harness ready handshake timed out")
         let message = stderrHint.isEmpty ? base : "\(base) (\(String(stderrHint.prefix(200))))"
-        self.terminateDaemon(channel: channel, expectedDaemonID: daemonID, reason: message)
+        self.terminateDaemon(key: key, expectedDaemonID: daemonID, reason: message)
         throw AIError.http(status: 504, message: message)
     }
 
 
-    /// Consumes frames that exist only in the omp dialect so `handleIncomingJSON` keeps decoding the
-    /// pi-shaped subset (`response`, `message_*`, `tool_execution_*`) without a single change.
-    /// Returns `true` when the frame was consumed here and must not reach `handleIncomingJSON`.
-    private func handleDialectFrame(channel: PiAgentChannel, daemonID: UUID, json: [String: Any]) -> Bool {
-        guard let daemon = self.daemons[channel], daemon.id == daemonID, daemon.dialect == .omp else { return false }
+    /// Consumes frames that exist only in the omp dialect so the pi-shaped decoder keeps decoding its subset
+    /// (`response`, `message_*`, `tool_execution_*`) without a single change.
+    /// Returns `true` when the frame was consumed here and must not reach the turn decoder.
+    private func handleDialectFrame(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) -> Bool {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID, daemon.dialect == .omp else { return false }
         guard let eventType = json["type"] as? String else { return false }
 
         switch eventType {
@@ -1428,39 +1671,39 @@ actor PiRPCRuntime {
             case "agent_end":
                 // omp reports `isTerminal` instead of pi's `willRetry`; `prompt_result` settles the turn.
                 if (json["isTerminal"] as? Bool) == true,
-                   var turn = self.activeTurns[channel], turn.daemonID == daemonID
+                   var turn = self.turn(for: key), turn.daemonID == daemonID
                 {
                     turn.settleFallbackTask?.cancel()
                     let turnID = turn.id
                     turn.settleFallbackTask = Task { [weak self] in
                         try? await Task.sleep(for: .milliseconds(1500))
                         guard !Task.isCancelled else { return }
-                        await self?.completeTurnNormally(channel: channel, expectedTurnID: turnID)
+                        await self?.completeTurn(key: key, expectedTurnID: turnID)
                     }
-                    self.activeTurns[channel] = turn
+                    self.setTurn(turn, for: key)
                 }
                 return true
 
             case "prompt_result":
-                self.handleDialectPromptResult(channel: channel, daemonID: daemonID, json: json)
+                self.handleDialectPromptResult(key: key, daemonID: daemonID, json: json)
                 return true
 
             case "session_settled":
                 daemon.isRunningTurn = false
-                if let turn = self.activeTurns[channel], turn.daemonID == daemonID {
-                    self.completeTurnNormally(channel: channel, expectedTurnID: turn.id)
+                if let turn = self.turn(for: key), turn.daemonID == daemonID {
+                    self.completeTurn(key: key, expectedTurnID: turn.id)
                 }
                 return true
 
             case "response":
                 guard (json["command"] as? String) == "prompt" else { return false }
-                self.handleIncomingJSON(channel: channel, daemonID: daemonID, json: json)
+                self.handleResponseFrame(key: key, json: json)
                 if (json["success"] as? Bool) == true,
                    ((json["data"] as? [String: Any])?["agentInvoked"] as? Bool) == false,
-                   let turn = self.activeTurns[channel], turn.daemonID == daemonID
+                   let turn = self.turn(for: key), turn.daemonID == daemonID
                 {
                     // The prompt completed locally, so no `prompt_result` follows.
-                    self.completeTurnNormally(channel: channel, expectedTurnID: turn.id, allowEmptyText: true)
+                    self.completeTurn(key: key, expectedTurnID: turn.id, allowEmptyText: true)
                 }
                 return true
 
@@ -1470,17 +1713,17 @@ actor PiRPCRuntime {
     }
 
 
-    /// Settles the active turn from an omp `prompt_result` frame.
-    private func handleDialectPromptResult(channel: PiAgentChannel, daemonID: UUID, json: [String: Any]) {
-        guard let turn = self.activeTurns[channel], turn.daemonID == daemonID else { return }
+    /// Settles the turn of one daemon key from an omp `prompt_result` frame.
+    private func handleDialectPromptResult(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) {
+        guard let turn = self.turn(for: key), turn.daemonID == daemonID else { return }
         if (json["status"] as? String) == "error" {
             let detail = Self.dialectFailureText(json["error"])
                 ?? AppLanguage.text("omp 提示执行失败", en: "omp prompt failed")
-            self.finishTurn(channel: channel, expectedTurnID: turn.id, error: AIError.http(status: 502, message: detail))
+            self.finishTurn(key: key, expectedTurnID: turn.id, error: AIError.http(status: 502, message: detail))
             return
         }
         let allowEmptyText = (json["agentInvoked"] as? Bool) == false
-        self.completeTurnNormally(channel: channel, expectedTurnID: turn.id, allowEmptyText: allowEmptyText)
+        self.completeTurn(key: key, expectedTurnID: turn.id, allowEmptyText: allowEmptyText)
     }
 
 
@@ -1496,8 +1739,11 @@ actor PiRPCRuntime {
     }
 
 
+    /// Decodes one frame of the channel's main daemon. Blocking `ask_user` dialogs become host questions here;
+    /// every other frame is shared with the slot path through `decodeTurnEvent`.
     private func handleIncomingJSON(channel: PiAgentChannel, daemonID: UUID, json: [String: Any]) {
-        guard let daemon = self.daemons[channel], daemon.id == daemonID else { return }
+        let key = PiDaemonKey.main(channel)
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
         guard let eventType = json["type"] as? String else { return }
         
         // Blocking extension-UI dialogs: `ask_user` becomes a host question, anything else stays headless.
@@ -1510,34 +1756,8 @@ actor PiRPCRuntime {
             return
         }
         
-        if eventType == "response", let id = json["id"] as? String {
-            if let entry = self.pendingResponses.removeValue(forKey: id) {
-                entry.timeoutTask?.cancel()
-                entry.continuation.resume(returning: json)
-                return
-            }
-            if let promptMeta = self.promptCommandChannels.removeValue(forKey: id) {
-                if var turn = self.activeTurns[promptMeta.channel], turn.id == promptMeta.turnID {
-                    turn.promptAcked = true
-                    turn.promptAckTask?.cancel()
-                    turn.promptAckTask = nil
-                    turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
-                    self.activeTurns[promptMeta.channel] = turn
-                    
-                    if (json["success"] as? Bool) == false {
-                        let err = (json["error"] as? String) ?? "Pi prompt rejected"
-                        self.finishTurn(channel: promptMeta.channel, expectedTurnID: promptMeta.turnID, error: AIError.http(status: 502, message: err))
-                        return
-                    }
-                    let disposition = ((json["data"] as? [String: Any])?["disposition"] as? String)
-                        ?? (json["disposition"] as? String)
-                    if disposition == "handled" {
-                        self.completeTurnNormally(channel: promptMeta.channel, expectedTurnID: promptMeta.turnID, allowEmptyText: true)
-                        return
-                    }
-                }
-                return
-            }
+        if eventType == "response", json["id"] as? String != nil {
+            self.handleResponseFrame(key: key, json: json)
             return
         }
         
@@ -1546,349 +1766,544 @@ actor PiRPCRuntime {
             daemon.isRunningTurn = false
         }
         
-        guard var turn = self.activeTurns[channel], turn.daemonID == daemonID else { return }
+        guard var turn = self.turn(for: key), turn.daemonID == daemonID else { return }
         turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
         let onEvent = turn.onEvent
         let turnID = turn.id
+        self.decodeTurnEvent(key: key, turn: &turn, turnID: turnID, onEvent: onEvent, eventType: eventType, json: json)
+    }
+    
+    
+    /// Decodes one frame of an opt-in slot daemon. Blocking dialogs stay headless in this cut: the slot daemon
+    /// cancels them itself instead of raising a host question, so the main daemon's Needs-you path is untouched.
+    private func handleSlotFrame(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
+        guard let eventType = json["type"] as? String else { return }
         
-        func closeActiveThinkingStepIfNeeded(now: Date = Date()) -> Int? {
-            guard let thinkID = turn.thinkingStepID,
-                  let idx = turn.steps.firstIndex(where: { $0.id == thinkID && $0.status == "running" })
-            else { return nil }
-            let durMs = turn.thinkingStartedAt.map { max(1, Int((now.timeIntervalSince($0) * 1000.0).rounded())) }
-            turn.steps[idx].status = "done"
-            if let durMs {
-                turn.steps[idx].durationMs = durMs
-            }
-            turn.thinkingStartedAt = nil
-            return durMs
+        if eventType == "extension_ui_request",
+           let reqID = json["id"] as? String,
+           let method = json["method"] as? String,
+           ["select", "confirm", "input", "editor"].contains(method)
+        {
+            self.writeExtensionUICancel(requestID: reqID, to: daemon)
+            return
         }
         
+        if eventType == "response", json["id"] as? String != nil {
+            self.handleResponseFrame(key: key, json: json)
+            return
+        }
+        
+        if eventType == "agent_settled" {
+            daemon.isRunningTurn = false
+        }
+        
+        guard var turn = self.turn(for: key), turn.daemonID == daemonID else { return }
+        turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
+        let onEvent = turn.onEvent
+        let turnID = turn.id
+        self.decodeTurnEvent(key: key, turn: &turn, turnID: turnID, onEvent: onEvent, eventType: eventType, json: json)
+    }
+    
+    
+    /// Resolves a command response by id: a pending command continuation first, then the `prompt` acknowledgement
+    /// of the turn that submitted it. Every entry carries its own daemon key, so a response can only ever settle
+    /// the caller that wrote the command to that daemon.
+    private func handleResponseFrame(key: PiDaemonKey, json: [String: Any]) {
+        guard let id = json["id"] as? String else { return }
+        if let entry = self.pendingResponses[id] {
+            guard entry.key == key else { return }
+            self.pendingResponses.removeValue(forKey: id)
+            entry.timeoutTask?.cancel()
+            entry.continuation.resume(returning: json)
+            return
+        }
+        guard let meta = self.promptCommands[id], meta.key == key else { return }
+        self.promptCommands.removeValue(forKey: id)
+        guard var turn = self.turn(for: meta.key), turn.id == meta.turnID else { return }
+        turn.promptAcked = true
+        turn.promptAckTask?.cancel()
+        turn.promptAckTask = nil
+        turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
+        self.setTurn(turn, for: meta.key)
+        
+        if (json["success"] as? Bool) == false {
+            let err = (json["error"] as? String) ?? "Pi prompt rejected"
+            self.finishTurn(key: meta.key, expectedTurnID: meta.turnID, error: AIError.http(status: 502, message: err))
+            return
+        }
+        let disposition = ((json["data"] as? [String: Any])?["disposition"] as? String)
+            ?? (json["disposition"] as? String)
+        if disposition == "handled" {
+            self.completeTurn(key: meta.key, expectedTurnID: meta.turnID, allowEmptyText: true)
+        }
+    }
+    
+    
+    /// Routes one streaming frame to its focused decoder. Every helper writes the mutated turn back to its own
+    /// daemon key at exactly the point the single-daemon decoder did.
+    private func decodeTurnEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        turnID: UUID,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        eventType: String,
+        json: [String: Any]
+    ) {
         switch eventType {
             case "message_start":
-                if let message = json["message"] as? [String: Any],
-                   (message["role"] as? String) == "assistant"
-                {
-                    let priorRoundThinking = turn.currentRoundThinking
-                    if !priorRoundThinking.isEmpty {
-                        turn.accumulatedThinkingRounds.append(priorRoundThinking)
-                    }
-                    turn.textBlocks = [:]
-                    turn.thinkingBlocks = [:]
-                    turn.thinkingStepID = nil
-                    turn.thinkingStartedAt = nil
-                    self.activeTurns[channel] = turn
-                }
-                
+                self.handleMessageStartFrame(key: key, turn: &turn, json: json)
             case "message_update":
-                if let assistantEvent = json["assistantMessageEvent"] as? [String: Any],
-                   let subType = assistantEvent["type"] as? String
-                {
-                    let idx = assistantEvent["contentIndex"] as? Int ?? 0
-                    switch subType {
-                        case "thinking_start":
-                            let now = Date()
-                            let startedMs = now.timeIntervalSince1970 * 1000.0
-                            if turn.thinkingStepID == nil {
-                                let stepID = "think-\(turn.steps.count)-\(idx)"
-                                turn.thinkingStepID = stepID
-                                turn.thinkingStartedAt = now
-                                turn.steps.append(BeautifulAgentThinkingStep(
-                                    id: stepID,
-                                    label: AppLanguage.text("推理思考", en: "Reasoning"),
-                                    chip: nil,
-                                    status: "running",
-                                    mono: false,
-                                    detail: nil,
-                                    durationMs: nil,
-                                    kind: "thinking",
-                                    startedAtMs: startedMs
-                                ))
-                            }
-                            self.activeTurns[channel] = turn
-                            Task { @MainActor in
-                                onEvent(.thinkingStart(startedAtMs: startedMs))
-                                onEvent(.status(AppLanguage.text("正在推理…", en: "Reasoning...")))
-                            }
-                            
-                        case "thinking_delta":
-                            if let delta = assistantEvent["delta"] as? String, !delta.isEmpty {
-                                let now = Date()
-                                turn.thinkingBlocks[idx, default: ""] += delta
-                                let combinedThinking = turn.allThinkingText
-                                let previewLines = combinedThinking
-                                    .components(separatedBy: .newlines)
-                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                    .filter { !$0.isEmpty }
-                                var emittedStartMs: Double?
-                                if let stepID = turn.thinkingStepID,
-                                   let i = turn.steps.firstIndex(where: { $0.id == stepID })
-                                {
-                                    turn.steps[i].detail = previewLines.isEmpty ? nil : previewLines
-                                } else {
-                                    let stepID = "think-\(turn.steps.count)-\(idx)"
-                                    let startedMs = now.timeIntervalSince1970 * 1000.0
-                                    emittedStartMs = startedMs
-                                    turn.thinkingStepID = stepID
-                                    turn.thinkingStartedAt = now
-                                    turn.steps.append(BeautifulAgentThinkingStep(
-                                        id: stepID,
-                                        label: AppLanguage.text("推理思考", en: "Reasoning"),
-                                        chip: nil,
-                                        status: "running",
-                                        mono: false,
-                                        detail: previewLines.isEmpty ? nil : previewLines,
-                                        durationMs: nil,
-                                        kind: "thinking",
-                                        startedAtMs: startedMs
-                                    ))
-                                }
-                                self.activeTurns[channel] = turn
-                                Task { @MainActor in
-                                    if let emittedStartMs {
-                                        onEvent(.thinkingStart(startedAtMs: emittedStartMs))
-                                    }
-                                    onEvent(.thinkingDelta(combinedThinking))
-                                }
-                            }
-                            
-                        case "thinking_end":
-                            if let content = assistantEvent["content"] as? String, !content.isEmpty {
-                                turn.thinkingBlocks[idx] = content
-                            }
-                            let durMs = closeActiveThinkingStepIfNeeded()
-                            let fullThinking = turn.allThinkingText
-                            self.activeTurns[channel] = turn
-                            Task { @MainActor in onEvent(.thinkingEnd(fullThinking, durationMs: durMs)) }
-                            
-                        case "text_delta":
-                            if let delta = assistantEvent["delta"] as? String, !delta.isEmpty {
-                                let nowDate = Date()
-                                if turn.firstAnswerTextAt == nil {
-                                    turn.firstAnswerTextAt = nowDate
-                                }
-                                let closedThinkingMs = closeActiveThinkingStepIfNeeded(now: nowDate)
-                                turn.textBlocks[idx, default: ""] += delta
-                                let joined = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
-                                let nowUptime = ProcessInfo.processInfo.systemUptime
-                                let shouldEmit = (nowUptime - turn.lastTextEmitUptime) >= 0.025
-                                if shouldEmit {
-                                    turn.lastTextEmitUptime = nowUptime
-                                }
-                                let fullThinking = closedThinkingMs != nil
-                                    ? turn.allThinkingText
-                                    : nil
-                                self.activeTurns[channel] = turn
-                                if shouldEmit || closedThinkingMs != nil {
-                                    Task { @MainActor in
-                                        if let fullThinking {
-                                            onEvent(.thinkingEnd(fullThinking, durationMs: closedThinkingMs))
-                                        }
-                                        if shouldEmit {
-                                            onEvent(.textDelta(joined))
-                                        }
-                                    }
-                                }
-                            }
-                            
-                        case "text_end":
-                            if let content = assistantEvent["content"] as? String {
-                                turn.textBlocks[idx] = content
-                            }
-                            let joined = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
-                            self.activeTurns[channel] = turn
-                            Task { @MainActor in onEvent(.textEnd(joined)) }
-                            
-                        case "error":
-                            if let errStr = assistantEvent["error"] as? String, !errStr.isEmpty {
-                                turn.errorMessage = errStr
-                            } else if let errObj = assistantEvent["error"] as? [String: Any],
-                                      let errMsg = errObj["errorMessage"] as? String, !errMsg.isEmpty
-                            {
-                                turn.errorMessage = errMsg
-                            }
-                            self.activeTurns[channel] = turn
-                            if let msg = turn.errorMessage {
-                                Task { @MainActor in onEvent(.error(msg)) }
-                            }
-                            
-                        default:
-                            break
-                    }
-                }
-                
+                self.handleMessageUpdateFrame(key: key, turn: &turn, onEvent: onEvent, json: json)
             case "tool_execution_start":
-                let now = Date()
-                let startedMs = now.timeIntervalSince1970 * 1000.0
-                let toolCallID = (json["toolCallId"] as? String) ?? UUID().uuidString
-                let toolName = (json["toolName"] as? String) ?? "tool"
-                let isSilentStickerTool = (toolName == "send_sticker")
-                let args = json["args"] as? [String: Any]
-                let label = PiToolDisplayMeta.label(for: toolName)
-                let detail = PiToolDisplayMeta.summarizeArgs(toolName, args: args)
-                
-                let closedThinkingMs = closeActiveThinkingStepIfNeeded(now: now)
-                let fullThinking = closedThinkingMs != nil
-                    ? turn.allThinkingText
-                    : nil
-                
-                if !isSilentStickerTool, !turn.toolNames.contains(toolName) {
-                    turn.toolNames.append(toolName)
-                }
-                turn.toolStartedAt[toolCallID] = now
-                if toolName == "ask_user" {
-                    turn.inFlightAskUser[toolCallID] = (args?["question"] as? String) ?? ""
-                }
-                turn.toolTimeoutTasks[toolCallID]?.cancel()
-                let toolTimeoutSec = Self.fastCotToolNames.contains(toolName)
-                    ? self.timeoutPolicy.cotToolTimeoutSeconds
-                    : self.timeoutPolicy.workspaceToolTimeoutSeconds
-                turn.toolTimeoutTasks[toolCallID] = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(toolTimeoutSec))
-                    guard !Task.isCancelled else { return }
-                    await self?.handleToolTimeout(channel: channel, turnID: turnID, toolCallID: toolCallID, toolName: toolName)
-                }
-                
-                if !isSilentStickerTool {
-                    turn.steps.append(BeautifulAgentThinkingStep(
-                        id: toolCallID,
-                        label: label,
-                        chip: detail ?? toolName,
-                        status: "running",
-                        mono: ["bash", "grep", "read", "edit", "write"].contains(toolName),
-                        detail: nil,
-                        durationMs: nil,
-                        kind: "tool",
-                        startedAtMs: startedMs
-                    ))
-                }
-                self.activeTurns[channel] = turn
-                Task { @MainActor in
-                    if let fullThinking {
-                        onEvent(.thinkingEnd(fullThinking, durationMs: closedThinkingMs))
-                    }
-                    if !isSilentStickerTool {
-                        onEvent(.toolStart(id: toolCallID, name: toolName, label: label, detail: detail, startedAtMs: startedMs))
-                    }
-                }
-                
+                self.handleToolStartFrame(key: key, turn: &turn, turnID: turnID, onEvent: onEvent, json: json)
             case "tool_execution_update":
-                let toolCallID = (json["toolCallId"] as? String) ?? ""
-                if let preview = PiToolDisplayMeta.extractToolOutputText(from: json["partialResult"]),
-                   let idx = turn.steps.firstIndex(where: { $0.id == toolCallID })
-                {
-                    let lines = Array(preview.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4))
-                    turn.steps[idx].detail = lines.isEmpty ? nil : lines
-                    self.activeTurns[channel] = turn
-                    Task { @MainActor in onEvent(.toolUpdate(id: toolCallID, outputPreview: preview)) }
-                }
-                
+                self.handleToolUpdateFrame(key: key, turn: &turn, onEvent: onEvent, json: json)
             case "tool_execution_end":
-                let toolCallID = (json["toolCallId"] as? String) ?? ""
-                let toolName = (json["toolName"] as? String) ?? ""
-                let isSilentStickerTool = (toolName == "send_sticker")
-                let isError = (json["isError"] as? Bool) == true
-                turn.toolTimeoutTasks.removeValue(forKey: toolCallID)?.cancel()
-                let startedAt = turn.toolStartedAt.removeValue(forKey: toolCallID)
-                turn.inFlightAskUser.removeValue(forKey: toolCallID)
-                let durationMs = Self.resolvedToolDurationMs(
-                    rawDurationValue: json["durationMs"],
-                    startedAt: startedAt,
-                    now: Date()
-                )
-                let preview = PiToolDisplayMeta.extractToolOutputText(from: json["result"])
-                if !isSilentStickerTool, let idx = turn.steps.firstIndex(where: { $0.id == toolCallID }) {
-                    turn.steps[idx].status = isError ? "error" : "done"
-                    turn.steps[idx].durationMs = durationMs
-                    if let preview {
-                        let lines = Array(preview.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4))
-                        turn.steps[idx].detail = lines.isEmpty ? nil : lines
-                    }
-                }
-                self.activeTurns[channel] = turn
-                Task { @MainActor in
-                    if !isSilentStickerTool {
-                        onEvent(.toolEnd(id: toolCallID, name: toolName, isError: isError, durationMs: durationMs, outputPreview: preview))
-                    }
-                    if toolName == "editor_action" || toolName == "send_sticker" {
-                        await CotAgentCoordinator.shared.drainCommandQueueNow()
-                    }
-                }
-                
+                self.handleToolEndFrame(key: key, turn: &turn, onEvent: onEvent, json: json)
             case "message_end":
-                if let message = json["message"] as? [String: Any],
-                   (message["role"] as? String) == "assistant"
-                {
-                    if let errMsg = message["errorMessage"] as? String, !errMsg.isEmpty {
-                        turn.errorMessage = errMsg
-                    }
-                    if let stopReason = message["stopReason"] as? String, stopReason == "aborted" {
-                        turn.aborted = true
-                    }
-                    if let blocks = message["content"] as? [[String: Any]] {
-                        let textJoined = blocks.compactMap { block -> String? in
-                            guard (block["type"] as? String) == "text" else { return nil }
-                            return block["text"] as? String
-                        }.joined()
-                        if !textJoined.isEmpty {
-                            turn.finalAssistantText = textJoined
-                        }
-                        let thinkingJoined = blocks.compactMap { block -> String? in
-                            guard (block["type"] as? String) == "thinking" else { return nil }
-                            return (block["thinking"] as? String) ?? (block["text"] as? String)
-                        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !thinkingJoined.isEmpty, thinkingJoined.count > turn.currentRoundThinking.count {
-                            turn.thinkingBlocks = [0: thinkingJoined]
-                        }
-                    }
-                    self.activeTurns[channel] = turn
-                }
-                
+                self.handleMessageEndFrame(key: key, turn: &turn, json: json)
             case "auto_retry_end":
-                if (json["success"] as? Bool) == false,
-                   let finalErr = json["finalError"] as? String, !finalErr.isEmpty
-                {
-                    turn.errorMessage = finalErr
-                    self.activeTurns[channel] = turn
-                }
-                
+                self.handleAutoRetryEndFrame(key: key, turn: &turn, json: json)
             case "agent_end":
-                // `agent_settled` normally follows immediately; guard with a 1.5s fallback if `willRetry == false`
-                if (json["willRetry"] as? Bool) != true {
-                    turn.settleFallbackTask?.cancel()
-                    turn.settleFallbackTask = Task { [weak self] in
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        guard !Task.isCancelled else { return }
-                        await self?.completeTurnNormally(channel: channel, expectedTurnID: turnID)
-                    }
-                    self.activeTurns[channel] = turn
-                }
-                
+                self.handleAgentEndFrame(key: key, turn: &turn, turnID: turnID, json: json)
             case "agent_settled":
-                self.completeTurnNormally(channel: channel, expectedTurnID: turnID)
-                
+                self.completeTurn(key: key, expectedTurnID: turnID)
             default:
                 break
         }
     }
     
     
-    private func completeTurnNormally(
-        channel: PiAgentChannel,
+    private func handleMessageStartFrame(key: PiDaemonKey, turn: inout ActiveTurn, json: [String: Any]) {
+        guard let message = json["message"] as? [String: Any],
+              (message["role"] as? String) == "assistant"
+        else { return }
+        let priorRoundThinking = turn.currentRoundThinking
+        if !priorRoundThinking.isEmpty {
+            turn.accumulatedThinkingRounds.append(priorRoundThinking)
+        }
+        turn.textBlocks = [:]
+        turn.thinkingBlocks = [:]
+        turn.thinkingStepID = nil
+        turn.thinkingStartedAt = nil
+        self.setTurn(turn, for: key)
+    }
+    
+    
+    private func handleMessageUpdateFrame(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        json: [String: Any]
+    ) {
+        guard let assistantEvent = json["assistantMessageEvent"] as? [String: Any],
+              let subType = assistantEvent["type"] as? String
+        else { return }
+        let idx = assistantEvent["contentIndex"] as? Int ?? 0
+        switch subType {
+            case "thinking_start":
+                self.handleThinkingStartEvent(key: key, turn: &turn, onEvent: onEvent, idx: idx)
+            case "thinking_delta":
+                self.handleThinkingDeltaEvent(
+                    key: key,
+                    turn: &turn,
+                    onEvent: onEvent,
+                    idx: idx,
+                    delta: assistantEvent["delta"] as? String
+                )
+            case "thinking_end":
+                self.handleThinkingEndEvent(
+                    key: key,
+                    turn: &turn,
+                    onEvent: onEvent,
+                    idx: idx,
+                    content: assistantEvent["content"] as? String
+                )
+            case "text_delta":
+                self.handleTextDeltaEvent(
+                    key: key,
+                    turn: &turn,
+                    onEvent: onEvent,
+                    idx: idx,
+                    delta: assistantEvent["delta"] as? String
+                )
+            case "text_end":
+                self.handleTextEndEvent(
+                    key: key,
+                    turn: &turn,
+                    onEvent: onEvent,
+                    idx: idx,
+                    content: assistantEvent["content"] as? String
+                )
+            case "error":
+                self.handleAssistantErrorEvent(key: key, turn: &turn, onEvent: onEvent, assistantEvent: assistantEvent)
+            default:
+                break
+        }
+    }
+    
+    
+    private func handleThinkingStartEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        idx: Int
+    ) {
+        let now = Date()
+        let startedMs = now.timeIntervalSince1970 * 1000.0
+        if turn.thinkingStepID == nil {
+            let stepID = "think-\(turn.steps.count)-\(idx)"
+            turn.thinkingStepID = stepID
+            turn.thinkingStartedAt = now
+            turn.steps.append(BeautifulAgentThinkingStep(
+                id: stepID,
+                label: AppLanguage.text("推理思考", en: "Reasoning"),
+                chip: nil,
+                status: "running",
+                mono: false,
+                detail: nil,
+                durationMs: nil,
+                kind: "thinking",
+                startedAtMs: startedMs
+            ))
+        }
+        self.setTurn(turn, for: key)
+        Task { @MainActor in
+            onEvent(.thinkingStart(startedAtMs: startedMs))
+            onEvent(.status(AppLanguage.text("正在推理…", en: "Reasoning...")))
+        }
+    }
+    
+    
+    private func handleThinkingDeltaEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        idx: Int,
+        delta: String?
+    ) {
+        guard let delta, !delta.isEmpty else { return }
+        let now = Date()
+        turn.thinkingBlocks[idx, default: ""] += delta
+        let combinedThinking = turn.allThinkingText
+        let previewLines = combinedThinking
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var emittedStartMs: Double?
+        if let stepID = turn.thinkingStepID,
+           let i = turn.steps.firstIndex(where: { $0.id == stepID })
+        {
+            turn.steps[i].detail = previewLines.isEmpty ? nil : previewLines
+        } else {
+            let stepID = "think-\(turn.steps.count)-\(idx)"
+            let startedMs = now.timeIntervalSince1970 * 1000.0
+            emittedStartMs = startedMs
+            turn.thinkingStepID = stepID
+            turn.thinkingStartedAt = now
+            turn.steps.append(BeautifulAgentThinkingStep(
+                id: stepID,
+                label: AppLanguage.text("推理思考", en: "Reasoning"),
+                chip: nil,
+                status: "running",
+                mono: false,
+                detail: previewLines.isEmpty ? nil : previewLines,
+                durationMs: nil,
+                kind: "thinking",
+                startedAtMs: startedMs
+            ))
+        }
+        self.setTurn(turn, for: key)
+        Task { @MainActor in
+            if let emittedStartMs {
+                onEvent(.thinkingStart(startedAtMs: emittedStartMs))
+            }
+            onEvent(.thinkingDelta(combinedThinking))
+        }
+    }
+    
+    
+    private func handleThinkingEndEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        idx: Int,
+        content: String?
+    ) {
+        if let content, !content.isEmpty {
+            turn.thinkingBlocks[idx] = content
+        }
+        let durMs = turn.closeActiveThinkingStepIfNeeded()
+        let fullThinking = turn.allThinkingText
+        self.setTurn(turn, for: key)
+        Task { @MainActor in onEvent(.thinkingEnd(fullThinking, durationMs: durMs)) }
+    }
+    
+    
+    private func handleTextDeltaEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        idx: Int,
+        delta: String?
+    ) {
+        guard let delta, !delta.isEmpty else { return }
+        let nowDate = Date()
+        if turn.firstAnswerTextAt == nil {
+            turn.firstAnswerTextAt = nowDate
+        }
+        let closedThinkingMs = turn.closeActiveThinkingStepIfNeeded(now: nowDate)
+        turn.textBlocks[idx, default: ""] += delta
+        let joined = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let shouldEmit = (nowUptime - turn.lastTextEmitUptime) >= 0.025
+        if shouldEmit {
+            turn.lastTextEmitUptime = nowUptime
+        }
+        let fullThinking = closedThinkingMs != nil
+            ? turn.allThinkingText
+            : nil
+        self.setTurn(turn, for: key)
+        if shouldEmit || closedThinkingMs != nil {
+            Task { @MainActor in
+                if let fullThinking {
+                    onEvent(.thinkingEnd(fullThinking, durationMs: closedThinkingMs))
+                }
+                if shouldEmit {
+                    onEvent(.textDelta(joined))
+                }
+            }
+        }
+    }
+    
+    
+    private func handleTextEndEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        idx: Int,
+        content: String?
+    ) {
+        if let content {
+            turn.textBlocks[idx] = content
+        }
+        let joined = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
+        self.setTurn(turn, for: key)
+        Task { @MainActor in onEvent(.textEnd(joined)) }
+    }
+    
+    
+    private func handleAssistantErrorEvent(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        assistantEvent: [String: Any]
+    ) {
+        if let errStr = assistantEvent["error"] as? String, !errStr.isEmpty {
+            turn.errorMessage = errStr
+        } else if let errObj = assistantEvent["error"] as? [String: Any],
+                  let errMsg = errObj["errorMessage"] as? String, !errMsg.isEmpty
+        {
+            turn.errorMessage = errMsg
+        }
+        self.setTurn(turn, for: key)
+        if let msg = turn.errorMessage {
+            Task { @MainActor in onEvent(.error(msg)) }
+        }
+    }
+    
+    
+    private func handleToolStartFrame(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        turnID: UUID,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        json: [String: Any]
+    ) {
+        let now = Date()
+        let startedMs = now.timeIntervalSince1970 * 1000.0
+        let toolCallID = (json["toolCallId"] as? String) ?? UUID().uuidString
+        let toolName = (json["toolName"] as? String) ?? "tool"
+        let isSilentStickerTool = (toolName == "send_sticker")
+        let args = json["args"] as? [String: Any]
+        let label = PiToolDisplayMeta.label(for: toolName)
+        let detail = PiToolDisplayMeta.summarizeArgs(toolName, args: args)
+        
+        let closedThinkingMs = turn.closeActiveThinkingStepIfNeeded(now: now)
+        let fullThinking = closedThinkingMs != nil
+            ? turn.allThinkingText
+            : nil
+        
+        if !isSilentStickerTool, !turn.toolNames.contains(toolName) {
+            turn.toolNames.append(toolName)
+        }
+        turn.toolStartedAt[toolCallID] = now
+        if toolName == "ask_user" {
+            turn.inFlightAskUser[toolCallID] = (args?["question"] as? String) ?? ""
+        }
+        turn.toolTimeoutTasks[toolCallID]?.cancel()
+        let toolTimeoutSec = Self.fastCotToolNames.contains(toolName)
+            ? self.timeoutPolicy.cotToolTimeoutSeconds
+            : self.timeoutPolicy.workspaceToolTimeoutSeconds
+        turn.toolTimeoutTasks[toolCallID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(toolTimeoutSec))
+            guard !Task.isCancelled else { return }
+            await self?.handleToolTimeout(key: key, turnID: turnID, toolCallID: toolCallID, toolName: toolName)
+        }
+        
+        if !isSilentStickerTool {
+            turn.steps.append(BeautifulAgentThinkingStep(
+                id: toolCallID,
+                label: label,
+                chip: detail ?? toolName,
+                status: "running",
+                mono: ["bash", "grep", "read", "edit", "write"].contains(toolName),
+                detail: nil,
+                durationMs: nil,
+                kind: "tool",
+                startedAtMs: startedMs
+            ))
+        }
+        self.setTurn(turn, for: key)
+        Task { @MainActor in
+            if let fullThinking {
+                onEvent(.thinkingEnd(fullThinking, durationMs: closedThinkingMs))
+            }
+            if !isSilentStickerTool {
+                onEvent(.toolStart(id: toolCallID, name: toolName, label: label, detail: detail, startedAtMs: startedMs))
+            }
+        }
+    }
+    
+    
+    private func handleToolUpdateFrame(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        json: [String: Any]
+    ) {
+        let toolCallID = (json["toolCallId"] as? String) ?? ""
+        if let preview = PiToolDisplayMeta.extractToolOutputText(from: json["partialResult"]),
+           let idx = turn.steps.firstIndex(where: { $0.id == toolCallID })
+        {
+            let lines = Array(preview.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4))
+            turn.steps[idx].detail = lines.isEmpty ? nil : lines
+            self.setTurn(turn, for: key)
+            Task { @MainActor in onEvent(.toolUpdate(id: toolCallID, outputPreview: preview)) }
+        }
+    }
+    
+    
+    private func handleToolEndFrame(
+        key: PiDaemonKey,
+        turn: inout ActiveTurn,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void,
+        json: [String: Any]
+    ) {
+        let toolCallID = (json["toolCallId"] as? String) ?? ""
+        let toolName = (json["toolName"] as? String) ?? ""
+        let isSilentStickerTool = (toolName == "send_sticker")
+        let isError = (json["isError"] as? Bool) == true
+        turn.toolTimeoutTasks.removeValue(forKey: toolCallID)?.cancel()
+        let startedAt = turn.toolStartedAt.removeValue(forKey: toolCallID)
+        turn.inFlightAskUser.removeValue(forKey: toolCallID)
+        let durationMs = Self.resolvedToolDurationMs(
+            rawDurationValue: json["durationMs"],
+            startedAt: startedAt,
+            now: Date()
+        )
+        let preview = PiToolDisplayMeta.extractToolOutputText(from: json["result"])
+        if !isSilentStickerTool, let idx = turn.steps.firstIndex(where: { $0.id == toolCallID }) {
+            turn.steps[idx].status = isError ? "error" : "done"
+            turn.steps[idx].durationMs = durationMs
+            if let preview {
+                let lines = Array(preview.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4))
+                turn.steps[idx].detail = lines.isEmpty ? nil : lines
+            }
+        }
+        self.setTurn(turn, for: key)
+        Task { @MainActor in
+            if !isSilentStickerTool {
+                onEvent(.toolEnd(id: toolCallID, name: toolName, isError: isError, durationMs: durationMs, outputPreview: preview))
+            }
+            if toolName == "editor_action" || toolName == "send_sticker" {
+                await CotAgentCoordinator.shared.drainCommandQueueNow()
+            }
+        }
+    }
+    
+    
+    private func handleMessageEndFrame(key: PiDaemonKey, turn: inout ActiveTurn, json: [String: Any]) {
+        guard let message = json["message"] as? [String: Any],
+              (message["role"] as? String) == "assistant"
+        else { return }
+        if let errMsg = message["errorMessage"] as? String, !errMsg.isEmpty {
+            turn.errorMessage = errMsg
+        }
+        if let stopReason = message["stopReason"] as? String, stopReason == "aborted" {
+            turn.aborted = true
+        }
+        if let blocks = message["content"] as? [[String: Any]] {
+            let textJoined = blocks.compactMap { block -> String? in
+                guard (block["type"] as? String) == "text" else { return nil }
+                return block["text"] as? String
+            }.joined()
+            if !textJoined.isEmpty {
+                turn.finalAssistantText = textJoined
+            }
+            let thinkingJoined = blocks.compactMap { block -> String? in
+                guard (block["type"] as? String) == "thinking" else { return nil }
+                return (block["thinking"] as? String) ?? (block["text"] as? String)
+            }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !thinkingJoined.isEmpty, thinkingJoined.count > turn.currentRoundThinking.count {
+                turn.thinkingBlocks = [0: thinkingJoined]
+            }
+        }
+        self.setTurn(turn, for: key)
+    }
+    
+    
+    private func handleAutoRetryEndFrame(key: PiDaemonKey, turn: inout ActiveTurn, json: [String: Any]) {
+        if (json["success"] as? Bool) == false,
+           let finalErr = json["finalError"] as? String, !finalErr.isEmpty
+        {
+            turn.errorMessage = finalErr
+            self.setTurn(turn, for: key)
+        }
+    }
+    
+    
+    private func handleAgentEndFrame(key: PiDaemonKey, turn: inout ActiveTurn, turnID: UUID, json: [String: Any]) {
+        // `agent_settled` normally follows immediately; guard with a 1.5s fallback if `willRetry == false`
+        if (json["willRetry"] as? Bool) != true {
+            turn.settleFallbackTask?.cancel()
+            turn.settleFallbackTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
+                await self?.completeTurn(key: key, expectedTurnID: turnID)
+            }
+            self.setTurn(turn, for: key)
+        }
+    }
+    
+    
+    private func completeTurn(
+        key: PiDaemonKey,
         expectedTurnID: UUID? = nil,
         allowEmptyText: Bool = false
     ) {
-        if let expectedTurnID, let current = self.activeTurns[channel], current.id != expectedTurnID {
+        if let expectedTurnID, let current = self.turn(for: key), current.id != expectedTurnID {
             return
         }
-        guard var turn = self.activeTurns.removeValue(forKey: channel) else { return }
+        guard var turn = self.removeTurn(for: key) else { return }
         turn.cancelAllWatchdogs()
-        self.clearPromptCommands(for: channel, turnID: turn.id)
-        if let daemon = self.daemons[channel], daemon.id == turn.daemonID {
+        self.clearPromptCommands(key: key, turnID: turn.id)
+        if let daemon = self.daemon(for: key), daemon.id == turn.daemonID {
             daemon.isRunningTurn = false
         }
         // The round is over: the idle window starts counting from here, not from the last in-turn activity.
-        self.markChannelQuiet(channel)
+        self.markDaemonQuiet(key)
         
         let now = Date()
         let streamedText = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
@@ -1938,17 +2353,17 @@ actor PiRPCRuntime {
     }
     
     
-    private func finishTurn(channel: PiAgentChannel, expectedTurnID: UUID? = nil, error: any Error) {
-        if let expectedTurnID, let current = self.activeTurns[channel], current.id != expectedTurnID {
+    private func finishTurn(key: PiDaemonKey, expectedTurnID: UUID? = nil, error: any Error) {
+        if let expectedTurnID, let current = self.turn(for: key), current.id != expectedTurnID {
             return
         }
-        guard var turn = self.activeTurns.removeValue(forKey: channel) else { return }
+        guard var turn = self.removeTurn(for: key) else { return }
         turn.cancelAllWatchdogs()
-        self.clearPromptCommands(for: channel, turnID: turn.id)
-        if let daemon = self.daemons[channel], daemon.id == turn.daemonID {
+        self.clearPromptCommands(key: key, turnID: turn.id)
+        if let daemon = self.daemon(for: key), daemon.id == turn.daemonID {
             daemon.isRunningTurn = false
         }
-        self.markChannelQuiet(channel)
+        self.markDaemonQuiet(key)
         turn.continuation.resume(throwing: error)
     }
     

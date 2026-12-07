@@ -1062,4 +1062,386 @@ struct Round35AIBackendAndDashboardHeroTests {
         #expect(second.text == "OK_RECOVERY_REPLY")
         #expect(await runtime.hasWarmDaemon(channel: .butler))
     }
+    
+    
+    // MARK: 13. Opt-In Slot Concurrency (M4(b) Prerequisite)
+    
+    /// Thread-safe event sink: `runTurn`'s `onEvent` is `@MainActor @Sendable`, so a locked box keeps the
+    /// per-turn assertions independent of scheduling.
+    private final class TurnEventRecorder: @unchecked Sendable {
+        
+        private let lock = NSLock()
+        private var storage: [PiAgentStreamEvent] = []
+        
+        func record(_ event: PiAgentStreamEvent) {
+            self.lock.lock()
+            self.storage.append(event)
+            self.lock.unlock()
+        }
+        
+        var events: [PiAgentStreamEvent] {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.storage
+        }
+        
+        var texts: [String] {
+            self.events.compactMap { event in
+                switch event {
+                    case .textDelta(let text), .textEnd(let text): text
+                    default: nil
+                }
+            }
+        }
+        
+        var toolCallIDs: [String] {
+            self.events.compactMap { event in
+                switch event {
+                    case .toolStart(let id, _, _, _, _): id
+                    case .toolEnd(let id, _, _, _, _): id
+                    default: nil
+                }
+            }
+        }
+    }
+    
+    
+    /// Writes a mock `pi --mode rpc` script that answers each prompt on its own thread, echoes the turn marker
+    /// into every frame, logs every received command per daemon, and emits a decoy response for a foreign id.
+    private func writeMockConcurrentPiRPCScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-pi-concurrent-rpc.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, threading, time
+
+        args = sys.argv[1:]
+        session_dir = ""
+        for i, a in enumerate(args):
+            if a == "--session-dir" and i + 1 < len(args):
+                session_dir = args[i + 1]
+        TAG = os.path.basename(session_dir.rstrip("/")) or "main"
+        LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cmds-" + TAG + ".log")
+        lock = threading.Lock()
+
+        def emit(obj):
+            with lock:
+                sys.stdout.write(json.dumps(obj) + "\\n")
+                sys.stdout.flush()
+
+        def log_cmd(raw):
+            with lock:
+                with open(LOG, "a") as fh:
+                    fh.write(raw + "\\n")
+
+        def marker_of(msg):
+            for m in ("TURN_A", "TURN_B", "TURN_C"):
+                if m in msg:
+                    return m
+            return "UNKNOWN"
+
+        def hold_seconds(msg):
+            if "SLOW2" in msg:
+                return 2.0
+            if "SLOW" in msg:
+                return 0.9
+            return 0.05
+
+        def handle_prompt(cmd):
+            cid = cmd.get("id")
+            msg = cmd.get("message", "")
+            marker = marker_of(msg)
+            emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+            # Decoy: a response for an id this runtime never issued must never settle another caller.
+            emit({"type": "response", "id": "decoy-foreign-id", "command": "prompt", "success": True})
+            emit({"type": "tool_execution_start", "toolCallId": "tc-" + marker, "toolName": "lookup_stock_quote", "args": {"query": marker}})
+            time.sleep(hold_seconds(msg))
+            emit({"type": "tool_execution_end", "toolCallId": "tc-" + marker, "toolName": "lookup_stock_quote", "isError": False, "result": "RESULT_" + marker})
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "REPLY_" + marker}})
+            emit({"type": "agent_settled"})
+
+        def handle(cmd):
+            ctype = cmd.get("type")
+            if ctype == "prompt":
+                threading.Thread(target=handle_prompt, args=(cmd,), daemon=True).start()
+                return
+            emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True})
+
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            log_cmd(raw)
+            try:
+                cmd = json.loads(raw)
+            except Exception:
+                continue
+            handle(cmd)
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
+    
+    
+    private func commandLog(in dir: URL, daemonTag: String) -> String {
+        let url = dir.appending(path: "cmds-\(daemonTag).log")
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+    
+    
+    private func makeConcurrentTurnRequest(
+        mockPi: URL,
+        piDir: URL,
+        tempDir: URL,
+        userPrompt: String,
+        sessionKey: String,
+        slot: Int?
+    ) -> PiRPCTurnRequest {
+        PiRPCTurnRequest(
+            channel: .butler,
+            binaryPath: mockPi.path(percentEncoded: false),
+            agentDirectoryURL: piDir,
+            databasePath: tempDir.appending(path: "cot.sqlite3").path(percentEncoded: false),
+            workspaceConfigStamp: "s1",
+            workingDirectoryURL: nil,
+            logicalSessionKey: sessionKey,
+            providerID: "mock-provider",
+            modelID: "mock-model",
+            thinkingLevel: nil,
+            systemPrompt: "sys",
+            userPrompt: userPrompt,
+            priorHistoryContext: nil,
+            concurrentSlot: slot
+        )
+    }
+    
+    
+    private func makeConcurrentPiDirectory(in tempDir: URL) throws -> URL {
+        let piDir = tempDir.appending(path: "PiKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: piDir.appending(path: "extensions", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("// noop".utf8).write(to: piDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+        return piDir
+    }
+    
+    
+    @Test func piRPCRuntimeRunsConcurrentSlotTurnsWithoutCancellingEachOther() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockConcurrentPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 15,
+            abortGraceMilliseconds: 120,
+            idleReclaimSeconds: 30
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+        
+        let recorderA = TurnEventRecorder()
+        let recorderB = TurnEventRecorder()
+        
+        // Slot 1 is still streaming when slot 2 starts: neither turn may cancel the other.
+        async let slowTurn = runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_A SLOW", sessionKey: "sess-a", slot: 1
+            )
+        ) { event in recorderA.record(event) }
+        try await Task.sleep(for: .milliseconds(150))
+        let fastResult = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_B", sessionKey: "sess-b", slot: 2
+            )
+        ) { event in recorderB.record(event) }
+        let slowResult = try await slowTurn
+        
+        #expect(slowResult.text == "REPLY_TURN_A")
+        #expect(fastResult.text == "REPLY_TURN_B")
+        #expect(slowResult.toolNames == ["lookup_stock_quote"])
+        #expect(fastResult.toolNames == ["lookup_stock_quote"])
+        
+        // Responses never cross: each turn only ever saw its own text, tool calls, and result.
+        #expect(!recorderA.texts.isEmpty)
+        #expect(!recorderB.texts.isEmpty)
+        #expect(recorderA.texts.allSatisfy { $0.contains("TURN_A") && !$0.contains("TURN_B") })
+        #expect(recorderB.texts.allSatisfy { $0.contains("TURN_B") && !$0.contains("TURN_A") })
+        #expect(recorderA.toolCallIDs.allSatisfy { $0 == "tc-TURN_A" })
+        #expect(recorderB.toolCallIDs.allSatisfy { $0 == "tc-TURN_B" })
+        
+        // Neither daemon was ever told to abort, and the decoy foreign response settled nobody.
+        let logA = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s1")
+        let logB = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s2")
+        #expect(!logA.isEmpty && !logB.isEmpty)
+        #expect(!logA.contains("\"type\":\"abort\""))
+        #expect(!logB.contains("\"type\":\"abort\""))
+        #expect(logA.contains("TURN_A") && !logA.contains("TURN_B"))
+        #expect(logB.contains("TURN_B") && !logB.contains("TURN_A"))
+        
+        // Two independent warm daemons; the channel's main daemon was never spawned.
+        #expect(await runtime.hasWarmDaemon(channel: .butler, slot: 1))
+        #expect(await runtime.hasWarmDaemon(channel: .butler, slot: 2))
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler)))
+    }
+    
+    
+    @Test func piRPCRuntimeReclaimsOnlyTheQuietSlotWhileAnotherSlotIsInFlight() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockConcurrentPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 15,
+            abortGraceMilliseconds: 120,
+            idleReclaimSeconds: 0.4
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+        
+        async let slowTurn = runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_A SLOW2", sessionKey: "sess-a", slot: 1
+            )
+        ) { _ in }
+        try await Task.sleep(for: .milliseconds(150))
+        let fastResult = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_B", sessionKey: "sess-b", slot: 2
+            )
+        ) { _ in }
+        #expect(fastResult.text == "REPLY_TURN_B")
+        
+        // Slot 2 has been quiet past the threshold while slot 1 still streams: only slot 2 may be reclaimed.
+        try await Task.sleep(for: .seconds(1.2))
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler, slot: 2)))
+        #expect(await runtime.hasWarmDaemon(channel: .butler, slot: 1))
+        
+        let slowResult = try await slowTurn
+        #expect(slowResult.text == "REPLY_TURN_A")
+        #expect(await runtime.hasWarmDaemon(channel: .butler, slot: 1))
+    }
+    
+    
+    @Test func piRPCRuntimeStillCancelsThePreviousTurnWithoutOptIn() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockConcurrentPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 15,
+            abortGraceMilliseconds: 120,
+            idleReclaimSeconds: 30
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+        
+        // Default path: no `concurrentSlot`, so the second turn cancels the first exactly like today.
+        let first = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_A SLOW2", sessionKey: "sess-main-1", slot: nil
+                )
+            ) { _ in }
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        let second = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_B", sessionKey: "sess-main-2", slot: nil
+            )
+        ) { _ in }
+        #expect(second.text == "REPLY_TURN_B")
+        
+        do {
+            _ = try await first.value
+            Issue.record("Expected the second default-path turn to cancel the first")
+        } catch is CancellationError {
+            // Expected: unchanged single-daemon semantics.
+        }
+        
+        #expect(self.commandLog(in: tempDir, daemonTag: "rpc-butler").contains("\"type\":\"abort\""))
+        #expect(await runtime.hasWarmDaemon(channel: .butler))
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler, slot: 1)))
+    }
+    
+    
+    @Test func piRPCRuntimeRefusesMoreSlotDaemonsThanThePolicyAllows() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockConcurrentPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 15,
+            abortGraceMilliseconds: 120,
+            idleReclaimSeconds: 30,
+            maxConcurrentSlotDaemons: 1
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+        
+        let first = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_A", sessionKey: "sess-a", slot: 1
+            )
+        ) { _ in }
+        #expect(first.text == "REPLY_TURN_A")
+        
+        do {
+            _ = try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_B", sessionKey: "sess-b", slot: 2
+                )
+            ) { _ in }
+            Issue.record("Expected the slot budget to refuse a second concurrent daemon")
+        } catch {
+            #expect("\(error)".contains("上限") || "\(error)".contains("limit"))
+        }
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler, slot: 2)))
+    }
+    
+    
+    @Test func piRPCTurnRequestKeepsSingleDaemonSemanticsByDefault() {
+        let request = PiRPCTurnRequest(
+            channel: .butler,
+            binaryPath: "/bin/echo",
+            agentDirectoryURL: URL(filePath: "/tmp"),
+            databasePath: "/tmp/cot.sqlite3",
+            workspaceConfigStamp: "s1",
+            workingDirectoryURL: nil,
+            logicalSessionKey: "sess",
+            providerID: "mock-provider",
+            modelID: "mock-model",
+            thinkingLevel: nil,
+            systemPrompt: "sys",
+            userPrompt: "hello",
+            priorHistoryContext: nil
+        )
+        #expect(request.concurrentSlot == nil)
+        #expect(request.dialect == .pi)
+    }
 }
