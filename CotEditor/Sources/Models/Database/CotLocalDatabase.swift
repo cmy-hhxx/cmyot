@@ -184,6 +184,8 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         static let syncAIProfileAPIKeys = "sync.aiProfileAPIKeys"
         static let syncUserProfileSnapshot = "sync.userProfileSnapshot"
         static let aiBotsConfigJSON = "ai.botsConfigJSON"
+        /// Prefix of the per-bot key holding the `SOUL.md` text the app itself last wrote.
+        static let botSoulSnapshotPrefix = "ai.botSoulSnapshot."
         static let userPersonalityProfileJSON = "analytics.userPersonalityProfileJSON"
         static let aiPersonalityAutoEnabled = "analytics.personalityAutoEnabled"
         static let cotPassStyleIndex = "pass.styleIndex"

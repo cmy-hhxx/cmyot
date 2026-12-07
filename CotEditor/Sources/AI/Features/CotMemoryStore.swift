@@ -583,6 +583,45 @@ nonisolated enum BotTopicNotes {
 }
 
 
+// MARK: - Memory history list
+
+/// What a history list shows for one bot: every recorded change, newest first, and which one the app can still undo.
+nonisolated enum BotMemoryHistory {
+
+    /// One recorded change as the list draws it.
+    struct Row: Equatable, Sendable, Identifiable {
+        var id: Int64
+        var author: String
+        var createdAt: Date
+        var addedCount: Int
+        var removedCount: Int
+        var undoneAt: Date?
+        /// The newest change that is not undone yet and whose result is still what `MEMORY.md` holds.
+        var canUndo: Bool
+    }
+
+
+    /// Rows for `history` given in any order, newest first. Nothing is invented: no recorded change, no row.
+    static func rows(_ history: [CotLocalDatabase.BotMemoryHistoryRow], currentText: String?) -> [Row] {
+        let ordered = history.sorted { $0.id > $1.id }
+        // Undo restores the newest change that is not undone yet, and only while the file still holds its result.
+        let newestOpen = ordered.first { $0.undoneAt == nil }
+        let undoableID = newestOpen?.afterText == currentText ? newestOpen?.id : nil
+        return ordered.map { row in
+            Row(
+                id: row.id,
+                author: row.author,
+                createdAt: row.createdAt,
+                addedCount: row.addedCount,
+                removedCount: row.removedCount,
+                undoneAt: row.undoneAt,
+                canUndo: row.id == undoableID
+            )
+        }
+    }
+}
+
+
 // MARK: - Store
 
 /// Central @MainActor store exposing the user's structured SQLite KYC memories,
@@ -877,8 +916,19 @@ final class CotMemoryStore {
         let clean = persona.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         for botID in AIBotID.allCases where botID != .butler && !botsWithOwnPersona.contains(botID) {
+            // A soul the owner wrote by hand is the bot's own, whatever the settings say.
+            guard !self.hasHandwrittenSoul(botID) else { continue }
             self.writeSoul(clean, for: botID)
         }
+    }
+
+
+    /// Whether `SOUL.md` holds writing the app did not make: the file is there and no longer equals what the app
+    /// last wrote. A file the app never recorded counts as hand-written, so an older version's soul is never lost.
+    func hasHandwrittenSoul(_ botID: AIBotID) -> Bool {
+        guard let url = self.soulURL(botID), let text = Self.readText(at: url) else { return false }
+        guard let snapshot = self.recordedSoul(for: botID) else { return true }
+        return BotSoul.normalized(text) != snapshot
     }
 
 
@@ -888,6 +938,7 @@ final class CotMemoryStore {
         if let text = Self.readText(at: url) { return BotSoul.normalized(text) }
         let seeded = self.seedSoulDocument(botID)
         Self.writeText(seeded, to: url)
+        self.recordSoul(seeded, for: botID)
         return BotSoul.normalized(seeded)
     }
 
@@ -896,14 +947,17 @@ final class CotMemoryStore {
     func writeSoul(_ text: String, for botID: AIBotID = .butler) {
         guard let url = self.soulURL(botID) else { return }
         let body = BotSoul.normalized(text)
-        guard !body.hasPrefix("# ") else {
-            Self.writeText(body + "\n", to: url)
-            return
+        let document: String
+        if body.hasPrefix("# ") {
+            document = body + "\n"
+        } else {
+            let heading = Self.readText(at: url)?
+                .components(separatedBy: "\n")
+                .first(where: { $0.hasPrefix("# ") }) ?? "# \(botID.displayName)"
+            document = "\(heading)\n\n\(body)\n"
         }
-        let heading = Self.readText(at: url)?
-            .components(separatedBy: "\n")
-            .first(where: { $0.hasPrefix("# ") }) ?? "# \(botID.displayName)"
-        Self.writeText("\(heading)\n\n\(body)\n", to: url)
+        Self.writeText(document, to: url)
+        self.recordSoul(document, for: botID)
     }
 
 
@@ -1003,6 +1057,15 @@ final class CotMemoryStore {
         }
         if restored { self.database.markBotMemoryHistoryUndone(id: row.id) }
         return restored
+    }
+
+
+    /// The bot's memory changes as a history list draws them; empty when nothing was ever recorded for it.
+    func memoryHistoryRows(for botID: AIBotID = .butler, limit: Int = 50) -> [BotMemoryHistory.Row] {
+        let history = self.database.botMemoryHistory(botID: botID.rawValue, limit: limit)
+        guard !history.isEmpty else { return [] }
+        let current = self.memoryURL(botID).flatMap { Self.readText(at: $0) }
+        return BotMemoryHistory.rows(history, currentText: current)
     }
 
 
@@ -1186,6 +1249,21 @@ final class CotMemoryStore {
     private func record(_ text: String, for botID: AIBotID, url: URL) {
         self.recordedMemory[botID.rawValue] = text
         self.memoryModifiedAt[botID.rawValue] = Self.modificationDate(of: url)
+    }
+
+
+    /// The `SOUL.md` text the app itself last wrote for `botID`, or `nil` when it never wrote one.
+    private func recordedSoul(for botID: AIBotID) -> String? {
+        let raw = self.database.string(forKey: CotLocalDatabase.ConfigKey.botSoulSnapshotPrefix + botID.rawValue)
+        return raw.isEmpty ? nil : raw
+    }
+
+
+    private func recordSoul(_ text: String, for botID: AIBotID) {
+        self.database.set(
+            BotSoul.normalized(text),
+            forKey: CotLocalDatabase.ConfigKey.botSoulSnapshotPrefix + botID.rawValue
+        )
     }
 
 

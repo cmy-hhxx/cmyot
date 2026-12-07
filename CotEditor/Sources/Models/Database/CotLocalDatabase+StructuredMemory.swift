@@ -924,6 +924,42 @@ extension CotLocalDatabase {
     }
 
 
+    /// The recorded changes of `botID`, newest first, at most `limit` of them.
+    func botMemoryHistory(botID: String, limit: Int = 50) -> [BotMemoryHistoryRow] {
+        let sql = """
+        SELECT id, bot_id, author, created_at, before_text, after_text, added_count, removed_count, undone_at
+        FROM bot_memory_history WHERE bot_id = ? ORDER BY id DESC LIMIT ?;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        sqlite3_bind_text(stmt, 1, botID, -1, self.transientDestructor)
+        sqlite3_bind_int(stmt, 2, Int32(max(1, limit)))
+        var rows: [BotMemoryHistoryRow] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let botCStr = sqlite3_column_text(stmt, 1),
+                  let authorCStr = sqlite3_column_text(stmt, 2),
+                  let beforeCStr = sqlite3_column_text(stmt, 4),
+                  let afterCStr = sqlite3_column_text(stmt, 5)
+            else { continue }
+            rows.append(BotMemoryHistoryRow(
+                id: sqlite3_column_int64(stmt, 0),
+                botID: String(cString: botCStr),
+                author: String(cString: authorCStr),
+                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+                beforeText: String(cString: beforeCStr),
+                afterText: String(cString: afterCStr),
+                addedCount: Int(sqlite3_column_int(stmt, 6)),
+                removedCount: Int(sqlite3_column_int(stmt, 7)),
+                undoneAt: sqlite3_column_type(stmt, 8) == SQLITE_NULL
+                    ? nil
+                    : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
+            ))
+        }
+        return rows
+    }
+
+
     func markBotMemoryHistoryUndone(id: Int64) {
         let sql = "UPDATE bot_memory_history SET undone_at = ? WHERE id = ?;"
         var stmt: OpaquePointer?

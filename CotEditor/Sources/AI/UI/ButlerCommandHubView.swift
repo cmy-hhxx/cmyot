@@ -71,6 +71,7 @@ final class ToolbarButlerBotButtonView: NSView {
     private var keyMonitor: Any?
     private var windowCloseObserver: (any NSObjectProtocol)?
     private var panelResizeObserver: (any NSObjectProtocol)?
+    private var memoryHistoryWindow: NSWindow?
     private var panelMoveObserver: (any NSObjectProtocol)?
     private var prewarmTask: Task<Void, Never>?
     
@@ -232,6 +233,14 @@ final class ToolbarButlerBotButtonView: NSView {
         undoMemory.target = self
         menu.addItem(undoMemory)
         
+        let memoryHistory = NSMenuItem(
+            title: AppLanguage.text("记忆历史…", en: "Memory History…"),
+            action: #selector(self.openMemoryHistory(_:)),
+            keyEquivalent: ""
+        )
+        memoryHistory.target = self
+        menu.addItem(memoryHistory)
+        
         let recordTip = NSMenuItem(
             title: AppLanguage.text("立即弹出一条主动提醒", en: "Show Proactive Tip Now"),
             action: #selector(self.triggerProactiveTipNow(_:)),
@@ -297,6 +306,20 @@ final class ToolbarButlerBotButtonView: NSView {
     
     @objc private func undoMemoryChange(_ sender: Any?) {
         _ = CotMemoryStore.shared.undoLastMemoryChange(for: .butler)
+    }
+    
+    
+    @objc private func openMemoryHistory(_ sender: Any?) {
+        // A fresh window each time, so the list always opens on what the files and the history table hold right now.
+        self.memoryHistoryWindow?.close()
+        let window = NSWindow(contentViewController: NSHostingController(rootView: BotMemoryHistoryView()))
+        window.title = AppLanguage.text("记忆历史", en: "Memory History")
+        window.styleMask = [.titled, .closable, .resizable]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 460, height: 420))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        self.memoryHistoryWindow = window
     }
     
     
@@ -2123,5 +2146,96 @@ struct ButlerCommandHubView: View {
                 isFlagship: isFlagship
             )
         }
+    }
+}
+
+
+// MARK: - Memory History Window
+
+/// The recorded `MEMORY.md` changes of one bot, newest first, with the one change the app can still undo.
+private struct BotMemoryHistoryView: View {
+
+    @State private var botID: AIBotID = .butler
+    @State private var rows: [BotMemoryHistory.Row] = []
+
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: self.$botID) {
+                ForEach(AIBotID.allCases) { bot in
+                    Text(bot.displayName).tag(bot)
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            if self.rows.isEmpty {
+                Text(AppLanguage.text("暂无记忆改动", en: "No memory changes yet"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(self.rows) { row in
+                    BotMemoryHistoryRowView(row: row) { self.undo() }
+                }
+                .listStyle(.inset)
+            }
+        }
+        .frame(minWidth: 420, minHeight: 320)
+        .task { self.reload() }
+        .onChange(of: self.botID) { _, _ in self.reload() }
+    }
+
+
+    private func reload() {
+        self.rows = CotMemoryStore.shared.memoryHistoryRows(for: self.botID)
+    }
+
+
+    private func undo() {
+        _ = CotMemoryStore.shared.undoLastMemoryChange(for: self.botID)
+        self.reload()
+    }
+}
+
+
+/// One recorded change: when it happened, who made it, how many facts moved, and whether it is still undoable.
+private struct BotMemoryHistoryRowView: View {
+
+    let row: BotMemoryHistory.Row
+    let onUndo: () -> Void
+
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(self.row.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                Text(self.row.author)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            Text("+\(self.row.addedCount)  −\(self.row.removedCount)")
+                .font(.system(size: 12))
+                .monospacedDigit()
+
+            if self.row.undoneAt != nil {
+                Text(AppLanguage.text("已撤销", en: "Undone"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            } else if self.row.canUndo {
+                Button(AppLanguage.text("撤销", en: "Undo")) { self.onUndo() }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 3)
     }
 }

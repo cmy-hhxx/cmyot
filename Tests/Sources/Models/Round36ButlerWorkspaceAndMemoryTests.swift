@@ -686,4 +686,152 @@ struct Round36ButlerWorkspaceAndMemoryTests {
         // `--tools` narrowing must keep listing every registered tool.
         #expect(source.components(separatedBy: "pi.registerTool({").count - 1 == PiCotToolsExtension.toolNames.count)
     }
+
+
+    // MARK: 7. Memory History List & Handwritten SOUL.md
+
+    @Test func memoryHistoryListsNewestFirstAndFlagsOnlyTheUndoableRow() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "history-list.sqlite3"))
+        db.appendBotMemoryHistory(botID: "butler", author: "owner", beforeText: "a", afterText: "b", addedCount: 1, removedCount: 0)
+        db.appendBotMemoryHistory(botID: "translate", author: "translate", beforeText: "x", afterText: "y", addedCount: 1, removedCount: 0)
+        db.appendBotMemoryHistory(botID: "butler", author: "butler", beforeText: "b", afterText: "c", addedCount: 2, removedCount: 1)
+
+        // Newest first, one bot only, and the limit takes the newest rows.
+        let rows = db.botMemoryHistory(botID: "butler")
+        #expect(rows.map(\.author) == ["butler", "owner"])
+        #expect(rows.map(\.addedCount) == [2, 1])
+        #expect(db.botMemoryHistory(botID: "butler", limit: 1).map(\.author) == ["butler"])
+        #expect(db.botMemoryHistory(botID: "summarize").isEmpty)
+
+        // Any input order comes back newest first; only the newest open row whose result is on disk can be undone.
+        let listed = BotMemoryHistory.rows(Array(rows.reversed()), currentText: "c")
+        #expect(listed.map(\.id) == rows.map(\.id))
+        #expect(listed.map(\.canUndo) == [true, false])
+        #expect(BotMemoryHistory.rows(rows, currentText: "b").map(\.canUndo) == [false, false])
+        #expect(BotMemoryHistory.rows(rows, currentText: nil).map(\.canUndo) == [false, false])
+
+        // No recorded change, no row: the list never draws a placeholder one.
+        #expect(BotMemoryHistory.rows([], currentText: "c").isEmpty)
+
+        // An undone row stays in the list, marked, and the next older open row becomes the undoable one.
+        db.markBotMemoryHistoryUndone(id: rows[0].id)
+        let afterUndo = db.botMemoryHistory(botID: "butler")
+        #expect(afterUndo.first?.undoneAt != nil)
+        #expect(BotMemoryHistory.rows(afterUndo, currentText: "b").map(\.canUndo) == [false, true])
+        #expect(BotMemoryHistory.rows(afterUndo, currentText: "c").map(\.canUndo) == [false, false])
+    }
+
+
+    @Test func memoryStoreHistoryRowsFollowTheFileAndUndoMarksTheRow() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "history-store.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let memoryURL = try #require(store.memoryURL(.butler))
+
+        // Nothing recorded yet: no rows at all.
+        #expect(store.memoryHistoryRows(for: .butler).isEmpty)
+        #expect(store.memoryHistoryRows(for: .translate).isEmpty)
+
+        #expect(store.addFact("第一件事", author: "butler"))
+        #expect(store.addFact("第二件事", author: "owner"))
+
+        let rows = store.memoryHistoryRows(for: .butler)
+        #expect(rows.count == 2)
+        #expect(rows.map(\.author) == ["owner", "butler"])
+        #expect(rows.map(\.addedCount) == [1, 1])
+        #expect(rows.map(\.canUndo) == [true, false])
+        #expect(rows.allSatisfy({ $0.undoneAt == nil }))
+
+        // Undo marks the row it restored; the undo itself is the newest row and is the next one undoable.
+        #expect(store.undoLastMemoryChange(for: .butler))
+        let afterFirstUndo = try String(contentsOf: memoryURL, encoding: .utf8)
+        #expect(!afterFirstUndo.contains("第二件事"))
+        let undone = store.memoryHistoryRows(for: .butler)
+        #expect(undone.count == 3)
+        #expect(undone.map(\.author) == ["undo", "owner", "butler"])
+        #expect(undone.map(\.canUndo) == [true, false, false])
+        #expect(undone[1].undoneAt != nil)
+        #expect(undone[2].undoneAt == nil)
+
+        // Undoing again flips that undo back and marks it too: an undone row is never undone twice.
+        #expect(store.undoLastMemoryChange(for: .butler))
+        let afterSecondUndo = try String(contentsOf: memoryURL, encoding: .utf8)
+        #expect(afterSecondUndo.contains("第二件事"))
+        let twice = store.memoryHistoryRows(for: .butler)
+        #expect(twice.map(\.author) == ["undo", "undo", "owner", "butler"])
+        #expect(twice.map { $0.undoneAt != nil } == [false, true, true, false])
+        #expect(twice.map(\.canUndo) == [true, false, false, false])
+
+        // A change the file has moved past cannot be undone, and stays un-marked.
+        try "# Memory\n\n- 手写覆盖\n".write(to: memoryURL, atomically: true, encoding: .utf8)
+        #expect(!store.undoLastMemoryChange(for: .butler))
+        #expect(db.latestBotMemoryHistory(botID: "butler")?.undoneAt == nil)
+    }
+
+
+    @Test func handwrittenSoulSurvivesGlobalPersonaChange() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "handwritten-soul.sqlite3"))
+        db.aiPersona = "旧全局人设。"
+        let botStore = AIBotStore(database: db)
+        let store = CotMemoryStore(
+            database: db,
+            agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory),
+            botStore: botStore
+        )
+        store.ensureBotWorkspace(.summarize)
+        #expect(!store.hasHandwrittenSoul(.summarize))
+
+        // No custom persona in settings, but the owner rewrote the seeded file by hand.
+        let soulURL = try #require(store.soulURL(.summarize))
+        try "# 提炼师\n\n我手写的口吻。\n".write(to: soulURL, atomically: true, encoding: .utf8)
+        #expect(store.hasHandwrittenSoul(.summarize))
+        #expect(botStore.config(for: .summarize).customPersona.isEmpty)
+
+        let manager = CotButlerManager(database: db, memoryStore: store)
+        manager.applyGlobalPersonaToAllBots("新全局人设。", clearPerBotOverrides: true, botStore: botStore)
+
+        #expect(db.aiPersona == "新全局人设。")
+        #expect(store.soulDescription(.summarize) == "我手写的口吻。")
+    }
+
+
+    @Test func appWrittenSoulStaysOverwritableAndUnrecordedSoulIsProtected() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "app-soul.sqlite3"))
+        db.aiPersona = "旧全局人设。"
+        let botStore = AIBotStore(database: db)
+        let agents = tempDir.appending(path: "agents", directoryHint: .isDirectory)
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: agents, botStore: botStore)
+        store.ensureBotWorkspace(.summarize)
+
+        // A file the app never recorded (an older version's soul) counts as the bot's own and is kept.
+        let unrecorded = agents.appending(path: "explain/SOUL.md")
+        try FileManager.default.createDirectory(at: unrecorded.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "# 讲解师\n\n老版本留下的 soul。\n".write(to: unrecorded, atomically: true, encoding: .utf8)
+        #expect(store.hasHandwrittenSoul(.explain))
+
+        // Two app writes in a row: the second still overwrites the first, because the app wrote both.
+        store.writeSoul("第一次写入。", for: .summarize)
+        store.writeSoul("第二次写入。", for: .summarize)
+        #expect(store.soulDescription(.summarize) == "第二次写入。")
+        #expect(!store.hasHandwrittenSoul(.summarize))
+
+        store.applyGlobalPersonaToBots("新全局人设。")
+        #expect(store.soulDescription(.summarize) == "新全局人设。")
+        #expect(store.soulDescription(.explain) == "老版本留下的 soul。")
+
+        store.applyGlobalPersonaToBots("再改一次。")
+        #expect(store.soulDescription(.summarize) == "再改一次。")
+        #expect(store.soulDescription(.explain) == "老版本留下的 soul。")
+    }
 }
