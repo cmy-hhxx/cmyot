@@ -253,6 +253,26 @@ M1 期间修掉的两个实现缺陷：
 | 未做 | 其它 bot 的 SOUL/MEMORY（先只做总管）；`memory/<topic>.md` 的读写工具；orca 的夜间记忆整理与记忆历史浏览界面 |
 | 未验证 | 真机里改 SOUL.md / MEMORY.md 后下一轮对话的端到端效果（需运行 App） |
 
+### 4.7 M4 结果（2026-12-07，群聊 / 会议并行 fan-out）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `CotEditor/Sources/AI/Features/ButlerMeetingRoomManager+Execution.swift`（无新增源文件；新类型都在该文件内） |
+| 并行结构 | 四个串行循环（自定义 bot 被 @、全员例会、直接点名、总管统筹）统一走 `runFanOutBotTurns`：`withTaskGroup` + `addTask { @MainActor in … }`，贵的部分是 `AIService.shared.chat` 的网络 await，main actor 在 await 期间空闲，所以一轮的墙钟从「各 bot 求和」变成「最慢单个 bot」量级；总管收口仍在全部下属结束后串行执行 |
+| 发言名单 | `MeetingTurnFanOut.allHandsSpeakers` 预先决定谁发言：保留 `maxSubordinateSpeakers`（显式全员 = 全部，否则 3）、离线非进度 = 2、`guaranteedActiveCount`（前两位 `mustReply`）语义；不再依赖 `reports.count` 动态 `break` |
+| 互相可见性 | 并发的 bot 之间**不再互相看见**：`subordinateReports` 传空，`recentGroupChatContext` 改读 fan-out 前拍的 `historySnapshot`；总管收口仍读实时消息并看到全部 reports |
+| 贴纸预算 | `StickerTurnState` 值类型取代两个 `inout Int`：`stickerStates(speakerCount:base:)` 按发言顺序给第 i 位预留 i 个槽位，只有前 `2 - 已用` 位能花贴纸，每轮总数 ≤ 2 不变；任务结束按发言顺序 `mergedStickerState` 合并增量，`stickerOnlyCount` 语义不变（纯贴纸回复仍最多 2 次） |
+| 顺序 | reports 按发言顺序（`orderedOutcomes` 按 index 排序，不是完成顺序）；本轮 bot 消息在 `messages` 里用 `reorderedMessages` 还原成发言顺序后再持久化，总管收口消息仍排最后 |
+| 取消 | fan-out 前 + 每个子任务开头 + 总管收口前都保留 `activeGeneration == generation` / `Task.isCancelled` 判定；generation 已变时不做消息重排 |
+| 测试 | `MeetingRoomQualityTests` 追加 3 个纯函数测试：发言名单与上限、贴纸预算分配与合并、reports / 消息按发言顺序还原 |
+| 门禁 | `./Scripts/verify.sh --tests MeetingRoomQualityTests --tests Round43VimMaterialProactiveDashboardTests --tests ProactiveDispatchTests` 通过 |
+
+已知后续项（本次**未做**）：
+
+- **进度模式下可能重复**。原来靠「后面 bot 能看到前面 bot 说过什么 + 严禁重复原话，否则只回复 [PASS]」来抑制复读；并行后这条链断了，按要求**没有加自动事后去重**。后续如果实测复读明显，再考虑在总管收口后做一次去重 / 合并，或给并发 bot 传入「本轮候选名单 + 各自角度分工」。
+- **预先决定名单的代价**。原串行循环按「实际回复数」封顶，某个 bot `[PASS]` 时会顺延到下一位候选；现在按候选前缀封顶，某位 PASS 后本轮回复数可能少一位。
+- 墙钟只有量级结论，没有实机实测（需要运行 App + 配置可用模型）。
+
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
 - bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。

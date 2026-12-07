@@ -140,7 +140,7 @@ struct MeetingRoomQualityTests {
             isButlerSynthesis: false,
             isProgressCheck: true
         )
-        #expect(organizePrompt.contains("严禁提及系统临时趣味名"))
+        #expect(organizePrompt.contains("随机临时占位标题"))
         #expect(organizePrompt.contains("[PASS]"))
         
         let optionalButler = MeetingRoomPersona.systemPrompt(
@@ -329,7 +329,7 @@ struct MeetingRoomQualityTests {
             userSentSticker: true,
             mustRespond: true
         )
-        #expect(stickerPrompt.contains("用户需求永远第一"))
+        #expect(stickerPrompt.contains("必须积极接住这张表情包的情绪和意思"))
         #expect(stickerPrompt.contains("不是让你汇报工作"))
         #expect(stickerPrompt.contains("严禁回复 PASS"))
         #expect(!stickerPrompt.contains("只回复 [PASS]"))
@@ -364,8 +364,8 @@ struct MeetingRoomQualityTests {
         #expect(!html.contains("正在输入"))
         
         // Verify Bot human voice rules allow clean short bullets and reject AI clichés
-        #expect(MeetingRoomPersona.sharedRules.contains("短分点"))
-        #expect(MeetingRoomPersona.sharedRules.contains("严禁 AI 腔"))
+        #expect(MeetingRoomPersona.sharedRules.contains("分点列出"))
+        #expect(MeetingRoomPersona.sharedRules.contains("不要复读同事刚说过的话"))
         #expect(!MeetingRoomPersona.sharedRules.contains("编号列表"))
         
         // Verify Stocks chart ships kinetic inertia scrolling and preserves user zoom on live refreshes
@@ -423,5 +423,136 @@ struct MeetingRoomQualityTests {
             availableBots: [.butler, .translate]
         )
         #expect(planPresentTranslate.mentionedBots == [.translate])
+    }
+
+
+    @Test
+    func parallelFanOutRosterKeepsSpeakerCapsAndGuaranteedReplies() {
+        let candidates = ["a", "b", "c", "d", "e"]
+
+        // Remote standup without explicit all-hands: capped at 3, only the guaranteed prefix must reply.
+        let remote = MeetingTurnFanOut.allHandsSpeakers(
+            candidateBotIDs: candidates,
+            isExplicitAllHands: false,
+            isProgress: false,
+            remoteEnabled: true,
+            guaranteedActiveCount: 2
+        )
+        #expect(remote.map(\.botID) == ["a", "b", "c"])
+        #expect(remote.map(\.mustReply) == [true, true, false])
+
+        // Explicit all-hands lifts the cap; guaranteed replies stay on the first two speakers.
+        let allHands = MeetingTurnFanOut.allHandsSpeakers(
+            candidateBotIDs: candidates,
+            isExplicitAllHands: true,
+            isProgress: false,
+            remoteEnabled: true,
+            guaranteedActiveCount: 2
+        )
+        #expect(allHands.map(\.botID) == candidates)
+        #expect(allHands.map(\.mustReply) == [true, true, false, false, false])
+
+        // Offline chat turn (not a progress check) is still capped at 2.
+        let offline = MeetingTurnFanOut.allHandsSpeakers(
+            candidateBotIDs: candidates,
+            isExplicitAllHands: false,
+            isProgress: false,
+            remoteEnabled: false,
+            guaranteedActiveCount: 0
+        )
+        #expect(offline.map(\.botID) == ["a", "b"])
+        #expect(offline.allSatisfy { !$0.mustReply })
+
+        // Offline progress check has no cap.
+        let offlineProgress = MeetingTurnFanOut.allHandsSpeakers(
+            candidateBotIDs: candidates,
+            isExplicitAllHands: false,
+            isProgress: true,
+            remoteEnabled: false,
+            guaranteedActiveCount: 0
+        )
+        #expect(offlineProgress.map(\.botID) == candidates)
+    }
+
+
+    @Test
+    func parallelFanOutStickerBudgetNeverExceedsTwoPerTurn() {
+        let base = StickerTurnState()
+        let seeds = MeetingTurnFanOut.stickerStates(speakerCount: 4, base: base)
+        #expect(seeds.map(\.stickersUsedInTurn) == [0, 1, 2, 3])
+        // Only the first two speakers in speaking order own a sticker slot.
+        #expect(seeds.map { $0.stickersUsedInTurn < MeetingTurnFanOut.maxStickersPerTurn } == [true, true, false, false])
+
+        // Every speaker that owns a slot spends it: the merged turn total stays at the cap.
+        let finals = seeds.map { seed in
+            let spent = seed.stickersUsedInTurn < MeetingTurnFanOut.maxStickersPerTurn ? 1 : 0
+            return StickerTurnState(
+                stickerOnlyCount: seed.stickerOnlyCount + spent,
+                stickersUsedInTurn: seed.stickersUsedInTurn + spent
+            )
+        }
+        let merged = MeetingTurnFanOut.mergedStickerState(base: base, seeds: seeds, finals: finals)
+        #expect(merged.stickersUsedInTurn == MeetingTurnFanOut.maxStickersPerTurn)
+        #expect(merged.stickerOnlyCount == 2)
+
+        // A turn that already spent one sticker leaves a single slot to the first speaker.
+        let warmBase = StickerTurnState(stickerOnlyCount: 0, stickersUsedInTurn: 1)
+        let warmSeeds = MeetingTurnFanOut.stickerStates(speakerCount: 3, base: warmBase)
+        #expect(warmSeeds.map { $0.stickersUsedInTurn < MeetingTurnFanOut.maxStickersPerTurn } == [true, false, false])
+        let warmFinals = warmSeeds.map { seed in
+            let spent = seed.stickersUsedInTurn < MeetingTurnFanOut.maxStickersPerTurn ? 1 : 0
+            return StickerTurnState(
+                stickerOnlyCount: seed.stickerOnlyCount + spent,
+                stickersUsedInTurn: seed.stickersUsedInTurn + spent
+            )
+        }
+        let warmMerged = MeetingTurnFanOut.mergedStickerState(base: warmBase, seeds: warmSeeds, finals: warmFinals)
+        #expect(warmMerged.stickersUsedInTurn == MeetingTurnFanOut.maxStickersPerTurn)
+
+        // Silent speakers leave the totals untouched.
+        let quietMerged = MeetingTurnFanOut.mergedStickerState(base: base, seeds: seeds, finals: seeds)
+        #expect(quietMerged == base)
+    }
+
+
+    @Test
+    func parallelFanOutRestoresSpeakingOrderForReportsAndMessages() {
+        // Completion order is not speaking order.
+        let outcomes = [
+            MeetingTurnFanOut.Outcome(
+                index: 2,
+                report: MeetingTurnReport(botID: "c", messageID: "m-c", name: "C", text: "第三"),
+                stickerState: StickerTurnState()
+            ),
+            MeetingTurnFanOut.Outcome(
+                index: 0,
+                report: MeetingTurnReport(botID: "a", messageID: "m-a", name: "A", text: "第一"),
+                stickerState: StickerTurnState()
+            ),
+            MeetingTurnFanOut.Outcome(index: 1, report: nil, stickerState: StickerTurnState()),
+        ]
+        let ordered = MeetingTurnFanOut.orderedOutcomes(outcomes)
+        #expect(ordered.map(\.index) == [0, 1, 2])
+        #expect(ordered.compactMap(\.report).map(\.botID) == ["a", "c"])
+
+        let userMessage = MeetingRoomMessage(
+            id: "u-1", role: "user", botID: nil, botName: nil, botHandle: nil, botAccentHex: nil,
+            botRoleLabel: nil, text: "大家说说", status: "done", receipts: [], delegatedFromButler: false, createdAtMs: 0
+        )
+        let botMessage: (String, String) -> MeetingRoomMessage = { id, text in
+            MeetingRoomMessage(
+                id: id, role: "bot", botID: id, botName: id, botHandle: "@\(id)", botAccentHex: "#000000",
+                botRoleLabel: id, text: text, status: "done", receipts: [], delegatedFromButler: false, createdAtMs: 0
+            )
+        }
+        // Parallel turns append placeholders in completion order (c before a).
+        let appended = [userMessage, botMessage("m-c", "第三"), botMessage("m-a", "第一")]
+        let reordered = MeetingTurnFanOut.reorderedMessages(appended, turnMessageIDs: ["m-a", "m-c"])
+        #expect(reordered.map(\.id) == ["u-1", "m-a", "m-c"])
+        #expect(reordered.map(\.text) == ["大家说说", "第一", "第三"])
+
+        // A single turn message needs no reordering, and unknown ids are ignored.
+        #expect(MeetingTurnFanOut.reorderedMessages(appended, turnMessageIDs: ["m-c"]).map(\.id) == ["u-1", "m-c", "m-a"])
+        #expect(MeetingTurnFanOut.reorderedMessages(appended, turnMessageIDs: ["m-missing"]).map(\.id) == ["u-1", "m-c", "m-a"])
     }
 }

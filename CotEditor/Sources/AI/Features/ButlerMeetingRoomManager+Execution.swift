@@ -22,9 +22,153 @@
 import Foundation
 import SQLite3
 
+
+// MARK: - Parallel Turn Fan-Out
+
+/// Sticker counters of one meeting turn.
+///
+/// Passed **by value** into every concurrent bot turn and handed back in its result, so no `inout`
+/// state is ever shared between tasks; the caller merges the deltas back in speaking order.
+nonisolated struct StickerTurnState: Equatable, Sendable {
+
+    var stickerOnlyCount: Int = 0
+    var stickersUsedInTurn: Int = 0
+}
+
+
+/// One bot reply produced inside a turn.
+nonisolated struct MeetingTurnReport: Equatable, Sendable {
+
+    let botID: String
+    let messageID: String
+    let name: String
+    let text: String
+}
+
+
+/// Pure, deterministic rules of the parallel meeting fan-out: who speaks, which speaker owns which
+/// sticker slot, and how results are put back into speaking order.
+nonisolated enum MeetingTurnFanOut {
+
+    /// A bot picked to speak in this turn, in speaking order.
+    struct Speaker: Equatable, Sendable {
+        let botID: String
+        let mustReply: Bool
+    }
+
+    /// One prepared concurrent turn: who speaks, what it may see, and the sticker slots it owns.
+    struct Turn: Sendable {
+        let bot: UnifiedBotDescriptor
+        let context: ButlerMeetingRoomManager.MeetingTurnContext
+        let stickerSeed: StickerTurnState
+    }
+
+    /// What one bot turn produced.
+    struct Result: Sendable {
+        let report: MeetingTurnReport?
+        let stickerState: StickerTurnState
+    }
+
+    /// A finished turn tagged with its speaking position (completion order is not speaking order).
+    struct Outcome: Sendable {
+        let index: Int
+        let report: MeetingTurnReport?
+        let stickerState: StickerTurnState
+    }
+
+    /// Hard per-turn sticker cap shared by every budget decision.
+    static let maxStickersPerTurn = 2
+
+
+    /// Pre-decides the speaking roster of an all-hands turn.
+    ///
+    /// The serial loop used to stop on `reports.count`, which only exists after bots ran. Parallel
+    /// turns must fix the roster up front, so the same caps are applied to the candidate prefix.
+    static func allHandsSpeakers(
+        candidateBotIDs: [String],
+        isExplicitAllHands: Bool,
+        isProgress: Bool,
+        remoteEnabled: Bool,
+        guaranteedActiveCount: Int
+    ) -> [Speaker] {
+        let maxSubordinateSpeakers = isExplicitAllHands ? candidateBotIDs.count : 3
+        let cap: Int
+        if remoteEnabled && !isExplicitAllHands {
+            cap = maxSubordinateSpeakers
+        } else if !remoteEnabled && !isProgress {
+            cap = 2
+        } else {
+            cap = candidateBotIDs.count
+        }
+        return candidateBotIDs.prefix(max(0, cap)).enumerated().map { index, botID in
+            Speaker(botID: botID, mustReply: index < guaranteedActiveCount)
+        }
+    }
+
+
+    /// Reserves sticker slots by speaking order: speaker `i` starts as if the `i` earlier speakers
+    /// had each spent one, so the whole turn can never exceed ``maxStickersPerTurn``.
+    static func stickerStates(
+        speakerCount: Int,
+        base: StickerTurnState,
+        maxStickers: Int = maxStickersPerTurn
+    ) -> [StickerTurnState] {
+        (0..<max(0, speakerCount)).map { index in
+            StickerTurnState(
+                stickerOnlyCount: base.stickerOnlyCount + index,
+                stickersUsedInTurn: base.stickersUsedInTurn + index
+            )
+        }
+    }
+
+
+    /// Folds the per-speaker deltas back into the turn totals, in speaking order.
+    static func mergedStickerState(
+        base: StickerTurnState,
+        seeds: [StickerTurnState],
+        finals: [StickerTurnState]
+    ) -> StickerTurnState {
+        var merged = base
+        for (seed, final) in zip(seeds, finals) {
+            merged.stickerOnlyCount += max(0, final.stickerOnlyCount - seed.stickerOnlyCount)
+            merged.stickersUsedInTurn += max(0, final.stickersUsedInTurn - seed.stickersUsedInTurn)
+        }
+        return merged
+    }
+
+
+    /// Puts finished turns back into speaking order.
+    static func orderedOutcomes(_ outcomes: [Outcome]) -> [Outcome] {
+        outcomes.sorted { $0.index < $1.index }
+    }
+
+
+    /// Re-sorts this turn's bot messages into speaking order (parallel turns append in completion
+    /// order). Messages outside the turn keep their position.
+    static func reorderedMessages(
+        _ messages: [MeetingRoomMessage],
+        turnMessageIDs: [String]
+    ) -> [MeetingRoomMessage] {
+        let turnIDs = Set(turnMessageIDs)
+        guard let anchor = messages.firstIndex(where: { turnIDs.contains($0.id) }) else { return messages }
+        var byID: [String: MeetingRoomMessage] = [:]
+        for message in messages where turnIDs.contains(message.id) {
+            byID[message.id] = message
+        }
+        let ordered = turnMessageIDs.compactMap { byID[$0] }
+        guard ordered.count > 1 else { return messages }
+
+        var rest = messages
+        rest.removeAll { turnIDs.contains($0.id) }
+        rest.insert(contentsOf: ordered, at: min(anchor, rest.count))
+        return rest
+    }
+}
+
+
 extension ButlerMeetingRoomManager {
-    
-    struct MeetingTurnContext {
+
+    struct MeetingTurnContext: Sendable {
         let rawPrompt: String
         let llmPrompt: String
         let currentUserMessageID: String
@@ -39,7 +183,10 @@ extension ButlerMeetingRoomManager {
         let generation: UInt64
         let allowRemoteAI: Bool
         let telemetryMap: [AIBotID: MeetingBotDailyTelemetry]
-        let subordinateReports: [(botID: String, messageID: String, name: String, text: String)]
+        let subordinateReports: [MeetingTurnReport]
+        /// `nil` reads the live room (butler synthesis). Fan-out turns carry a snapshot taken before
+        /// the parallel turn started, so concurrent bots never see each other's in-flight replies.
+        var historySnapshot: [MeetingRoomMessage]? = nil
     }
     
     
@@ -87,30 +234,34 @@ extension ButlerMeetingRoomManager {
         )
         
         let isProgress = MeetingRoomRouter.isProgressCheckIntent(rawPrompt, userSentSticker: userSentSticker)
-        var stickerOnlyCount = 0
-        var stickersUsedInTurn = 0
+        var stickerState = StickerTurnState()
         
         if !customMentions.isEmpty && explicitBuiltIn == nil && plan.mentionedBots.isEmpty {
-            var reports: [(botID: String, messageID: String, name: String, text: String)] = []
-            for bot in customMentions where selectedSet.contains(bot.id) {
-                guard self.activeGeneration == generation, !Task.isCancelled else { return }
-                let ctx = MeetingTurnContext(
-                    rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
-                    userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: isProgress,
-                    isMentioned: true, mustRespond: true, isButlerSynthesis: false, delegatedFromButler: false,
-                    shouldRefresh: false, generation: generation, allowRemoteAI: allowRemoteAI,
-                    telemetryMap: telemetryMap, subordinateReports: reports
-                )
-                if let rep = await self.runUnifiedBotTurn(
+            guard self.activeGeneration == generation, !Task.isCancelled else { return }
+            let bots = customMentions.filter { selectedSet.contains($0.id) }
+            let historySnapshot = self.messages
+            let seeds = MeetingTurnFanOut.stickerStates(speakerCount: bots.count, base: stickerState)
+            let turns = bots.enumerated().map { index, bot in
+                MeetingTurnFanOut.Turn(
                     bot: bot,
-                    context: ctx,
-                    stickerOnlyCount: &stickerOnlyCount,
-                    stickersUsedInTurn: &stickersUsedInTurn,
-                    botStore: botStore
-                ) {
-                    reports.append(rep)
-                }
+                    context: MeetingTurnContext(
+                        rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
+                        userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: isProgress,
+                        isMentioned: true, mustRespond: true, isButlerSynthesis: false, delegatedFromButler: false,
+                        shouldRefresh: false, generation: generation, allowRemoteAI: allowRemoteAI,
+                        telemetryMap: telemetryMap, subordinateReports: [],
+                        historySnapshot: historySnapshot
+                    ),
+                    stickerSeed: seeds[index]
+                )
             }
+            let fanOut = await self.runFanOutBotTurns(
+                turns: turns,
+                base: stickerState,
+                generation: generation,
+                botStore: botStore
+            )
+            stickerState = fanOut.stickerState
             return
         }
         
@@ -129,8 +280,7 @@ extension ButlerMeetingRoomManager {
                     telemetryMap: telemetryMap,
                     generation: generation,
                     allowRemoteAI: allowRemoteAI,
-                    stickerOnlyCount: &stickerOnlyCount,
-                    stickersUsedInTurn: &stickersUsedInTurn,
+                    stickerState: &stickerState,
                     botStore: botStore
                 )
             case .directCallout(let targets, let shouldRefresh):
@@ -149,8 +299,7 @@ extension ButlerMeetingRoomManager {
                     telemetryMap: telemetryMap,
                     generation: generation,
                     allowRemoteAI: allowRemoteAI,
-                    stickerOnlyCount: &stickerOnlyCount,
-                    stickersUsedInTurn: &stickersUsedInTurn,
+                    stickerState: &stickerState,
                     botStore: botStore
                 )
             case .butlerGoverned(let subordinates, let shouldRefresh):
@@ -168,8 +317,7 @@ extension ButlerMeetingRoomManager {
                     telemetryMap: telemetryMap,
                     generation: generation,
                     allowRemoteAI: allowRemoteAI,
-                    stickerOnlyCount: &stickerOnlyCount,
-                    stickersUsedInTurn: &stickersUsedInTurn,
+                    stickerState: &stickerState,
                     botStore: botStore
                 )
         }
@@ -189,8 +337,7 @@ extension ButlerMeetingRoomManager {
         telemetryMap: [AIBotID: MeetingBotDailyTelemetry],
         generation: UInt64,
         allowRemoteAI: Bool,
-        stickerOnlyCount: inout Int,
-        stickersUsedInTurn: inout Int,
+        stickerState: inout StickerTurnState,
         botStore: AIBotStore
     ) async {
         let butlerConfig = botStore.resolvedConfiguration(for: .butler)
@@ -227,32 +374,40 @@ extension ButlerMeetingRoomManager {
             candidateBots = builtInSelected + customSelected
         }
         
-        let maxSubordinateSpeakers = isExplicitAllHands ? candidateBots.count : 3
         let guaranteedActiveCount = (!isProgress && (remoteEnabled || userSentSticker)) ? 2 : 0
-        var reports: [(botID: String, messageID: String, name: String, text: String)] = []
-        
-        for (index, bot) in candidateBots.enumerated() {
-            guard self.activeGeneration == generation, !Task.isCancelled else { return }
-            if remoteEnabled && !isExplicitAllHands && reports.count >= maxSubordinateSpeakers { break }
-            if !remoteEnabled && !isProgress && reports.count >= 2 { break }
-            let mustReply = index < guaranteedActiveCount && reports.count < guaranteedActiveCount
-            let ctx = MeetingTurnContext(
-                rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
-                userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: isProgress,
-                isMentioned: false, mustRespond: mustReply, isButlerSynthesis: false, delegatedFromButler: false,
-                shouldRefresh: false, generation: generation, allowRemoteAI: allowRemoteAI,
-                telemetryMap: telemetryMap, subordinateReports: reports
-            )
-            if let rep = await self.runUnifiedBotTurn(
+        let speakers = MeetingTurnFanOut.allHandsSpeakers(
+            candidateBotIDs: candidateBots.map(\.id),
+            isExplicitAllHands: isExplicitAllHands,
+            isProgress: isProgress,
+            remoteEnabled: remoteEnabled,
+            guaranteedActiveCount: guaranteedActiveCount
+        )
+        let speakingBots = Array(candidateBots.prefix(speakers.count))
+        let historySnapshot = self.messages
+        let seeds = MeetingTurnFanOut.stickerStates(speakerCount: speakers.count, base: stickerState)
+        let turns = zip(speakers, speakingBots).enumerated().map { index, pair in
+            let (speaker, bot) = pair
+            return MeetingTurnFanOut.Turn(
                 bot: bot,
-                context: ctx,
-                stickerOnlyCount: &stickerOnlyCount,
-                stickersUsedInTurn: &stickersUsedInTurn,
-                botStore: botStore
-            ) {
-                reports.append(rep)
-            }
+                context: MeetingTurnContext(
+                    rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
+                    userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: isProgress,
+                    isMentioned: false, mustRespond: speaker.mustReply, isButlerSynthesis: false, delegatedFromButler: false,
+                    shouldRefresh: false, generation: generation, allowRemoteAI: allowRemoteAI,
+                    telemetryMap: telemetryMap, subordinateReports: [],
+                    historySnapshot: historySnapshot
+                ),
+                stickerSeed: seeds[index]
+            )
         }
+        let fanOut = await self.runFanOutBotTurns(
+            turns: turns,
+            base: stickerState,
+            generation: generation,
+            botStore: botStore
+        )
+        stickerState = fanOut.stickerState
+        let reports = fanOut.reports
         
         guard self.activeGeneration == generation, !Task.isCancelled else { return }
         if selectedSet.contains(AIBotID.butler.rawValue),
@@ -269,8 +424,7 @@ extension ButlerMeetingRoomManager {
             _ = await self.runUnifiedBotTurn(
                 bot: butler,
                 context: ctx,
-                stickerOnlyCount: &stickerOnlyCount,
-                stickersUsedInTurn: &stickersUsedInTurn,
+                stickerState: stickerState,
                 botStore: botStore
             )
         }
@@ -292,8 +446,7 @@ extension ButlerMeetingRoomManager {
         telemetryMap: [AIBotID: MeetingBotDailyTelemetry],
         generation: UInt64,
         allowRemoteAI: Bool,
-        stickerOnlyCount: inout Int,
-        stickersUsedInTurn: inout Int,
+        stickerState: inout StickerTurnState,
         botStore: AIBotStore
     ) async {
         var bots: [UnifiedBotDescriptor] = targets.compactMap { bid in
@@ -303,26 +456,30 @@ extension ButlerMeetingRoomManager {
         for c in customMentions where selectedSet.contains(c.id) && !bots.contains(where: { $0.id == c.id }) {
             bots.append(c)
         }
-        var reports: [(botID: String, messageID: String, name: String, text: String)] = []
-        for bot in bots {
-            guard self.activeGeneration == generation, !Task.isCancelled else { return }
-            let ctx = MeetingTurnContext(
-                rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
-                userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: shouldRefresh || isProgress,
-                isMentioned: true, mustRespond: true, isButlerSynthesis: false, delegatedFromButler: false,
-                shouldRefresh: shouldRefresh, generation: generation, allowRemoteAI: allowRemoteAI,
-                telemetryMap: telemetryMap, subordinateReports: reports
-            )
-            if let rep = await self.runUnifiedBotTurn(
+        guard self.activeGeneration == generation, !Task.isCancelled else { return }
+        let historySnapshot = self.messages
+        let seeds = MeetingTurnFanOut.stickerStates(speakerCount: bots.count, base: stickerState)
+        let turns = bots.enumerated().map { index, bot in
+            MeetingTurnFanOut.Turn(
                 bot: bot,
-                context: ctx,
-                stickerOnlyCount: &stickerOnlyCount,
-                stickersUsedInTurn: &stickersUsedInTurn,
-                botStore: botStore
-            ) {
-                reports.append(rep)
-            }
+                context: MeetingTurnContext(
+                    rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
+                    userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: shouldRefresh || isProgress,
+                    isMentioned: true, mustRespond: true, isButlerSynthesis: false, delegatedFromButler: false,
+                    shouldRefresh: shouldRefresh, generation: generation, allowRemoteAI: allowRemoteAI,
+                    telemetryMap: telemetryMap, subordinateReports: [],
+                    historySnapshot: historySnapshot
+                ),
+                stickerSeed: seeds[index]
+            )
         }
+        let fanOut = await self.runFanOutBotTurns(
+            turns: turns,
+            base: stickerState,
+            generation: generation,
+            botStore: botStore
+        )
+        stickerState = fanOut.stickerState
     }
     
     
@@ -340,34 +497,42 @@ extension ButlerMeetingRoomManager {
         telemetryMap: [AIBotID: MeetingBotDailyTelemetry],
         generation: UInt64,
         allowRemoteAI: Bool,
-        stickerOnlyCount: inout Int,
-        stickersUsedInTurn: inout Int,
+        stickerState: inout StickerTurnState,
         botStore: AIBotStore
     ) async {
-        var reports: [(botID: String, messageID: String, name: String, text: String)] = []
         let activeSubordinates = subordinates.filter { selectedSet.contains($0.rawValue) }
         let explicitlyTargeted = activeSubordinates.count <= 3
+        var speakers: [(bot: UnifiedBotDescriptor, mustReply: Bool)] = []
         for bid in activeSubordinates {
-            guard self.activeGeneration == generation, !Task.isCancelled else { return }
             guard let bot = allUnified.first(where: { $0.id == bid.rawValue }) else { continue }
-            let mustReply = plan.mentionedBots.contains(bid) || explicitlyTargeted
-            let ctx = MeetingTurnContext(
-                rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
-                userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: true,
-                isMentioned: mustReply, mustRespond: mustReply, isButlerSynthesis: false, delegatedFromButler: true,
-                shouldRefresh: shouldRefresh, generation: generation, allowRemoteAI: allowRemoteAI,
-                telemetryMap: telemetryMap, subordinateReports: reports
-            )
-            if let rep = await self.runUnifiedBotTurn(
-                bot: bot,
-                context: ctx,
-                stickerOnlyCount: &stickerOnlyCount,
-                stickersUsedInTurn: &stickersUsedInTurn,
-                botStore: botStore
-            ) {
-                reports.append(rep)
-            }
+            speakers.append((bot, plan.mentionedBots.contains(bid) || explicitlyTargeted))
         }
+        guard self.activeGeneration == generation, !Task.isCancelled else { return }
+        let historySnapshot = self.messages
+        let seeds = MeetingTurnFanOut.stickerStates(speakerCount: speakers.count, base: stickerState)
+        let turns = speakers.enumerated().map { index, speaker in
+            MeetingTurnFanOut.Turn(
+                bot: speaker.bot,
+                context: MeetingTurnContext(
+                    rawPrompt: rawPrompt, llmPrompt: llmPrompt, currentUserMessageID: userMessageID,
+                    userSentSticker: userSentSticker, userSticker: userSticker, isProgressCheck: true,
+                    isMentioned: speaker.mustReply, mustRespond: speaker.mustReply, isButlerSynthesis: false, delegatedFromButler: true,
+                    shouldRefresh: shouldRefresh, generation: generation, allowRemoteAI: allowRemoteAI,
+                    telemetryMap: telemetryMap, subordinateReports: [],
+                    historySnapshot: historySnapshot
+                ),
+                stickerSeed: seeds[index]
+            )
+        }
+        let fanOut = await self.runFanOutBotTurns(
+            turns: turns,
+            base: stickerState,
+            generation: generation,
+            botStore: botStore
+        )
+        stickerState = fanOut.stickerState
+        let reports = fanOut.reports
+        
         guard self.activeGeneration == generation, !Task.isCancelled else { return }
         if selectedSet.contains(AIBotID.butler.rawValue),
            let butler = allUnified.first(where: { $0.id == AIBotID.butler.rawValue })
@@ -382,21 +547,82 @@ extension ButlerMeetingRoomManager {
             _ = await self.runUnifiedBotTurn(
                 bot: butler,
                 context: ctx,
-                stickerOnlyCount: &stickerOnlyCount,
-                stickersUsedInTurn: &stickersUsedInTurn,
+                stickerState: stickerState,
                 botStore: botStore
             )
         }
+    }
+
+
+    /// Runs every prepared turn concurrently and hands back the results in speaking order.
+    ///
+    /// The network waits overlap, so the wall clock of one round is the slowest single bot instead
+    /// of the sum of all of them; state stays on the main actor and is merged after the group.
+    private func runFanOutBotTurns(
+        turns: [MeetingTurnFanOut.Turn],
+        base: StickerTurnState,
+        generation: UInt64,
+        botStore: AIBotStore
+    ) async -> (reports: [MeetingTurnReport], stickerState: StickerTurnState) {
+        guard !turns.isEmpty else { return ([], base) }
+
+        var outcomes: [MeetingTurnFanOut.Outcome] = []
+        await withTaskGroup(of: MeetingTurnFanOut.Outcome.self) { group in
+            for (index, turn) in turns.enumerated() {
+                group.addTask { @MainActor in
+                    guard self.activeGeneration == generation, !Task.isCancelled else {
+                        return MeetingTurnFanOut.Outcome(index: index, report: nil, stickerState: turn.stickerSeed)
+                    }
+                    let result = await self.runUnifiedBotTurn(
+                        bot: turn.bot,
+                        context: turn.context,
+                        stickerState: turn.stickerSeed,
+                        botStore: botStore
+                    )
+                    return MeetingTurnFanOut.Outcome(
+                        index: index,
+                        report: result.report,
+                        stickerState: result.stickerState
+                    )
+                }
+            }
+            for await outcome in group {
+                outcomes.append(outcome)
+            }
+        }
+
+        let ordered = MeetingTurnFanOut.orderedOutcomes(outcomes)
+        let reports = ordered.compactMap(\.report)
+        let merged = MeetingTurnFanOut.mergedStickerState(
+            base: base,
+            seeds: turns.map(\.stickerSeed),
+            finals: ordered.map(\.stickerState)
+        )
+        if self.activeGeneration == generation {
+            self.applyTurnMessageOrder(turnMessageIDs: reports.map(\.messageID))
+        }
+        return (reports, merged)
+    }
+
+
+    /// Restores speaking order for this turn's bot messages after parallel turns appended them in
+    /// completion order.
+    private func applyTurnMessageOrder(turnMessageIDs: [String]) {
+        let reordered = MeetingTurnFanOut.reorderedMessages(self.messages, turnMessageIDs: turnMessageIDs)
+        guard reordered != self.messages else { return }
+        self.messages = reordered
+        self.persistActiveMessages()
+        self.revision &+= 1
     }
     
     
     private func runUnifiedBotTurn(
         bot: UnifiedBotDescriptor,
         context: MeetingTurnContext,
-        stickerOnlyCount: inout Int,
-        stickersUsedInTurn: inout Int,
+        stickerState: StickerTurnState,
         botStore: AIBotStore
-    ) async -> (botID: String, messageID: String, name: String, text: String)? {
+    ) async -> MeetingTurnFanOut.Result {
+        var state = stickerState
         let builtIn = bot.builtInID
         var receipts: [String] = []
         if context.shouldRefresh, let builtIn, let receipt = self.executeBotRefreshAction(for: builtIn) {
@@ -410,7 +636,7 @@ extension ButlerMeetingRoomManager {
         let canCallRemote = context.allowRemoteAI && config.isUsable
         
         if !canCallRemote && !context.isMentioned && !context.mustRespond && !context.isButlerSynthesis && !(telemetry?.hasTodayActivity ?? false) && receipts.isEmpty {
-            return nil
+            return MeetingTurnFanOut.Result(report: nil, stickerState: state)
         }
         
         let avatarRev = botStore.avatarRevision &+ botStore.customBotsRevision
@@ -442,7 +668,7 @@ extension ButlerMeetingRoomManager {
         let candidates = self.stickerCandidatesForTurn(
             bot: bot,
             context: context,
-            stickersUsedInTurn: stickersUsedInTurn
+            stickersUsedInTurn: state.stickersUsedInTurn
         )
         let allowStickerOnly = !context.isProgressCheck && !context.shouldRefresh && receipts.isEmpty && !context.isButlerSynthesis
         let rawReply = await self.generateUnifiedBotReply(
@@ -458,7 +684,7 @@ extension ButlerMeetingRoomManager {
         )
         guard self.activeGeneration == context.generation else {
             self.botStatuses[bot.id] = "idle"
-            return nil
+            return MeetingTurnFanOut.Result(report: nil, stickerState: state)
         }
         
         if !context.isMentioned && !context.mustRespond && MeetingRoomPersona.isPass(rawReply) {
@@ -471,10 +697,10 @@ extension ButlerMeetingRoomManager {
                 self.botStatuses[bot.id] = "idle"
                 self.revision &+= 1
             }
-            return nil
+            return MeetingTurnFanOut.Result(report: nil, stickerState: state)
         }
         
-        return await self.finalizeBotReplyMessage(
+        let report = await self.finalizeBotReplyMessage(
             msgID: msgID,
             rawReply: rawReply,
             bot: bot,
@@ -482,10 +708,10 @@ extension ButlerMeetingRoomManager {
             makeCompletedMessage: { makeMessage($0, "done") },
             candidates: candidates,
             allowStickerOnly: allowStickerOnly,
-            stickerOnlyCount: &stickerOnlyCount,
-            stickersUsedInTurn: &stickersUsedInTurn,
+            stickerState: &state,
             botStore: botStore
         )
+        return MeetingTurnFanOut.Result(report: report, stickerState: state)
     }
     
     
@@ -494,7 +720,7 @@ extension ButlerMeetingRoomManager {
         context: MeetingTurnContext,
         stickersUsedInTurn: Int
     ) -> [StickerAsset] {
-        let maxStickers = 2
+        let maxStickers = MeetingTurnFanOut.maxStickersPerTurn
         guard stickersUsedInTurn < maxStickers else { return [] }
         let lastFromThisBot = self.messages.last { $0.role == "bot" && $0.botID == bot.id && $0.status == "done" }
         if !context.userSentSticker, lastFromThisBot?.stickerID != nil {
@@ -537,17 +763,16 @@ extension ButlerMeetingRoomManager {
         makeCompletedMessage: (String) -> MeetingRoomMessage,
         candidates: [StickerAsset],
         allowStickerOnly: Bool,
-        stickerOnlyCount: inout Int,
-        stickersUsedInTurn: inout Int,
+        stickerState: inout StickerTurnState,
         botStore: AIBotStore
-    ) async -> (botID: String, messageID: String, name: String, text: String)? {
-        let maxStickers = 2
-        let allowStickerBudget = stickersUsedInTurn < maxStickers
+    ) async -> MeetingTurnReport? {
+        let maxStickers = MeetingTurnFanOut.maxStickersPerTurn
+        let allowStickerBudget = stickerState.stickersUsedInTurn < maxStickers
         let parsed = BotReplyDirectiveParser.parse(
             raw: rawReply,
             allowedStickerIDs: allowStickerBudget ? Set(candidates.map(\.id)) : [],
             allowStickerOnly: allowStickerOnly,
-            stickerOnlyCountInTurn: stickerOnlyCount,
+            stickerOnlyCountInTurn: stickerState.stickerOnlyCount,
             allowOnlineSearch: allowStickerBudget && OnlineStickerSearchService.isAutoExpansionEnabled
         )
         var resolvedSticker = allowStickerBudget
@@ -570,8 +795,8 @@ extension ButlerMeetingRoomManager {
         }
         if let resolvedSticker {
             CotStickerLibraryStore.shared.recordUse(id: resolvedSticker.id)
-            stickersUsedInTurn += 1
-            if parsed.text.isEmpty { stickerOnlyCount += 1 }
+            stickerState.stickersUsedInTurn += 1
+            if parsed.text.isEmpty { stickerState.stickerOnlyCount += 1 }
         }
         
         var finalText = parsed.text
@@ -615,7 +840,12 @@ extension ButlerMeetingRoomManager {
         self.botStatuses[bot.id] = "idle"
         self.persistActiveMessages()
         self.revision &+= 1
-        return (bot.id, msgID, bot.name, finalText.isEmpty ? (resolvedSticker?.searchableSummary ?? "[表情包]") : finalText)
+        return MeetingTurnReport(
+            botID: bot.id,
+            messageID: msgID,
+            name: bot.name,
+            text: finalText.isEmpty ? (resolvedSticker?.searchableSummary ?? "[表情包]") : finalText
+        )
     }
     
     
@@ -661,7 +891,11 @@ extension ButlerMeetingRoomManager {
         for rep in context.subordinateReports {
             excludedIDs.insert(rep.messageID)
         }
-        let recentChat = self.recentGroupChatContext(excludingMessageIDs: excludedIDs, limit: 10)
+        let recentChat = self.recentGroupChatContext(
+            excludingMessageIDs: excludedIDs,
+            limit: 10,
+            snapshot: context.historySnapshot
+        )
         var contextLines = ["【用户刚发的内容（最优先回应）】\(context.llmPrompt)"]
         if !evidence.isEmpty && context.isProgressCheck {
             contextLines.append("【今日真实工作记录（站在用户视角挑关键进展、风险或下一步用大白话讲清，绝不要提系统临时趣味名）】\n\(evidence)")
@@ -749,8 +983,12 @@ extension ButlerMeetingRoomManager {
     }
     
     
-    private func recentGroupChatContext(excludingMessageIDs: Set<String>, limit: Int) -> String {
-        let history = self.messages
+    private func recentGroupChatContext(
+        excludingMessageIDs: Set<String>,
+        limit: Int,
+        snapshot: [MeetingRoomMessage]? = nil
+    ) -> String {
+        let history = (snapshot ?? self.messages)
             .filter { !excludingMessageIDs.contains($0.id) && (!$0.text.isEmpty || $0.stickerCaption != nil) }
             .suffix(limit)
         return history.map { msg in
