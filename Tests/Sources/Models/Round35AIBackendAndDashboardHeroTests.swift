@@ -905,6 +905,14 @@ struct Round35AIBackendAndDashboardHeroTests {
             if ctype in ("set_model", "set_thinking_level", "new_session", "get_state", "abort"):
                 emit({"type": "response", "id": cid, "command": ctype, "success": True})
                 return
+            if ctype == "negotiate_protocol":
+                emit({"type": "response", "id": cid, "command": ctype, "success": True,
+                      "data": {"protocolVersion": cmd.get("protocolVersion")}})
+                return
+            if ctype == "set_subagent_subscription":
+                emit({"type": "response", "id": cid, "command": ctype, "success": True,
+                      "data": {"level": cmd.get("level")}})
+                return
             if ctype != "prompt":
                 return
             emit({"type": "response", "id": cid, "command": "prompt", "success": True})
@@ -2380,5 +2388,437 @@ struct Round35AIBackendAndDashboardHeroTests {
         // The termination path reaps through the handle, not through `PiRPCRuntime.shared`.
         await kernel.shutdownHarnessForTermination()
         #expect(await stub.shutdownCount == 1)
+    }
+
+
+    // MARK: omp Wire Features (chunked transport, subagent frames, approval dialogs)
+
+    /// Builds one `rpc_chunk` frame for `payload` exactly the way omp slices it.
+    private func chunkFrame(chunkID: String, index: Int, count: Int, byteLength: Int, slice: Data) -> [String: Any] {
+        [
+            "type": "rpc_chunk",
+            "chunkId": chunkID,
+            "index": index,
+            "count": count,
+            "byteLength": byteLength,
+            "data": slice.base64EncodedString(),
+        ]
+    }
+
+
+    @Test func ompChunkReassemblerRebuildsOversizedFramesAndDropsMalformedSequences() throws {
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "type": "message_update",
+            "assistantMessageEvent": ["type": "text_end", "contentIndex": 0, "content": "CHUNKED"],
+        ])
+        let cut = payload.count / 2
+        var reassembler = PiRPCChunkReassembler()
+
+        // A well-formed sequence is buffered until its last slice, then yields the frame it carries.
+        #expect(!reassembler.hasPendingSequence)
+        let first = reassembler.consume(self.chunkFrame(
+            chunkID: "rpc-1", index: 0, count: 2, byteLength: payload.count, slice: payload.subdata(in: 0..<cut)
+        ))
+        guard case .incomplete = first else { return #expect(Bool(false), "first slice must stay buffered") }
+        #expect(reassembler.hasPendingSequence)
+        let second = reassembler.consume(self.chunkFrame(
+            chunkID: "rpc-1", index: 1, count: 2, byteLength: payload.count, slice: payload.subdata(in: cut..<payload.count)
+        ))
+        guard case .frame(let rebuilt) = second else { return #expect(Bool(false), "last slice must yield the frame") }
+        #expect((rebuilt["assistantMessageEvent"] as? [String: Any])?["content"] as? String == "CHUNKED")
+        #expect(!reassembler.hasPendingSequence)
+
+        // Non-chunk frames pass straight through.
+        guard case .notChunk = reassembler.consume(["type": "ready"]) else { return #expect(Bool(false)) }
+
+        // The legacy `id` / `total` shape carries no sequence identity and is dropped instead of guessed at.
+        guard case .invalid = reassembler.consume(["type": "rpc_chunk", "id": "chunk-1", "index": 0, "total": 1, "data": "{}"])
+        else { return #expect(Bool(false), "a chunk without chunkId/count/byteLength is malformed") }
+
+        // Out-of-order slices, a mismatched identity, and a wrong declared length never produce a frame.
+        var ordered = PiRPCChunkReassembler()
+        guard case .invalid = ordered.consume(self.chunkFrame(
+            chunkID: "rpc-2", index: 1, count: 2, byteLength: payload.count, slice: payload.subdata(in: cut..<payload.count)
+        )) else { return #expect(Bool(false), "a sequence must start at index 0") }
+
+        var mismatched = PiRPCChunkReassembler()
+        _ = mismatched.consume(self.chunkFrame(
+            chunkID: "rpc-3", index: 0, count: 2, byteLength: payload.count, slice: payload.subdata(in: 0..<cut)
+        ))
+        guard case .invalid = mismatched.consume(self.chunkFrame(
+            chunkID: "rpc-other", index: 1, count: 2, byteLength: payload.count, slice: payload.subdata(in: cut..<payload.count)
+        )) else { return #expect(Bool(false), "a foreign chunkId must not continue a sequence") }
+
+        var short = PiRPCChunkReassembler()
+        _ = short.consume(self.chunkFrame(
+            chunkID: "rpc-4", index: 0, count: 2, byteLength: payload.count + 8, slice: payload.subdata(in: 0..<cut)
+        ))
+        guard case .invalid = short.consume(self.chunkFrame(
+            chunkID: "rpc-4", index: 1, count: 2, byteLength: payload.count + 8, slice: payload.subdata(in: cut..<payload.count)
+        )) else { return #expect(Bool(false), "a short sequence must not be decoded") }
+
+        // A payload that is not base64 is rejected before anything is buffered.
+        var notBase64 = PiRPCChunkReassembler()
+        guard case .invalid = notBase64.consume([
+            "type": "rpc_chunk", "chunkId": "rpc-5", "index": 0, "count": 2, "byteLength": 16, "data": "not base64!!",
+        ]) else { return #expect(Bool(false)) }
+    }
+
+
+    @Test func ompTransportNegotiatesChunkedProtocolOnlyWhenReadyAdvertisesIt() {
+        let advertised: [String: Any] = [
+            "type": "ready",
+            "protocolVersion": 1,
+            "supportedProtocolVersions": [1, 2],
+            "maxFrameBytes": PiRPCTransport.defaultMaxFrameBytes,
+            "maxReassembledFrameBytes": PiRPCTransport.defaultMaxReassembledFrameBytes,
+        ]
+        #expect(PiRPCTransport.negotiatedVersion(readyFrame: advertised) == 2)
+        #expect(PiRPCTransport.negotiatedVersion(
+            supportedProtocolVersions: [1, 2],
+            maxFrameBytes: PiRPCTransport.defaultMaxFrameBytes,
+            maxReassembledFrameBytes: PiRPCTransport.defaultMaxReassembledFrameBytes
+        ) == 2)
+
+        // Version 1 only, missing transport fields, or a reassembly ceiling below the frame ceiling: no negotiation.
+        var v1Only = advertised
+        v1Only["supportedProtocolVersions"] = [1]
+        #expect(PiRPCTransport.negotiatedVersion(readyFrame: v1Only) == nil)
+        var noTransport = advertised
+        noTransport["maxFrameBytes"] = nil
+        noTransport["maxReassembledFrameBytes"] = nil
+        #expect(PiRPCTransport.negotiatedVersion(readyFrame: noTransport) == nil)
+        #expect(PiRPCTransport.negotiatedVersion(readyFrame: ["type": "agent_start"]) == nil)
+        #expect(PiRPCTransport.negotiatedVersion(
+            supportedProtocolVersions: [],
+            maxFrameBytes: nil,
+            maxReassembledFrameBytes: nil
+        ) == nil)
+
+        // Only omp speaks this dialect; pi never negotiates and never subscribes to subagent frames.
+        #expect(PiHarnessDialect.omp.protocolNegotiationCommand == "negotiate_protocol")
+        #expect(PiHarnessDialect.pi.protocolNegotiationCommand == nil)
+        #expect(PiHarnessDialect.omp.subagentSubscriptionLevel == "progress")
+        #expect(PiHarnessDialect.pi.subagentSubscriptionLevel == nil)
+    }
+
+
+    @Test func ompSubagentFramesMapOntoExistingStreamEvents() {
+        let started = PiSubagentFrame.streamEvent(frame: [
+            "type": "subagent_lifecycle",
+            "payload": ["id": "OkReply", "agent": "task", "status": "started", "index": 0, "agentSource": "bundled"],
+        ], nowMs: 1234)
+        guard case .toolStart(let id, let name, _, _, let startedAtMs) = started else {
+            return #expect(Bool(false), "a started subagent must open a tool step")
+        }
+        #expect(id == "subagent:OkReply")
+        #expect(name == "task")
+        #expect(startedAtMs == 1234)
+
+        let progress = PiSubagentFrame.streamEvent(frame: [
+            "type": "subagent_progress",
+            "payload": [
+                "index": 0,
+                "agent": "task",
+                "progress": ["id": "OkReply", "status": "running", "recentOutput": ["half done"]],
+            ],
+        ], nowMs: 2000)
+        guard case .toolUpdate(let progressID, let preview) = progress else {
+            return #expect(Bool(false), "progress must update the subagent step")
+        }
+        #expect(progressID == "subagent:OkReply")
+        #expect(preview.contains("half done"))
+
+        let completed = PiSubagentFrame.streamEvent(frame: [
+            "type": "subagent_lifecycle",
+            "payload": ["id": "OkReply", "agent": "task", "status": "completed", "index": 0],
+        ], nowMs: 3000)
+        guard case .toolEnd(_, _, let isError, _, _) = completed else {
+            return #expect(Bool(false), "a finished subagent must close its step")
+        }
+        #expect(!isError)
+
+        let failed = PiSubagentFrame.streamEvent(frame: [
+            "type": "subagent_lifecycle",
+            "payload": ["id": "OkReply", "agent": "task", "status": "failed", "index": 0],
+        ], nowMs: 3000)
+        guard case .toolEnd(_, _, let failedIsError, _, _) = failed else {
+            return #expect(Bool(false))
+        }
+        #expect(failedIsError)
+
+        // Raw session events and payloads without an id carry nothing the host shows.
+        #expect(PiSubagentFrame.streamEvent(frame: [
+            "type": "subagent_event",
+            "payload": ["id": "OkReply", "event": ["type": "agent_start"]],
+        ], nowMs: 1) == nil)
+        #expect(PiSubagentFrame.streamEvent(frame: ["type": "subagent_lifecycle", "payload": ["status": "started"]], nowMs: 1) == nil)
+        #expect(PiSubagentFrame.streamEvent(frame: ["type": "agent_start"], nowMs: 1) == nil)
+    }
+
+
+    @Test func ompToolApprovalDialogsAreRecognisedAndNeverTreatedAsQuestions() {
+        // The measured omp approval prompt: `select` titled `Allow tool: …` with Approve / Deny options.
+        #expect(PiHarnessDialect.omp.isToolApprovalDialog(
+            title: "Allow tool: bash\nCommand: echo probe-approval-marker",
+            options: ["Approve", "Approve bash for this session", "Deny"]
+        ))
+        #expect(PiHarnessDialect.omp.isToolApprovalDialog(title: "  Allow tool: write ", options: []))
+        // An `ask_user` question keeps its normal route.
+        #expect(!PiHarnessDialect.omp.isToolApprovalDialog(title: "Q_OMP", options: ["YES_OMP", "NO_OMP"]))
+        // pi runs with `--no-approve` and never raises one.
+        #expect(!PiHarnessDialect.pi.isToolApprovalDialog(title: "Allow tool: bash", options: ["Approve", "Deny"]))
+    }
+
+
+    @Test func discoverPiBinaryKeepsItsCandidateOrderWhileOmpMirrorsIt() {
+        let home = "/tmp/fake-home"
+        var probed: [String] = []
+        let pi = PiKernelManager.discoverHarnessBinary(
+            executableName: "pi",
+            miseInstallDirectoryName: "npm-earendil-works-pi-coding-agent",
+            miseDirectoryFilter: "pi",
+            home: home,
+            pathEnvironment: "/opt/bin:/usr/bin",
+            isExecutable: { path in
+                probed.append(path)
+                return false
+            }
+        )
+        #expect(pi == nil)
+        // The pi candidate list is byte-identical to the pre-merge implementation, in the same order.
+        #expect(probed == [
+            "\(home)/.pi/bin/pi",
+            "\(home)/.local/bin/pi",
+            "\(home)/.local/share/mise/shims/pi",
+            "\(home)/.local/share/mise/installs/npm-earendil-works-pi-coding-agent/latest/bin/pi",
+            "\(home)/.bun/bin/pi",
+            "\(home)/.volta/bin/pi",
+            "\(home)/.nix-profile/bin/pi",
+            "\(home)/.npm-global/bin/pi",
+            "/opt/homebrew/bin/pi",
+            "/usr/local/bin/pi",
+            "/opt/bin/pi",
+            "/usr/bin/pi",
+        ])
+
+        // The first executable candidate wins, and an executable override wins over all of them.
+        #expect(PiKernelManager.discoverHarnessBinary(
+            executableName: "pi",
+            miseInstallDirectoryName: "npm-earendil-works-pi-coding-agent",
+            miseDirectoryFilter: "pi",
+            home: home,
+            pathEnvironment: nil,
+            isExecutable: { $0 == "\(home)/.local/bin/pi" || $0 == "\(home)/.bun/bin/pi" }
+        ) == "\(home)/.local/bin/pi")
+        #expect(PiKernelManager.discoverHarnessBinary(
+            executableName: "pi",
+            miseInstallDirectoryName: "npm-earendil-works-pi-coding-agent",
+            miseDirectoryFilter: "pi",
+            customOverride: " /custom/pi ",
+            home: home,
+            pathEnvironment: nil,
+            isExecutable: { $0 == "/custom/pi" || $0 == "\(home)/.pi/bin/pi" }
+        ) == "/custom/pi")
+        // A non-executable override falls through to the candidate list.
+        #expect(PiKernelManager.discoverHarnessBinary(
+            executableName: "pi",
+            miseInstallDirectoryName: "npm-earendil-works-pi-coding-agent",
+            miseDirectoryFilter: "pi",
+            customOverride: "/custom/pi",
+            home: home,
+            pathEnvironment: nil,
+            isExecutable: { $0 == "\(home)/.pi/bin/pi" }
+        ) == "\(home)/.pi/bin/pi")
+
+        // omp probes only `omp` paths, with its own mise install directory.
+        var ompProbed: [String] = []
+        #expect(PiKernelManager.discoverHarnessBinary(
+            executableName: "omp",
+            miseInstallDirectoryName: "npm-oh-my-pi-pi-coding-agent",
+            miseDirectoryFilter: "omp",
+            home: home,
+            pathEnvironment: nil,
+            isExecutable: { path in
+                ompProbed.append(path)
+                return false
+            }
+        ) == nil)
+        #expect(ompProbed.first == "\(home)/.omp/bin/omp")
+        #expect(ompProbed.contains("\(home)/.local/share/mise/installs/npm-oh-my-pi-pi-coding-agent/latest/bin/omp"))
+        #expect(!ompProbed.contains { $0.hasSuffix("/pi") })
+
+        // Both public entry points still resolve through the shared implementation.
+        #expect(PiKernelManager.discoverPiBinary(customOverride: nil) == PiKernelManager.discoverHarnessBinary(
+            executableName: "pi",
+            miseInstallDirectoryName: "npm-earendil-works-pi-coding-agent",
+            miseDirectoryFilter: "pi",
+            customOverride: nil
+        ))
+        #expect(PiKernelManager.discoverOmpBinary(customOverride: nil) == PiKernelManager.discoverHarnessBinary(
+            executableName: "omp",
+            miseInstallDirectoryName: "npm-oh-my-pi-pi-coding-agent",
+            miseDirectoryFilter: "omp",
+            customOverride: nil
+        ))
+    }
+
+
+    /// Mock `omp --mode rpc` daemon answering the wire features of this cut: it logs every command, negotiates
+    /// protocol 2, raises one tool-approval dialog, forwards subagent frames, and delivers its final text and
+    /// `prompt_result` only as `rpc_chunk` slices.
+    private func writeMockOmpWireFeatureScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-omp-wire-rpc.py")
+        let script = """
+        #!/usr/bin/env python3
+        import base64, json, os, sys, threading, time
+
+        args = sys.argv[1:]
+        HERE = os.path.dirname(os.path.abspath(__file__))
+        session_dir = ""
+        for i, a in enumerate(args):
+            if a == "--session-dir" and i + 1 < len(args):
+                session_dir = args[i + 1]
+        TAG = os.path.basename(session_dir.rstrip("/")) or "main"
+        LOG = os.path.join(HERE, "cmds-" + TAG + ".log")
+        lock = threading.Lock()
+        pending = {}
+
+        def emit(obj):
+            with lock:
+                sys.stdout.write(json.dumps(obj) + "\\n")
+                sys.stdout.flush()
+
+        def log_cmd(raw):
+            with lock:
+                with open(LOG, "a") as fh:
+                    fh.write(raw + "\\n")
+
+        def emit_chunked(obj, chunk_id):
+            payload = json.dumps(obj).encode("utf-8")
+            cut = len(payload) // 2
+            slices = [payload[:cut], payload[cut:]]
+            for index, part in enumerate(slices):
+                emit({"type": "rpc_chunk", "chunkId": chunk_id, "index": index, "count": len(slices),
+                      "byteLength": len(payload), "data": base64.b64encode(part).decode("ascii")})
+
+        def handle_prompt(cmd):
+            cid = cmd.get("id")
+            pending["prompt_id"] = cid
+            emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+            emit({"type": "agent_start"})
+            emit({"type": "turn_start"})
+            # A tool-approval prompt shares the dialog channel with questions; the host must deny it.
+            emit({"type": "tool_execution_start", "toolCallId": "tc-approve-1", "toolName": "bash",
+                  "args": {"command": "echo probe-approval-marker"}})
+            emit({"type": "extension_ui_request", "id": "omp-approve-1", "method": "select",
+                  "title": "Allow tool: bash\\nCommand: echo probe-approval-marker",
+                  "options": ["Approve", "Approve bash for this session", "Deny"]})
+            emit({"type": "subagent_lifecycle", "payload": {"id": "OkReply", "agent": "task", "status": "started", "index": 0}})
+            emit({"type": "subagent_progress", "payload": {"index": 0, "agent": "task",
+                  "progress": {"id": "OkReply", "status": "running", "recentOutput": ["half done"]}}})
+            emit({"type": "subagent_lifecycle", "payload": {"id": "OkReply", "agent": "task", "status": "completed", "index": 0}})
+            # A malformed chunk in the middle of the stream must not break the turn.
+            emit({"type": "rpc_chunk", "id": "legacy-1", "index": 0, "total": 1, "data": "{}"})
+            emit_chunked({"type": "message_update", "assistantMessageEvent": {"type": "text_end", "contentIndex": 0,
+                           "content": "CHUNKED_OK"}}, "rpc-text")
+            emit({"type": "agent_end", "messages": [], "isTerminal": True, "yielded": True})
+            emit_chunked({"type": "prompt_result", "id": cid, "agentInvoked": True, "status": "completed",
+                          "sessionSettled": True}, "rpc-settle")
+            emit({"type": "session_settled"})
+
+        def handle(cmd):
+            ctype = cmd.get("type")
+            if ctype == "prompt":
+                threading.Thread(target=handle_prompt, args=(cmd,), daemon=True).start()
+                return
+            if ctype == "get_available_models":
+                emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True,
+                      "data": {"models": [{"id": "mock-model", "provider": "mock-provider"}]}})
+                return
+            if ctype == "negotiate_protocol":
+                emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True,
+                      "data": {"protocolVersion": cmd.get("protocolVersion")}})
+                return
+            if ctype == "set_subagent_subscription":
+                emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True,
+                      "data": {"level": cmd.get("level")}})
+                return
+            emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True})
+
+        emit({"type": "ready", "protocolVersion": 1, "supportedProtocolVersions": [1, 2],
+              "maxFrameBytes": 1048576, "maxReassembledFrameBytes": 67108864})
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            log_cmd(raw)
+            try:
+                cmd = json.loads(raw)
+            except Exception:
+                continue
+            handle(cmd)
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
+
+
+    /// Captures every stream event of one turn (the shared needs-you recorder keeps questions only).
+    private final class WireEventRecorder: @unchecked Sendable {
+
+        private let lock = NSLock()
+        private var recorded: [PiAgentStreamEvent] = []
+
+        func record(_ event: PiAgentStreamEvent) {
+            self.lock.lock()
+            self.recorded.append(event)
+            self.lock.unlock()
+        }
+
+        var events: [PiAgentStreamEvent] {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.recorded
+        }
+    }
+
+
+    @Test func ompDaemonNegotiatesChunksForwardsSubagentsAndDeniesApprovalDialogs() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpWireFeatureScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        let recorder = WireEventRecorder()
+        let result = try await runtime.runTurn(
+            self.makeOmpNeedsYouRequest(mockOmp: mockOmp, agentDir: agentDir, tempDir: tempDir, userPrompt: "WIRE")
+        ) { event in recorder.record(event) }
+
+        // The final text and the settle signal both arrived as `rpc_chunk` slices and were reassembled.
+        #expect(result.text == "CHUNKED_OK")
+
+        // Subagent existence and status surface as existing tool-step events.
+        let events = recorder.events
+        #expect(events.contains { if case .toolStart(let id, _, _, _, _) = $0 { return id == "subagent:OkReply" } else { return false } })
+        #expect(events.contains { if case .toolUpdate(let id, let preview) = $0 { return id == "subagent:OkReply" && preview.contains("half done") } else { return false } })
+        #expect(events.contains { if case .toolEnd(let id, _, let isError, _, _) = $0 { return id == "subagent:OkReply" && !isError } else { return false } })
+
+        // The approval dialog never became a host question, and it was denied explicitly.
+        #expect(!events.contains { if case .needsYou = $0 { return true } else { return false } })
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(log.contains("\"id\":\"omp-approve-1\""))
+        #expect(log.contains("\"cancelled\":true"))
+        #expect(!log.contains("\"value\":\"Approve\""))
+
+        // The daemon was moved onto chunked transport and subscribed to subagent progress.
+        #expect(log.contains("\"type\":\"negotiate_protocol\""))
+        #expect(log.contains("\"protocolVersion\":2"))
+        #expect(log.contains("\"type\":\"set_subagent_subscription\""))
+        #expect(log.contains("\"level\":\"progress\""))
     }
 }

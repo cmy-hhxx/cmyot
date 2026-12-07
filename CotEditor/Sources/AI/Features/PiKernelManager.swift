@@ -130,6 +130,290 @@ protocol AgentHarnessSession: Sendable {
 }
 
 
+/// Transport-level facts of the omp RPC wire (`packages/coding-agent/src/modes/rpc/rpc-frame.ts`).
+///
+/// omp writes every frame as one JSON line. A frame larger than `maxFrameBytes` is only split into
+/// `rpc_chunk` frames once the connection speaks protocol version 2; on version 1 an oversized frame is
+/// truncated instead and may end as `rpc_frame_error`. Everything here is pure and unit-testable.
+nonisolated enum PiRPCTransport {
+
+    /// Frame carrying one base64 slice of an oversized frame.
+    static let chunkEventName = "rpc_chunk"
+
+    /// Frame omp writes when it cannot fit a frame into the transport at all.
+    static let frameErrorEventName = "rpc_frame_error"
+
+    /// Command switching the connection to a protocol version `ready` advertised.
+    static let negotiationCommandName = "negotiate_protocol"
+
+    /// Protocol version that enables `rpc_chunk` reassembly.
+    static let chunkedProtocolVersion = 2
+
+    /// Intact-frame ceiling omp reports in `ready` (1 MiB).
+    static let defaultMaxFrameBytes = 1 << 20
+
+    /// Reassembled-frame ceiling omp reports in `ready` (64 MiB).
+    static let defaultMaxReassembledFrameBytes = 64 << 20
+
+    /// Largest decoded payload one chunk may carry (256 KiB).
+    static let chunkPayloadBytes = 256 << 10
+
+    /// Longest `chunkId` omp accepts.
+    static let maxChunkIDLength = 128
+
+    /// Version this host negotiates for a `ready` frame, or `nil` when the daemon does not offer chunked
+    /// transport (no negotiation is attempted, and oversized frames stay truncated by the daemon).
+    static func negotiatedVersion(readyFrame: [String: Any]) -> Int? {
+        guard (readyFrame["type"] as? String) == "ready" else { return nil }
+        return Self.negotiatedVersion(
+            supportedProtocolVersions: readyFrame["supportedProtocolVersions"] as? [Int] ?? [],
+            maxFrameBytes: readyFrame["maxFrameBytes"] as? Int,
+            maxReassembledFrameBytes: readyFrame["maxReassembledFrameBytes"] as? Int
+        )
+    }
+
+    /// Same decision from the values a daemon recorded during its handshake.
+    static func negotiatedVersion(
+        supportedProtocolVersions: [Int],
+        maxFrameBytes: Int?,
+        maxReassembledFrameBytes: Int?
+    ) -> Int? {
+        guard supportedProtocolVersions.contains(Self.chunkedProtocolVersion),
+              let maxFrameBytes, maxFrameBytes > 0,
+              let maxReassembledFrameBytes, maxReassembledFrameBytes >= maxFrameBytes
+        else { return nil }
+        return Self.chunkedProtocolVersion
+    }
+}
+
+
+/// Reassembles omp `rpc_chunk` sequences into the frame they carry.
+///
+/// One sequence is in flight at a time: chunks arrive strictly in `index` order and share `chunkId`,
+/// `count`, and the declared total `byteLength`. Anything else is a protocol violation — the pending
+/// sequence is dropped rather than guessed at, so a malformed stream can never yield a wrong frame.
+nonisolated struct PiRPCChunkReassembler {
+
+    /// What one frame means to the caller.
+    enum Outcome: Sendable {
+        /// Not a chunk frame; the caller keeps decoding it.
+        case notChunk
+        /// Buffered; the sequence is still incomplete.
+        case incomplete
+        /// The sequence completed and carries this frame.
+        case frame([String: Any])
+        /// Malformed sequence; the pending state was dropped.
+        case invalid(String)
+    }
+
+    private struct Pending {
+        var chunkID: String
+        var count: Int
+        var byteLength: Int
+        var nextIndex: Int
+        var payload: Data
+    }
+
+    private let maxChunkPayloadBytes: Int
+    private let maxFrameBytes: Int
+    private var pending: Pending?
+
+    init(
+        maxChunkPayloadBytes: Int = PiRPCTransport.chunkPayloadBytes,
+        maxFrameBytes: Int = PiRPCTransport.defaultMaxReassembledFrameBytes
+    ) {
+        self.maxChunkPayloadBytes = max(1, maxChunkPayloadBytes)
+        self.maxFrameBytes = max(1, maxFrameBytes)
+    }
+
+    /// Whether a chunk sequence is waiting for its remaining slices.
+    var hasPendingSequence: Bool { self.pending != nil }
+
+    /// Consumes one frame and reports what the caller should do with it.
+    mutating func consume(_ json: [String: Any]) -> Outcome {
+        guard (json["type"] as? String) == PiRPCTransport.chunkEventName else { return .notChunk }
+        guard let chunkID = json["chunkId"] as? String,
+              !chunkID.isEmpty,
+              chunkID.count <= PiRPCTransport.maxChunkIDLength,
+              let index = Self.integer(json["index"]),
+              let count = Self.integer(json["count"]),
+              let byteLength = Self.integer(json["byteLength"]),
+              let encoded = json["data"] as? String
+        else {
+            self.pending = nil
+            return .invalid("malformed rpc_chunk metadata")
+        }
+        guard count >= 2, index >= 0, index < count,
+              byteLength > 0, byteLength <= self.maxFrameBytes
+        else {
+            self.pending = nil
+            return .invalid("rpc_chunk metadata out of range")
+        }
+        guard let slice = Data(base64Encoded: encoded), slice.count <= self.maxChunkPayloadBytes else {
+            self.pending = nil
+            return .invalid("rpc_chunk payload is not a decodable base64 slice")
+        }
+        if self.pending == nil {
+            guard index == 0 else {
+                return .invalid("rpc_chunk sequence must start at index 0")
+            }
+            self.pending = Pending(chunkID: chunkID, count: count, byteLength: byteLength, nextIndex: 0, payload: Data())
+        }
+        guard var current = self.pending,
+              current.chunkID == chunkID,
+              current.count == count,
+              current.byteLength == byteLength,
+              current.nextIndex == index
+        else {
+            self.pending = nil
+            return .invalid("rpc_chunk sequence mismatch")
+        }
+        current.payload.append(slice)
+        current.nextIndex += 1
+        guard current.payload.count <= current.byteLength else {
+            self.pending = nil
+            return .invalid("rpc_chunk sequence exceeds its declared length")
+        }
+        guard current.nextIndex < current.count else {
+            self.pending = nil
+            guard current.payload.count == current.byteLength else {
+                return .invalid("rpc_chunk sequence is shorter than its declared length")
+            }
+            guard let object = Self.decodeFrame(current.payload) else {
+                return .invalid("reassembled rpc_chunk payload is not a JSON frame")
+            }
+            return .frame(object)
+        }
+        self.pending = current
+        return .incomplete
+    }
+
+    /// JSON integers arrive as `NSNumber`, so only exact integers count.
+    private static func integer(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber else { return nil }
+        let value = number.doubleValue
+        guard value.rounded() == value, value >= Double(Int.min), value <= Double(Int.max) else { return nil }
+        return Int(value)
+    }
+
+    private static func decodeFrame(_ payload: Data) -> [String: Any]? {
+        guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
+        return object
+    }
+}
+
+
+/// Subagent surface of the omp RPC wire: one subscription command, four commands, three frames.
+///
+/// The host only subscribes at the `progress` level, which forwards lifecycle and aggregated progress
+/// without the raw session events of every subagent; each frame is mapped onto an existing stream event
+/// so subagent existence and status show up without a new host-side channel.
+nonisolated enum PiSubagentFrame {
+
+    static let lifecycleEventName = "subagent_lifecycle"
+    static let progressEventName = "subagent_progress"
+    static let sessionEventName = "subagent_event"
+
+    /// Command selecting which subagent frames the daemon forwards (`off` / `progress` / `events`).
+    static let subscriptionCommandName = "set_subagent_subscription"
+
+    /// Subscription level this host asks for: lifecycle + aggregated progress, no raw session events.
+    static let subscriptionLevel = "progress"
+
+    /// Command listing the running subagents (`get_subagent_messages`, `cancel_subagent`, and
+    /// `steer_subagent` complete the set; the host does not drive subagents today).
+    static let snapshotCommandName = "get_subagents"
+
+    /// Tool-step id one subagent occupies in the host's stream.
+    static func stepID(_ subagentID: String) -> String { "subagent:\(subagentID)" }
+
+    /// Maps one subagent frame onto an existing stream event, or `nil` when the frame carries nothing the
+    /// host shows (raw session events, unknown payloads, or a payload without an id).
+    static func streamEvent(frame: [String: Any], nowMs: Double) -> PiAgentStreamEvent? {
+        guard let type = frame["type"] as? String, let payload = frame["payload"] as? [String: Any] else { return nil }
+        switch type {
+            case Self.lifecycleEventName:
+                return self.lifecycleEvent(payload: payload, nowMs: nowMs)
+            case Self.progressEventName:
+                return self.progressEvent(payload: payload)
+            default:
+                return nil
+        }
+    }
+
+    private static func lifecycleEvent(payload: [String: Any], nowMs: Double) -> PiAgentStreamEvent? {
+        guard let id = payload["id"] as? String, !id.isEmpty else { return nil }
+        let agent = (payload["agent"] as? String) ?? "subagent"
+        let stepID = Self.stepID(id)
+        let label = AppLanguage.text("子 Agent \(id)", en: "Subagent \(id)")
+        guard let status = payload["status"] as? String else { return nil }
+        guard status == "started" else {
+            return .toolEnd(
+                id: stepID,
+                name: agent,
+                isError: status != "completed",
+                durationMs: nil,
+                outputPreview: Self.statusText(status)
+            )
+        }
+        let detail = (payload["description"] as? String) ?? agent
+        return .toolStart(id: stepID, name: agent, label: label, detail: detail, startedAtMs: nowMs)
+    }
+
+    private static func progressEvent(payload: [String: Any]) -> PiAgentStreamEvent? {
+        let progress = payload["progress"] as? [String: Any] ?? payload
+        guard let id = (progress["id"] as? String) ?? (payload["id"] as? String), !id.isEmpty else { return nil }
+        var lines: [String] = []
+        if let status = progress["status"] as? String, !status.isEmpty {
+            lines.append(Self.statusText(status))
+        }
+        if let recent = progress["recentOutput"] as? [String], let last = recent.last, !last.isEmpty {
+            lines.append(last)
+        }
+        guard !lines.isEmpty else { return nil }
+        return .toolUpdate(id: Self.stepID(id), outputPreview: lines.joined(separator: "\n"))
+    }
+
+    private static func statusText(_ status: String) -> String {
+        switch status {
+            case "started", "running": AppLanguage.text("运行中", en: "Running")
+            case "completed": AppLanguage.text("已完成", en: "Completed")
+            case "failed": AppLanguage.text("失败", en: "Failed")
+            case "aborted": AppLanguage.text("已中止", en: "Aborted")
+            default: status
+        }
+    }
+}
+
+
+extension PiHarnessDialect {
+
+    /// Command switching this family's connection to chunked transport (`nil` when it never chunks).
+    var protocolNegotiationCommand: String? {
+        self == .omp ? PiRPCTransport.negotiationCommandName : nil
+    }
+
+    /// Subscription level this family offers for subagent frames (`nil` when it has no subagent surface).
+    var subagentSubscriptionLevel: String? {
+        self == .omp ? PiSubagentFrame.subscriptionLevel : nil
+    }
+
+    /// Whether one blocking dialog is this family's **tool-approval** prompt rather than a question.
+    ///
+    /// omp raises approvals through the same `extension_ui_request` / `extension_ui_response` channel as
+    /// `ask_user` (`select` titled `Allow tool: <name>…`, options `Approve` / `… for this session` / `Deny`).
+    /// The host has no approval channel to answer them with, so such a dialog must be denied explicitly
+    /// instead of being mistaken for a question whose answer would approve a tool call. pi runs with
+    /// `--no-approve` and never raises one.
+    func isToolApprovalDialog(title: String, options: [String]) -> Bool {
+        guard self == .omp else { return false }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("Allow tool:") else { return false }
+        return options.contains { $0.hasPrefix("Approve") } || options.contains("Deny") || options.isEmpty
+    }
+}
+
+
 /// Manages the embedded `pi` (`pi-coding-agent`) kernel workspace, gateway `models.json` synthesis,
 /// per-bot agent manifests/sessions, headless JSONL streaming runs, and interactive TUI agent launches.
 @MainActor @Observable
@@ -261,101 +545,79 @@ final class PiKernelManager {
     // MARK: Binary Discovery & Runtime Environment
     
     nonisolated static func discoverPiBinary(customOverride: String? = nil) -> String? {
-        let fm = FileManager.default
-        if let custom = customOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !custom.isEmpty,
-           fm.isExecutableFile(atPath: custom)
-        {
-            return custom
-        }
-        
-        let home = fm.homeDirectoryForCurrentUser.path(percentEncoded: false)
-        var candidates: [String] = [
-            "\(home)/.pi/bin/pi",
-            "\(home)/.local/bin/pi",
-            "\(home)/.local/share/mise/shims/pi",
-            "\(home)/.local/share/mise/installs/npm-earendil-works-pi-coding-agent/latest/bin/pi",
-            "\(home)/.bun/bin/pi",
-            "\(home)/.volta/bin/pi",
-            "\(home)/.nix-profile/bin/pi",
-            "\(home)/.npm-global/bin/pi",
-            "/opt/homebrew/bin/pi",
-            "/usr/local/bin/pi",
-        ]
-        
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for entry in pathEnv.split(separator: ":") {
-                candidates.append("\(entry)/pi")
-            }
-        }
-        
-        // Check mise installs directory (both `latest` and versioned subdirectories)
-        let miseRoot = URL(filePath: "\(home)/.local/share/mise/installs", directoryHint: .isDirectory)
-        if let subdirs = try? fm.contentsOfDirectory(at: miseRoot, includingPropertiesForKeys: nil) {
-            for dir in subdirs where dir.lastPathComponent.localizedCaseInsensitiveContains("pi") {
-                candidates.append(dir.appending(path: "latest/bin/pi").path(percentEncoded: false))
-                if let versions = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                    for ver in versions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
-                        candidates.append(ver.appending(path: "bin/pi").path(percentEncoded: false))
-                    }
-                }
-            }
-        }
-        
-        for candidate in candidates {
-            if fm.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
+        Self.discoverHarnessBinary(
+            executableName: "pi",
+            miseInstallDirectoryName: "npm-earendil-works-pi-coding-agent",
+            miseDirectoryFilter: "pi",
+            customOverride: customOverride
+        )
     }
 
 
     /// Discovers the `omp` binary, mirroring `discoverPiBinary`'s candidate order and mise scan.
     nonisolated static func discoverOmpBinary(customOverride: String? = nil) -> String? {
-        let fm = FileManager.default
+        Self.discoverHarnessBinary(
+            executableName: "omp",
+            miseInstallDirectoryName: "npm-oh-my-pi-pi-coding-agent",
+            miseDirectoryFilter: "omp",
+            customOverride: customOverride
+        )
+    }
+
+
+    /// Shared discovery for both harness families: an executable custom override, then the fixed candidate
+    /// list, then every `PATH` entry, then a mise-installs scan. The candidate order is part of the
+    /// contract — `pi` resolves through exactly the list it used before this was parameterized.
+    nonisolated static func discoverHarnessBinary(
+        executableName: String,
+        miseInstallDirectoryName: String,
+        miseDirectoryFilter: String,
+        customOverride: String? = nil,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false),
+        pathEnvironment: String? = ProcessInfo.processInfo.environment["PATH"],
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> String? {
         if let custom = customOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
            !custom.isEmpty,
-           fm.isExecutableFile(atPath: custom)
+           isExecutable(custom)
         {
             return custom
         }
 
-        let home = fm.homeDirectoryForCurrentUser.path(percentEncoded: false)
         var candidates: [String] = [
-            "\(home)/.omp/bin/omp",
-            "\(home)/.local/bin/omp",
-            "\(home)/.local/share/mise/shims/omp",
-            "\(home)/.local/share/mise/installs/npm-oh-my-pi-pi-coding-agent/latest/bin/omp",
-            "\(home)/.bun/bin/omp",
-            "\(home)/.volta/bin/omp",
-            "\(home)/.nix-profile/bin/omp",
-            "\(home)/.npm-global/bin/omp",
-            "/opt/homebrew/bin/omp",
-            "/usr/local/bin/omp",
+            "\(home)/.\(executableName)/bin/\(executableName)",
+            "\(home)/.local/bin/\(executableName)",
+            "\(home)/.local/share/mise/shims/\(executableName)",
+            "\(home)/.local/share/mise/installs/\(miseInstallDirectoryName)/latest/bin/\(executableName)",
+            "\(home)/.bun/bin/\(executableName)",
+            "\(home)/.volta/bin/\(executableName)",
+            "\(home)/.nix-profile/bin/\(executableName)",
+            "\(home)/.npm-global/bin/\(executableName)",
+            "/opt/homebrew/bin/\(executableName)",
+            "/usr/local/bin/\(executableName)",
         ]
 
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+        if let pathEnv = pathEnvironment {
             for entry in pathEnv.split(separator: ":") {
-                candidates.append("\(entry)/omp")
+                candidates.append("\(entry)/\(executableName)")
             }
         }
 
         // Check mise installs directory (both `latest` and versioned subdirectories)
         let miseRoot = URL(filePath: "\(home)/.local/share/mise/installs", directoryHint: .isDirectory)
-        if let subdirs = try? fm.contentsOfDirectory(at: miseRoot, includingPropertiesForKeys: nil) {
-            for dir in subdirs where dir.lastPathComponent.localizedCaseInsensitiveContains("omp") {
-                candidates.append(dir.appending(path: "latest/bin/omp").path(percentEncoded: false))
-                if let versions = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+        if let subdirs = try? FileManager.default.contentsOfDirectory(at: miseRoot, includingPropertiesForKeys: nil) {
+            for dir in subdirs where dir.lastPathComponent.localizedCaseInsensitiveContains(miseDirectoryFilter) {
+                candidates.append(dir.appending(path: "latest/bin/\(executableName)").path(percentEncoded: false))
+                if let versions = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                     for ver in versions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
-                        candidates.append(ver.appending(path: "bin/omp").path(percentEncoded: false))
+                        candidates.append(ver.appending(path: "bin/\(executableName)").path(percentEncoded: false))
                     }
                 }
             }
         }
 
         for candidate in candidates {
-            if fm.isExecutableFile(atPath: candidate) {
+            if isExecutable(candidate) {
                 return candidate
             }
         }

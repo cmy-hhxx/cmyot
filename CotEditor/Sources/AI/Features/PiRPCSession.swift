@@ -451,6 +451,19 @@ actor PiRPCRuntime {
         var isRunningTurn: Bool = false
         /// Set once the family that requires a startup handshake emitted its `ready` frame.
         var isReady: Bool = false
+        /// Protocol versions this daemon advertised in `ready` (empty until the handshake).
+        var supportedProtocolVersions: [Int] = []
+        /// Intact-frame ceiling this daemon advertised in `ready`.
+        var maxFrameBytes: Int?
+        /// Reassembled-frame ceiling this daemon advertised in `ready`.
+        var maxReassembledFrameBytes: Int?
+        /// Version this daemon accepted through `negotiate_protocol` (`nil` while it still speaks version 1).
+        var negotiatedProtocolVersion: Int?
+        /// Subagent subscription level this daemon accepted (`nil` until subscribed).
+        var subagentSubscriptionLevel: String?
+        /// Reassembles this daemon's `rpc_chunk` sequences; state is per daemon, so a recycled process never
+        /// inherits half a sequence.
+        var chunkReassembler = PiRPCChunkReassembler()
         var stdoutTask: Task<Void, Never>?
         var stderrTask: Task<Void, Never>?
         var finishStreams: (@Sendable () -> Void)?
@@ -757,6 +770,17 @@ actor PiRPCRuntime {
         
         // Write fresh per-turn dynamic system prompt read by `cot-tools.ts`'s `before_agent_start` hook
         try Data(request.systemPrompt.utf8).write(to: daemon.systemPromptFileURL, options: .atomic)
+
+        // Optional wire features of this family (chunked transport, subagent frames) before any other command.
+        await self.bootstrapDialect(daemon: daemon)
+        if let current = self.daemon(for: key), current.id == daemon.id {
+            daemon = current
+        } else {
+            // Bootstrapping recycled the daemon (handshake timeout); start over on the fresh one.
+            daemon = try self.ensureDaemon(for: request, key: key)
+            try Data(request.systemPrompt.utf8).write(to: daemon.systemPromptFileURL, options: .atomic)
+            await self.bootstrapDialect(daemon: daemon)
+        }
         
         // Switch logical session if user switched chat thread or NEWS article
         var effectivePrompt = request.userPrompt
@@ -1395,12 +1419,14 @@ actor PiRPCRuntime {
                     guard !lineData.isEmpty,
                           let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
                     else { continue }
+                    // Oversized frames arrive as `rpc_chunk` slices; only the reassembled frame is decoded.
+                    guard let frame = await self?.reassembledFrame(key: key, daemonID: daemonID, json: obj) else { continue }
                     // Dialect-only frames (omp `ready` / settle signals) never reach the pi-shaped decoder.
-                    if await self?.handleDialectFrame(key: key, daemonID: daemonID, json: obj) == true { continue }
+                    if await self?.handleDialectFrame(key: key, daemonID: daemonID, json: frame) == true { continue }
                     if key.isMain {
-                        await self?.handleIncomingJSON(channel: key.channel, daemonID: daemonID, json: obj)
+                        await self?.handleIncomingJSON(channel: key.channel, daemonID: daemonID, json: frame)
                     } else {
-                        await self?.handleSlotFrame(key: key, daemonID: daemonID, json: obj)
+                        await self?.handleSlotFrame(key: key, daemonID: daemonID, json: frame)
                     }
                 }
             }
@@ -1670,6 +1696,13 @@ actor PiRPCRuntime {
         json: [String: Any]
     ) {
         let title = (json["title"] as? String) ?? ""
+        let options = (json["options"] as? [String]) ?? []
+        // A tool-approval prompt shares this channel with questions, and the host has no way to answer one:
+        // denying it keeps the tool from running on an answer meant for an `ask_user` question.
+        if daemon.dialect.isToolApprovalDialog(title: title, options: options) {
+            self.writeExtensionUICancel(requestID: requestID, to: daemon)
+            return
+        }
         guard key.channel == .butler, var turn = self.turn(for: key), turn.daemonID == daemon.id else {
             self.writeExtensionUICancel(requestID: requestID, to: daemon)
             return
@@ -1694,7 +1727,7 @@ actor PiRPCRuntime {
             channel: key.channel,
             method: method,
             question: title,
-            options: (json["options"] as? [String]) ?? [],
+            options: options,
             placeholder: json["placeholder"] as? String,
             message: json["message"] as? String,
             createdAtMs: Date().timeIntervalSince1970 * 1000
@@ -1795,10 +1828,24 @@ actor PiRPCRuntime {
         switch eventType {
             case "ready":
                 daemon.isReady = true
+                daemon.supportedProtocolVersions = (json["supportedProtocolVersions"] as? [Int]) ?? []
+                daemon.maxFrameBytes = json["maxFrameBytes"] as? Int
+                daemon.maxReassembledFrameBytes = json["maxReassembledFrameBytes"] as? Int
                 return true
 
             case "available_commands_update", "thinking_level_changed", "rpc_chunk":
-                // Command-catalog push, thinking-level echo, and chunked frames are not decoded in this cut.
+                // Command-catalog push, thinking-level echo, and chunk frames that reached this point without
+                // going through the reassembler are not decoded in this cut.
+                return true
+
+            case PiSubagentFrame.lifecycleEventName, PiSubagentFrame.progressEventName, PiSubagentFrame.sessionEventName:
+                self.handleSubagentFrame(key: key, daemonID: daemonID, json: json)
+                return true
+
+            case PiRPCTransport.frameErrorEventName:
+                // The daemon could not fit a frame into the transport; failing the turn is the only way not to
+                // continue a run whose content was dropped on the floor.
+                self.handleDialectFrameError(key: key, daemonID: daemonID, json: json)
                 return true
 
             case "extension_ui_request":
@@ -1890,6 +1937,80 @@ actor PiRPCRuntime {
         else { return }
         let onEvent = pending.onEvent
         Task { @MainActor in onEvent(.needsYouClosed(id: hostID)) }
+    }
+
+
+    /// Maps one subagent frame onto the existing stream events of the turn that owns this daemon, so the host
+    /// sees a subagent start, progress, and finish as tool steps. Frames without an in-flight turn are dropped.
+    private func handleSubagentFrame(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) {
+        guard let turn = self.turn(for: key), turn.daemonID == daemonID else { return }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        guard let event = PiSubagentFrame.streamEvent(frame: json, nowMs: nowMs) else { return }
+        let onEvent = turn.onEvent
+        Task { @MainActor in onEvent(event) }
+    }
+
+
+    /// Fails the turn of one daemon key when omp reports that a frame did not fit into the transport.
+    private func handleDialectFrameError(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) {
+        guard let turn = self.turn(for: key), turn.daemonID == daemonID else { return }
+        let detail = Self.dialectFailureText(json["error"])
+            ?? AppLanguage.text("omp 帧超出传输上限", en: "omp frame exceeded the transport limit")
+        self.finishTurn(key: key, expectedTurnID: turn.id, error: AIError.http(status: 502, message: detail))
+    }
+
+
+    /// Feeds one stdout frame through this daemon's chunk reassembler. Returns the frame the read loop should
+    /// decode (`nil` when the input was a chunk frame that was buffered or dropped as malformed).
+    private func reassembledFrame(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) -> [String: Any]? {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return json }
+        switch daemon.chunkReassembler.consume(json) {
+            case .notChunk:
+                return json
+            case .incomplete:
+                return nil
+            case .frame(let reassembled):
+                return reassembled
+            case .invalid:
+                // A malformed sequence cannot be rebuilt; it is dropped rather than decoded as a partial frame.
+                return nil
+        }
+    }
+
+
+    /// Brings one daemon onto this family's optional wire features after the handshake: chunked transport when
+    /// `ready` advertised it, and subagent frame forwarding. Both are best-effort — a daemon that refuses them
+    /// keeps running with today's behavior instead of failing the turn.
+    private func bootstrapDialect(daemon: ChannelDaemon) async {
+        guard daemon.dialect.requiresReadyHandshake else { return }
+        try? await self.awaitHarnessReady(daemon: daemon)
+        guard let current = self.daemon(for: daemon.key), current.id == daemon.id else { return }
+        if let command = current.dialect.protocolNegotiationCommand,
+           current.negotiatedProtocolVersion == nil,
+           let version = PiRPCTransport.negotiatedVersion(
+               supportedProtocolVersions: current.supportedProtocolVersions,
+               maxFrameBytes: current.maxFrameBytes,
+               maxReassembledFrameBytes: current.maxReassembledFrameBytes
+           )
+        {
+            let resp = try? await self.sendCommand(
+                to: current,
+                payload: ["type": command, "protocolVersion": version],
+                timeoutSec: 5
+            )
+            if (resp?["success"] as? Bool) == true {
+                current.negotiatedProtocolVersion = version
+            }
+        }
+        guard let level = current.dialect.subagentSubscriptionLevel, current.subagentSubscriptionLevel == nil else { return }
+        let resp = try? await self.sendCommand(
+            to: current,
+            payload: ["type": PiSubagentFrame.subscriptionCommandName, "level": level],
+            timeoutSec: 5
+        )
+        if (resp?["success"] as? Bool) == true {
+            current.subagentSubscriptionLevel = level
+        }
     }
 
 
