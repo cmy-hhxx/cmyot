@@ -146,6 +146,8 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
     var workReport: AutonomousWorkReportPayload? = nil
     var briefing: ButlerBriefingPayload? = nil
     var needsYou: ButlerNeedsYouPayload? = nil
+    /// Delegated task this message reports on; one attempt of one task reports at most once.
+    var delegationTaskID: String? = nil
 
     init(
         receipts: [AppliedActionReceipt] = [],
@@ -165,7 +167,8 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
         stickerCaption: String? = nil,
         workReport: AutonomousWorkReportPayload? = nil,
         briefing: ButlerBriefingPayload? = nil,
-        needsYou: ButlerNeedsYouPayload? = nil
+        needsYou: ButlerNeedsYouPayload? = nil,
+        delegationTaskID: String? = nil
     ) {
         self.receipts = receipts
         self.thinking = thinking
@@ -185,12 +188,13 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
         self.workReport = workReport
         self.briefing = briefing
         self.needsYou = needsYou
+        self.delegationTaskID = delegationTaskID
     }
 
     enum CodingKeys: String, CodingKey {
         case receipts, thinking, thinkingDurationMs, steps, toolChips, quoteContext, followUps, errorMessage
         case attachedDocuments, delegatedBotID, delegatedBotName, delegatedModel
-        case stickerID, stickerURL, stickerCaption, workReport, briefing, needsYou
+        case stickerID, stickerURL, stickerCaption, workReport, briefing, needsYou, delegationTaskID
     }
     
     init(from decoder: any Decoder) throws {
@@ -213,6 +217,7 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
         self.workReport = try c.decodeIfPresent(AutonomousWorkReportPayload.self, forKey: .workReport)
         self.briefing = try c.decodeIfPresent(ButlerBriefingPayload.self, forKey: .briefing)
         self.needsYou = try c.decodeIfPresent(ButlerNeedsYouPayload.self, forKey: .needsYou)
+        self.delegationTaskID = try c.decodeIfPresent(String.self, forKey: .delegationTaskID)
     }
 }
 
@@ -2937,7 +2942,8 @@ final class CotButlerManager {
            meta.stickerCaption == nil,
            meta.workReport == nil,
            meta.briefing == nil,
-           meta.needsYou == nil
+           meta.needsYou == nil,
+           meta.delegationTaskID == nil
         {
             return (try? String(data: JSONEncoder().encode(meta.receipts), encoding: .utf8)) ?? "[]"
         }

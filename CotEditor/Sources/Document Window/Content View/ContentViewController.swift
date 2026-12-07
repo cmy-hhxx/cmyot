@@ -40,24 +40,29 @@ enum WorkspaceCenterIcons {
     
     private static let defaultSize = NSSize(width: 18, height: 18)
     
+    /// One optical size and one weight for every toolbar glyph, so all of them share the same
+    /// line width and visual weight instead of drifting apart symbol by symbol.
+    private static let symbolPointSize: CGFloat = 14.5
+    private static let symbolWeight: NSFont.Weight = .medium
+    
     
     /// Renders an optical-weight Apple SF Symbol centered inside an exact `18 × 18` toolbar canvas.
     ///
     /// Rest states stay pure monochrome templates (`isTemplate = true`) so macOS vibrancy, Light/Dark
     /// ink, hover highlights, and inactive-window dimming match native system toolbar icons; active
-    /// states switch to crisp hierarchical accent depth.
+    /// states keep the very same outline glyph, size and weight and only take the accent ink.
     @MainActor
     private static func appleSystemSymbol(
         _ symbolName: String,
         fallback: String? = nil,
-        pointSize: CGFloat = 14.5,
-        weight: NSFont.Weight = .medium,
+        pointSize: CGFloat = WorkspaceCenterIcons.symbolPointSize,
+        weight: NSFont.Weight = WorkspaceCenterIcons.symbolWeight,
         isActive: Bool = false,
         size: NSSize = defaultSize
     ) -> NSImage {
         let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
             ?? fallback.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-        var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: isActive ? .semibold : weight)
+        var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         if isActive {
             config = config.applying(NSImage.SymbolConfiguration(hierarchicalColor: StudioPaletteManager.shared.activeNSAccentColor))
         }
@@ -86,13 +91,12 @@ enum WorkspaceCenterIcons {
     }
     
     
-    /// Apple system icon for 编辑 / 只读 (`square.and.pencil` template vs active `lock.fill`).
+    /// Apple system icon for 编辑 / 只读 (`square.and.pencil` template vs active `lock`).
     @MainActor
     static func editableIcon(isEditable: Bool, size: NSSize = defaultSize) -> NSImage {
         self.appleSystemSymbol(
-            isEditable ? "square.and.pencil" : "lock.fill",
-            fallback: isEditable ? "pencil" : "lock",
-            pointSize: 14.5,
+            isEditable ? "square.and.pencil" : "lock",
+            fallback: isEditable ? "pencil" : "lock.open",
             isActive: !isEditable,
             size: size
         )
@@ -105,19 +109,18 @@ enum WorkspaceCenterIcons {
         self.appleSystemSymbol(
             "chart.bar.xaxis",
             fallback: "chart.bar",
-            pointSize: 14.2,
             isActive: isActive,
             size: size
         )
     }
     
     
-    /// Apple system icon for 深浅外观 (`sun.max` / `moon.fill`).
+    /// Apple system icon for 深浅外观 (`sun.max` / `moon`).
     @MainActor
     static func appearanceModeIcon(isDark: Bool, size: NSSize = defaultSize) -> NSImage {
         self.appleSystemSymbol(
-            isDark ? "moon.fill" : "sun.max",
-            pointSize: 14.5,
+            isDark ? "moon" : "sun.max",
+            fallback: isDark ? "moon.circle" : "sun.min",
             isActive: false,
             size: size
         )
@@ -130,20 +133,18 @@ enum WorkspaceCenterIcons {
         self.appleSystemSymbol(
             isActive ? "calendar.badge.checkmark" : "calendar",
             fallback: "calendar",
-            pointSize: 14.2,
             isActive: isActive,
             size: size
         )
     }
     
     
-    /// Apple system icon for 文档中心 (`doc.on.doc` / `doc.on.doc.fill`).
+    /// Apple system icon for 文档中心 (`doc.on.doc`).
     @MainActor
     static func documentCenterIcon(isActive: Bool, size: NSSize = defaultSize) -> NSImage {
         self.appleSystemSymbol(
-            isActive ? "doc.on.doc.fill" : "doc.on.doc",
-            fallback: "doc.on.doc",
-            pointSize: 14.0,
+            "doc.on.doc",
+            fallback: "doc",
             isActive: isActive,
             size: size
         )
@@ -156,7 +157,6 @@ enum WorkspaceCenterIcons {
         self.appleSystemSymbol(
             "apple.terminal",
             fallback: "terminal",
-            pointSize: 14.2,
             isActive: false,
             size: size
         )
@@ -168,7 +168,6 @@ enum WorkspaceCenterIcons {
     static func settingsIcon(size: NSSize = defaultSize) -> NSImage {
         self.appleSystemSymbol(
             "gearshape",
-            pointSize: 14.5,
             isActive: false,
             size: size
         )

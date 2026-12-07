@@ -1502,7 +1502,7 @@ struct ButlerCommandHubView: View {
                 botName: botName,
                 botAvatarURL: CotMediaSchemeHandler.botAvatarURLString(botID: task.botID, revision: avatarRev),
                 botAccentHex: accent,
-                status: task.status == "error" ? "error" : "done",
+                status: DelegatedTaskStateMachine.boardStatus(forRowStatus: task.status),
                 title: task.title,
                 detail: (!cleanDetail.isEmpty && cleanDetail != task.title) ? cleanDetail : nil,
                 deliverableKind: task.deliverableType.isEmpty ? nil : task.deliverableType,

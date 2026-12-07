@@ -2760,6 +2760,31 @@ extension CotLocalDatabase {
         CREATE INDEX IF NOT EXISTS idx_autonomous_tasks_created ON autonomous_agent_tasks(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_autonomous_tasks_bot ON autonomous_agent_tasks(bot_id, created_at DESC);
         """)
+        self.ensureAutonomousTaskColumnsExist()
+    }
+
+
+    /// Adds the delegated-task lifecycle columns to databases created before the delegation loop existed.
+    private func ensureAutonomousTaskColumnsExist() {
+        let existing = self.tableColumns("autonomous_agent_tasks")
+        if !existing.contains("goal") {
+            self.executeSQL("ALTER TABLE autonomous_agent_tasks ADD COLUMN goal TEXT NOT NULL DEFAULT '';")
+        }
+        if !existing.contains("attempt") {
+            self.executeSQL("ALTER TABLE autonomous_agent_tasks ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;")
+        }
+        if !existing.contains("failure_kind") {
+            self.executeSQL("ALTER TABLE autonomous_agent_tasks ADD COLUMN failure_kind TEXT NOT NULL DEFAULT '';")
+        }
+        if !existing.contains("failure_detail") {
+            self.executeSQL("ALTER TABLE autonomous_agent_tasks ADD COLUMN failure_detail TEXT NOT NULL DEFAULT '';")
+        }
+        if !existing.contains("workspace_path") {
+            self.executeSQL("ALTER TABLE autonomous_agent_tasks ADD COLUMN workspace_path TEXT NOT NULL DEFAULT '';")
+        }
+        if !existing.contains("reported_at") {
+            self.executeSQL("ALTER TABLE autonomous_agent_tasks ADD COLUMN reported_at REAL;")
+        }
     }
     
     func updateButlerSessionSummary(id: String, summary: String) {
@@ -2819,23 +2844,41 @@ extension CotLocalDatabase {
         var deliverableTitle: String
         var status: String
         var createdAt: Date
+        /// What the delegating side asked for; empty for autonomous patrol rounds.
+        var goal: String = ""
+        /// How many worker attempts this task already spent.
+        var attempt: Int = 0
+        /// `DelegatedTaskFailureKind.rawValue` of the last failed attempt; empty when the task never failed.
+        var failureKind: String = ""
+        var failureDetail: String = ""
+        /// Bot workspace the worker ran in; empty for rounds that never touched a workspace.
+        var workspacePath: String = ""
+        /// When the result was injected back into the Chief Butler session; `nil` while unreported.
+        var reportedAt: Date? = nil
     }
-    
-    
+
+
     func upsertAutonomousTask(_ task: AutonomousTaskRow) {
         let sql = """
         INSERT INTO autonomous_agent_tasks (
             id, bot_id, mission_key, title, detail,
-            deliverable_type, deliverable_id, deliverable_title, status, created_at
+            deliverable_type, deliverable_id, deliverable_title, status, created_at,
+            goal, attempt, failure_kind, failure_detail, workspace_path, reported_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             detail = excluded.detail,
             deliverable_type = excluded.deliverable_type,
             deliverable_id = excluded.deliverable_id,
             deliverable_title = excluded.deliverable_title,
-            status = excluded.status;
+            status = excluded.status,
+            goal = excluded.goal,
+            attempt = excluded.attempt,
+            failure_kind = excluded.failure_kind,
+            failure_detail = excluded.failure_detail,
+            workspace_path = excluded.workspace_path,
+            reported_at = excluded.reported_at;
         """
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -2849,16 +2892,41 @@ extension CotLocalDatabase {
             sqlite3_bind_text(stmt, 8, task.deliverableTitle, -1, self.transientDestructor)
             sqlite3_bind_text(stmt, 9, task.status, -1, self.transientDestructor)
             sqlite3_bind_double(stmt, 10, task.createdAt.timeIntervalSince1970)
+            sqlite3_bind_text(stmt, 11, task.goal, -1, self.transientDestructor)
+            sqlite3_bind_int64(stmt, 12, Int64(max(0, task.attempt)))
+            sqlite3_bind_text(stmt, 13, task.failureKind, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 14, task.failureDetail, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 15, task.workspacePath, -1, self.transientDestructor)
+            Self.bindOptionalDouble(stmt, index: 16, value: task.reportedAt?.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
     }
-    
-    
+
+
+    func fetchAutonomousTask(id: String) -> AutonomousTaskRow? {
+        let sql = """
+        \(Self.autonomousTaskSelectColumns)
+        FROM autonomous_agent_tasks
+        WHERE id = ?
+        LIMIT 1;
+        """
+        var stmt: OpaquePointer?
+        var match: AutonomousTaskRow?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, id, -1, self.transientDestructor)
+            if sqlite3_step(stmt) == SQLITE_ROW, let row = self.parseAutonomousTaskRow(stmt) {
+                match = row
+            }
+        }
+        sqlite3_finalize(stmt)
+        return match
+    }
+
+
     func fetchRecentAutonomousTasks(limit: Int = 20) -> [AutonomousTaskRow] {
         let sql = """
-        SELECT id, bot_id, mission_key, title, detail,
-               deliverable_type, deliverable_id, deliverable_title, status, created_at
+        \(Self.autonomousTaskSelectColumns)
         FROM autonomous_agent_tasks
         ORDER BY created_at DESC
         LIMIT ?;
@@ -2868,27 +2936,50 @@ extension CotLocalDatabase {
         if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
             sqlite3_bind_int64(stmt, 1, Int64(max(1, limit)))
             while sqlite3_step(stmt) == SQLITE_ROW {
-                guard let idCStr = sqlite3_column_text(stmt, 0),
-                      let botCStr = sqlite3_column_text(stmt, 1),
-                      let keyCStr = sqlite3_column_text(stmt, 2),
-                      let titleCStr = sqlite3_column_text(stmt, 3)
-                else { continue }
-                items.append(AutonomousTaskRow(
-                    id: String(cString: idCStr),
-                    botID: String(cString: botCStr),
-                    missionKey: String(cString: keyCStr),
-                    title: String(cString: titleCStr),
-                    detail: sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? "",
-                    deliverableType: sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? "",
-                    deliverableID: sqlite3_column_text(stmt, 6).map { String(cString: $0) } ?? "",
-                    deliverableTitle: sqlite3_column_text(stmt, 7).map { String(cString: $0) } ?? "",
-                    status: sqlite3_column_text(stmt, 8).map { String(cString: $0) } ?? "completed",
-                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
-                ))
+                guard let row = self.parseAutonomousTaskRow(stmt) else { continue }
+                items.append(row)
             }
         }
         sqlite3_finalize(stmt)
         return items
+    }
+
+
+    private static let autonomousTaskSelectColumns = """
+    SELECT id, bot_id, mission_key, title, detail,
+           deliverable_type, deliverable_id, deliverable_title, status, created_at,
+           COALESCE(goal, ''), COALESCE(attempt, 0), COALESCE(failure_kind, ''),
+           COALESCE(failure_detail, ''), COALESCE(workspace_path, ''), reported_at
+    """
+
+
+    private func parseAutonomousTaskRow(_ stmt: OpaquePointer?) -> AutonomousTaskRow? {
+        guard let idCStr = sqlite3_column_text(stmt, 0),
+              let botCStr = sqlite3_column_text(stmt, 1),
+              let keyCStr = sqlite3_column_text(stmt, 2),
+              let titleCStr = sqlite3_column_text(stmt, 3)
+        else { return nil }
+        let reportedAt: Date? = sqlite3_column_type(stmt, 15) == SQLITE_NULL
+            ? nil
+            : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 15))
+        return AutonomousTaskRow(
+            id: String(cString: idCStr),
+            botID: String(cString: botCStr),
+            missionKey: String(cString: keyCStr),
+            title: String(cString: titleCStr),
+            detail: sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? "",
+            deliverableType: sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? "",
+            deliverableID: sqlite3_column_text(stmt, 6).map { String(cString: $0) } ?? "",
+            deliverableTitle: sqlite3_column_text(stmt, 7).map { String(cString: $0) } ?? "",
+            status: sqlite3_column_text(stmt, 8).map { String(cString: $0) } ?? "completed",
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9)),
+            goal: sqlite3_column_text(stmt, 10).map { String(cString: $0) } ?? "",
+            attempt: Int(sqlite3_column_int64(stmt, 11)),
+            failureKind: sqlite3_column_text(stmt, 12).map { String(cString: $0) } ?? "",
+            failureDetail: sqlite3_column_text(stmt, 13).map { String(cString: $0) } ?? "",
+            workspacePath: sqlite3_column_text(stmt, 14).map { String(cString: $0) } ?? "",
+            reportedAt: reportedAt
+        )
     }
 }
 

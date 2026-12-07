@@ -910,48 +910,8 @@ extension DocumentWindowController: NSToolbarDelegate {
                 item.autovalidates = true
                 return item
                 
-            case .syntax:
-                let popUpButton = SyntaxPopUpButton()
-                popUpButton.bezelStyle = .toolbar
-                popUpButton.isEnabled = (self.fileDocument is Document)
-                // store the reference only for the actual toolbar
-                // -> this method is invoked also for creating the item copies for the customization palette.
-                if flag {
-                    self.syntaxPopUpButton = popUpButton
-                }
-                self.buildSyntaxPopUpButton(popUpButton)
-                
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.label = AppLanguage.text("语法", en: "Syntax")
-                item.toolTip = AppLanguage.text("切换文档语法高亮", en: "Change syntax")
-                item.view = popUpButton
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                
-                let menuItem = NSMenuItem()
-                menuItem.submenu = popUpButton.menu
-                menuItem.title = item.label
-                item.menuFormRepresentation = menuItem
-                
-                return item
-                
-            case .textScale:
-                let slider = NSSlider(value: 1.0, minValue: 0.6, maxValue: 3.0,
-                                      target: nil,
-                                      action: #selector(DocumentViewController.changeTextScale(_:)))
-                slider.isContinuous = true
-                slider.controlSize = .small
-                slider.toolTip = AppLanguage.text("无极调节字体大小", en: "Text size (continuous)")
-                slider.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([slider.widthAnchor.constraint(equalToConstant: 96)])
-                
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.label = AppLanguage.text("字号", en: "Text Size")
-                item.toolTip = AppLanguage.text("拖动无极缩放编辑器文字", en: "Drag to change text size")
-                item.view = slider
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
+            case .syntax, .textScale:
+                return self.textFormatControlsToolbarItem(for: itemIdentifier, willBeInsertedIntoToolbar: flag)
                 
             case .analyticsDashboard, .butlerBot, .pinnedTodos, .userProfile, .appearanceMode, .weeklyReportCenter, .documentCenter, .settings, .terminal:
                 return self.workspaceCenterToolbarItem(for: itemIdentifier)
@@ -1250,6 +1210,76 @@ extension DocumentWindowController: NSToolbarDelegate {
                 // keep it next to the other leading controls, and out of the overflow menu
                 item.isNavigational = true
                 item.visibilityPriority = .high
+                return item
+                
+            default:
+                return nil
+        }
+    }
+    
+    
+    /// Builds the text-format toolbar items (syntax pop-up button and text scale slider).
+    private func textFormatControlsToolbarItem(for itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        
+        switch itemIdentifier {
+            case .syntax:
+                let popUpButton = SyntaxPopUpButton()
+                popUpButton.bezelStyle = .toolbar
+                // match the weight and the height of the monochrome glyphs next to it
+                popUpButton.controlSize = .small
+                popUpButton.font = NSFont.systemFont(ofSize: 13)
+                popUpButton.isEnabled = (self.fileDocument is Document)
+                // store the reference only for the actual toolbar
+                // -> this method is invoked also for creating the item copies for the customization palette.
+                if flag {
+                    self.syntaxPopUpButton = popUpButton
+                }
+                self.buildSyntaxPopUpButton(popUpButton)
+                
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.label = AppLanguage.text("语法", en: "Syntax")
+                item.toolTip = AppLanguage.text("切换文档语法高亮", en: "Change syntax")
+                item.view = popUpButton
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                
+                let menuItem = NSMenuItem()
+                menuItem.submenu = popUpButton.menu
+                menuItem.title = item.label
+                item.menuFormRepresentation = menuItem
+                
+                return item
+                
+            case .textScale:
+                let slider = TextScaleSlider(value: 1.0, minValue: 0.6, maxValue: 3.0,
+                                             target: nil,
+                                             action: #selector(DocumentViewController.changeTextScale(_:)))
+                slider.isContinuous = true
+                slider.controlSize = .small
+                slider.toolTip = AppLanguage.text("无极调节字体大小", en: "Text size (continuous)")
+                slider.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    slider.widthAnchor.constraint(equalToConstant: 96),
+                    // the same 18pt canvas as the toolbar glyphs, so the track sits on the icon row
+                    slider.heightAnchor.constraint(equalToConstant: 18),
+                ])
+                
+                let sliderItem = NSToolbarItem(itemIdentifier: itemIdentifier)
+                sliderItem.label = AppLanguage.text("字号", en: "Text Size")
+                sliderItem.toolTip = AppLanguage.text("拖动无极缩放编辑器文字", en: "Drag to change text size")
+                sliderItem.view = slider
+                
+                // A plain item shares its glass capsule with the items next to it, which put the
+                // slider in the same capsule as the workspace controls. A single-subitem group
+                // gives it a capsule of its own, right beside the syntax pop-up button.
+                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
+                item.label = sliderItem.label
+                item.toolTip = sliderItem.toolTip
+                item.controlRepresentation = .expanded
+                item.selectionMode = .momentary
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                item.subitems = [sliderItem]
                 return item
                 
             default:
@@ -1595,5 +1625,65 @@ final class SyntaxPopUpButton: NSPopUpButton {
         let origin = NSPoint(x: 0, y: self.isFlipped ? self.bounds.maxY + 4 : self.bounds.minY - 4)
         
         menu.popUp(positioning: nil, at: origin, in: self)
+    }
+}
+
+
+/// Continuous text-scale slider drawn with restrained, monochrome chrome.
+///
+/// A stock `NSSlider` paints its filled track with the saturated system accent color and a
+/// comparatively large knob, which reads louder than the monochrome glyphs beside it in the
+/// toolbar. This subclass keeps every `NSSlider` behavior — continuous tracking, target/action
+/// resolution, value range and validation — and only replaces the drawing.
+final class TextScaleSlider: NSSlider {
+    
+    private static let trackThickness: CGFloat = 2
+    private static let knobDiameter: CGFloat = 11
+    
+    
+    override func draw(_ dirtyRect: NSRect) {
+        
+        let bounds = self.bounds
+        let radius = Self.knobDiameter / 2
+        let trackRect = NSRect(x: bounds.minX + radius,
+                               y: bounds.midY - Self.trackThickness / 2,
+                               width: max(0, bounds.width - Self.knobDiameter),
+                               height: Self.trackThickness)
+        // follow the cell's own knob geometry so the drawn thumb never drifts from the tracked one
+        let cellKnobRect = (self.cell as? NSSliderCell)?.knobRect(flipped: self.isFlipped)
+        let knobX = min(max(cellKnobRect?.midX ?? self.fallbackKnobX(in: trackRect), trackRect.minX), trackRect.maxX)
+        let isPressed = (self.cell as? NSSliderCell)?.isHighlighted ?? false
+        let dimming: CGFloat = self.isEnabled ? 1 : 0.45
+        let ink = NSColor.labelColor
+        let cornerRadius = Self.trackThickness / 2
+        
+        ink.withAlphaComponent(0.18 * dimming).setFill()
+        NSBezierPath(roundedRect: trackRect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+        
+        let filledRect = NSRect(x: trackRect.minX, y: trackRect.minY,
+                                width: knobX - trackRect.minX, height: trackRect.height)
+        if filledRect.width > 0 {
+            ink.withAlphaComponent((isPressed ? 0.62 : 0.5) * dimming).setFill()
+            NSBezierPath(roundedRect: filledRect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+        }
+        
+        let thumbRect = NSRect(x: knobX - radius, y: bounds.midY - radius,
+                               width: Self.knobDiameter, height: Self.knobDiameter)
+        NSColor.controlBackgroundColor.setFill()
+        NSBezierPath(ovalIn: thumbRect).fill()
+        ink.withAlphaComponent((isPressed ? 0.62 : 0.42) * dimming).setStroke()
+        let ring = NSBezierPath(ovalIn: thumbRect.insetBy(dx: 0.5, dy: 0.5))
+        ring.lineWidth = 1
+        ring.stroke()
+    }
+    
+    
+    /// The knob position derived from the value, used only when the cell geometry is unavailable.
+    private func fallbackKnobX(in trackRect: NSRect) -> CGFloat {
+        
+        let span = self.maxValue - self.minValue
+        let fraction = span > 0 ? min(1, max(0, (self.doubleValue - self.minValue) / span)) : 0
+        
+        return trackRect.minX + trackRect.width * fraction
     }
 }

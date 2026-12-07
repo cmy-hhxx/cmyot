@@ -1467,4 +1467,302 @@ struct ProactiveDispatchTests {
         #expect(source.contains("documentSaved"))
         #expect(source.contains("*/15 * * * *"))
     }
+
+
+    // MARK: - Delegated Task Loop (Chief Butler → worker → Chief Butler)
+
+
+    /// Captures what the worker was asked to do and what it answered, without ever spawning a harness.
+    @MainActor
+    final class DelegationCallLog {
+
+        var requests: [DelegatedWorkerTurnRequest] = []
+        var outcome: DelegatedWorkerOutcome = .delivered("")
+
+
+        func run(_ request: DelegatedWorkerTurnRequest) -> DelegatedWorkerOutcome {
+            self.requests.append(request)
+            return self.outcome
+        }
+    }
+
+
+    private func makeDelegationFixture(
+        _ name: String
+    ) throws -> (dir: URL, db: CotLocalDatabase, butler: CotButlerManager, botStore: AIBotStore, engine: CotAutonomousAgentEngine, log: DelegationCallLog) {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotDelegation-\(name)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = CotLocalDatabase(customURL: dir.appending(path: "delegation.sqlite3"))
+        let botStore = AIBotStore(database: db)
+        let butler = CotButlerManager(database: db)
+        let engine = CotAutonomousAgentEngine(database: db)
+        let log = DelegationCallLog()
+        engine.workerTurnRunner = { log.run($0) }
+        return (dir, db, butler, botStore, engine, log)
+    }
+
+
+    private func butlerMessages(_ db: CotLocalDatabase, _ butler: CotButlerManager) -> [ButlerChatMessage] {
+        guard let session = butler.sessions.first(where: { $0.botID == AIBotID.butler.rawValue }) else { return [] }
+        return db.fetchButlerMessages(sessionID: session.id)
+    }
+
+
+    @Test func delegatedTaskStateMachineKeepsTransitionsAttemptCapAndFailureClassification() throws {
+        let now: Double = 1_700_000_000_000
+        let queued = DelegatedTaskStateMachine.queued(
+            id: "delegation:translate:1",
+            botID: AIBotID.translate.rawValue,
+            title: "翻译发布说明",
+            goal: "翻成英文",
+            workspacePath: "/tmp/ws",
+            nowMs: now
+        )
+        #expect(queued.phase == .queued)
+        #expect(queued.attempt == 0)
+        #expect(DelegatedTaskStateMachine.canTransition(from: .queued, to: .running))
+        #expect(DelegatedTaskStateMachine.canTransition(from: .running, to: .completed))
+        #expect(DelegatedTaskStateMachine.canTransition(from: .running, to: .failed))
+        #expect(DelegatedTaskStateMachine.canTransition(from: .failed, to: .queued))
+        #expect(!DelegatedTaskStateMachine.canTransition(from: .queued, to: .completed))
+        #expect(!DelegatedTaskStateMachine.canTransition(from: .completed, to: .queued))
+        #expect(!DelegatedTaskStateMachine.canTransition(from: .failed, to: .completed))
+
+        // Illegal transitions refuse instead of mutating.
+        #expect(DelegatedTaskStateMachine.complete(queued, summary: "x", nowMs: now) == nil)
+        #expect(DelegatedTaskStateMachine.fail(queued, kind: .unknown, detail: "x", nowMs: now) == nil)
+        #expect(DelegatedTaskStateMachine.requeue(queued, nowMs: now) == nil)
+        #expect(DelegatedTaskStateMachine.markReported(queued, nowMs: now) == nil)
+
+        // A retryable failure keeps retrying until the attempt budget is spent.
+        var record = try #require(DelegatedTaskStateMachine.begin(queued, nowMs: now))
+        #expect(record.phase == .running)
+        #expect(record.attempt == 1)
+        record = try #require(DelegatedTaskStateMachine.fail(record, kind: .emptyResult, detail: "空", nowMs: now))
+        #expect(DelegatedTaskStateMachine.shouldAutoRetry(record))
+        record = try #require(DelegatedTaskStateMachine.requeue(record, nowMs: now))
+        #expect(record.phase == .queued)
+        #expect(record.attempt == 1)
+        #expect(record.failureKind == .emptyResult)   // the trace survives a requeue
+        record = try #require(DelegatedTaskStateMachine.begin(record, nowMs: now))
+        #expect(record.attempt == 2)
+        record = try #require(DelegatedTaskStateMachine.fail(record, kind: .unknown, detail: "boom", nowMs: now))
+        record = try #require(DelegatedTaskStateMachine.requeue(record, nowMs: now))
+        record = try #require(DelegatedTaskStateMachine.begin(record, nowMs: now))
+        #expect(record.attempt == 3)
+        record = try #require(DelegatedTaskStateMachine.fail(record, kind: .unknown, detail: "boom", nowMs: now))
+
+        #expect(record.attempt == DelegatedTaskStateMachine.maxAttempts)
+        #expect(!DelegatedTaskStateMachine.shouldAutoRetry(record))
+        #expect(!DelegatedTaskStateMachine.canRetry(record))
+        #expect(DelegatedTaskStateMachine.requeue(record, nowMs: now) == nil)
+        #expect(DelegatedTaskStateMachine.begin(record, nowMs: now) == nil)
+
+        // A non-retryable failure stops at once, yet stays manually retryable.
+        let blocked = try #require(DelegatedTaskStateMachine.begin(queued, nowMs: now))
+        let blockedFailed = try #require(DelegatedTaskStateMachine.fail(blocked, kind: .botUnavailable, detail: "关着", nowMs: now))
+        #expect(!DelegatedTaskStateMachine.shouldAutoRetry(blockedFailed))
+        #expect(DelegatedTaskStateMachine.canRetry(blockedFailed))
+
+        // One attempt reports at most once, and every attempt owns its own marker.
+        let done = try #require(DelegatedTaskStateMachine.complete(blocked, summary: "完成", nowMs: now))
+        #expect(done.failureKind == nil)
+        let reported = try #require(DelegatedTaskStateMachine.markReported(done, nowMs: now))
+        #expect(DelegatedTaskStateMachine.markReported(reported, nowMs: now) == nil)
+        #expect(DelegatedTaskStateMachine.reportMarker(for: done) != DelegatedTaskStateMachine.reportMarker(for: record))
+
+        // Board mapping, row detail, and failure classification stay pure.
+        #expect(DelegatedTaskStateMachine.boardStatus(forRowStatus: "queued") == "running")
+        #expect(DelegatedTaskStateMachine.boardStatus(forRowStatus: "running") == "running")
+        #expect(DelegatedTaskStateMachine.boardStatus(forRowStatus: "completed") == "done")
+        #expect(DelegatedTaskStateMachine.boardStatus(forRowStatus: "failed") == "error")
+        #expect(DelegatedTaskStateMachine.boardStatus(forRowStatus: "error") == "error")
+        #expect(DelegatedTaskStateMachine.boardStatus(forRowStatus: "legacy") == "done")
+        #expect(DelegatedTaskStateMachine.rowDetail(for: queued).isEmpty == false)
+        #expect(DelegatedTaskStateMachine.classify(message: "并发内核数量已达上限") == .workerUnavailable)
+        #expect(DelegatedTaskStateMachine.classify(message: "未找到 pi 可执行文件") == .workerUnavailable)
+        #expect(DelegatedTaskStateMachine.classify(message: "The operation was cancelled") == .cancelled)
+        #expect(DelegatedTaskStateMachine.classify(message: "something odd") == .unknown)
+        #expect(DelegatedTaskFailureKind.workerUnavailable.isAutoRetryable)
+        #expect(!DelegatedTaskFailureKind.botUnavailable.isAutoRetryable)
+        #expect(!DelegatedTaskFailureKind.workspaceViolation.isAutoRetryable)
+    }
+
+
+    @Test func botWorkspaceSandboxRefusesEveryPathThatLeavesTheBotWorkspace() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotSandbox-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let workspace = dir.appending(path: "BotWorkspaces/translate", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "delegation/task-1.md", workspace: workspace) != nil)
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "notes/deep/note.md", workspace: workspace) != nil)
+
+        // Escapes are refused, never normalized back into the workspace.
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "../outside.md", workspace: workspace) == nil)
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "notes/../../outside.md", workspace: workspace) == nil)
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "/etc/passwd", workspace: workspace) == nil)
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "~/outside.md", workspace: workspace) == nil)
+        #expect(BotWorkspaceSandbox.resolve(relativePath: "   ", workspace: workspace) == nil)
+
+        // A refused write leaves nothing behind outside the workspace.
+        #expect(BotWorkspaceSandbox.write("boom", to: "../outside.md", workspace: workspace) == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "outside.md").path(percentEncoded: false)))
+
+        let written = try #require(BotWorkspaceSandbox.write("结果", to: "delegation/task-1.md", workspace: workspace))
+        #expect(BotWorkspaceSandbox.isInside(written, root: workspace))
+        let body = try String(contentsOf: written, encoding: .utf8)
+        #expect(body == "结果")
+    }
+
+
+    @MainActor
+    @Test func delegatedWorkerRunsInItsOwnWorkspaceReportsOnceAndNeverDMsTheUser() async throws {
+        let fixture = try self.makeDelegationFixture("happy")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let (db, butler, botStore, engine, log) = (fixture.db, fixture.butler, fixture.botStore, fixture.engine, fixture.log)
+        log.outcome = .delivered("已完成发布说明的英文版")
+        let ledgerBefore = db.string(forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
+
+        let report = await engine.runDelegatedTask(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "整理发布说明",
+            goal: "把发布说明整理成一页",
+            reportToButler: true,
+            botStore: botStore,
+            butlerManager: butler
+        )
+        let taskID = try #require(report?.missionID)
+        let row = try #require(db.fetchAutonomousTask(id: taskID))
+        #expect(row.status == "completed")
+        #expect(row.attempt == 1)
+        #expect(row.failureKind.isEmpty)
+        #expect(row.goal == "把发布说明整理成一页")
+        #expect(row.reportedAt != nil)
+
+        // The worker ran in that Bot's own workspace, and its artifact stayed inside it.
+        #expect(log.requests.count == 1)
+        #expect(log.requests.first?.workspacePath == row.workspacePath)
+        #expect(row.workspacePath.contains("BotWorkspaces/\(AIBotID.organizeAndMerge.rawValue)"))
+        let record = try #require(DelegatedTaskStateMachine.record(from: row))
+        let workspaceURL = URL(filePath: row.workspacePath)
+        let artifact = workspaceURL.appending(path: DelegatedWorkerPrompt.artifactFileName(for: record))
+        #expect(BotWorkspaceSandbox.isInside(artifact, root: workspaceURL))
+        #expect(FileManager.default.fileExists(atPath: artifact.path(percentEncoded: false)))
+
+        // Hierarchy: a subordinate worker never opens a DM of its own, and the report lands in the Butler session.
+        #expect(!butler.sessions.contains { $0.botID == AIBotID.organizeAndMerge.rawValue })
+        let messages = self.butlerMessages(db, butler)
+        let markers = messages.compactMap { CotButlerManager.decodeMetadata(from: $0.actionsJSON).delegationTaskID }
+        #expect(markers == [DelegatedTaskStateMachine.reportMarker(for: record)])
+        #expect(engine.hasReported(marker: markers.first ?? "", butlerManager: butler))
+
+        // Report-back never spends the proactive budget and never marks the session unread.
+        #expect(db.string(forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON) == ledgerBefore)
+        #expect(butler.sessions.first { $0.botID == AIBotID.butler.rawValue }?.unreadCount == 0)
+
+        // A finished task cannot be retried, so it can never report a second time.
+        #expect(await engine.retryDelegatedTask(id: taskID, botStore: botStore, butlerManager: butler) == nil)
+        #expect(self.butlerMessages(db, butler).count == messages.count)
+        #expect(log.requests.count == 1)
+    }
+
+
+    @MainActor
+    @Test func delegationToAUserFacingBotStillNeverDMsTheUser() async throws {
+        let fixture = try self.makeDelegationFixture("weekly")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let (db, butler, botStore, engine, log) = (fixture.db, fixture.butler, fixture.botStore, fixture.engine, fixture.log)
+        log.outcome = .delivered("周报草稿已整理")
+
+        let report = await engine.runDelegatedTask(
+            botID: AIBotID.weeklyReport.rawValue,
+            title: "整理本周周报",
+            goal: "整理本周周报",
+            reportToButler: true,
+            botStore: botStore,
+            butlerManager: butler
+        )
+        #expect(report != nil)
+        // Even a Bot that may message the user directly stays silent while working for the Chief Butler.
+        #expect(!butler.sessions.contains { $0.botID == AIBotID.weeklyReport.rawValue })
+        #expect(self.butlerMessages(db, butler).count == 1)
+    }
+
+
+    @MainActor
+    @Test func delegatedFailureRetriesLeaveATraceAndStopAtTheAttemptCap() async throws {
+        let fixture = try self.makeDelegationFixture("cap")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let (db, butler, botStore, engine, log) = (fixture.db, fixture.butler, fixture.botStore, fixture.engine, fixture.log)
+        log.outcome = .failed(kind: .unknown, detail: "内核超时")
+
+        let report = await engine.runDelegatedTask(
+            botID: AIBotID.translate.rawValue,
+            title: "翻译发布说明",
+            goal: "翻成英文",
+            reportToButler: true,
+            botStore: botStore,
+            butlerManager: butler
+        )
+        #expect(report == nil)
+        let row = try #require(db.fetchRecentAutonomousTasks(limit: 5).first { $0.missionKey == "delegated" })
+        #expect(row.status == "failed")
+        #expect(row.attempt == DelegatedTaskStateMachine.maxAttempts)
+        #expect(row.failureKind == DelegatedTaskFailureKind.unknown.rawValue)
+        #expect(row.failureDetail == "内核超时")
+        #expect(row.reportedAt != nil)
+        #expect(log.requests.count == DelegatedTaskStateMachine.maxAttempts)
+
+        // Only the terminal outcome reports, exactly once.
+        let messages = self.butlerMessages(db, butler)
+        let markers = messages.compactMap { CotButlerManager.decodeMetadata(from: $0.actionsJSON).delegationTaskID }
+        #expect(markers.count == 1)
+        #expect(markers.first?.hasSuffix("#\(DelegatedTaskStateMachine.maxAttempts)") == true)
+        #expect(!butler.sessions.contains { $0.botID == AIBotID.translate.rawValue })
+
+        // The attempt budget is spent, so a manual retry is refused and nothing new is reported.
+        #expect(await engine.retryDelegatedTask(id: row.id, botStore: botStore, butlerManager: butler) == nil)
+        #expect(self.butlerMessages(db, butler).count == messages.count)
+        #expect(log.requests.count == DelegatedTaskStateMachine.maxAttempts)
+    }
+
+
+    @MainActor
+    @Test func delegatedNonRetryableFailureStopsAtOnceAndManualRetryCanStillFinishTheTask() async throws {
+        let fixture = try self.makeDelegationFixture("manual")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let (db, butler, botStore, engine, log) = (fixture.db, fixture.butler, fixture.botStore, fixture.engine, fixture.log)
+        log.outcome = .failed(kind: .botUnavailable, detail: "执行 Bot 不可用")
+
+        #expect(await engine.runDelegatedTask(
+            botID: AIBotID.translate.rawValue,
+            title: "翻译发布说明",
+            goal: "翻成英文",
+            reportToButler: true,
+            botStore: botStore,
+            butlerManager: butler
+        ) == nil)
+        let failedRow = try #require(db.fetchRecentAutonomousTasks(limit: 5).first { $0.missionKey == "delegated" })
+        #expect(failedRow.status == "failed")
+        #expect(failedRow.attempt == 1)
+        #expect(failedRow.failureKind == DelegatedTaskFailureKind.botUnavailable.rawValue)
+        #expect(log.requests.count == 1)
+
+        // The user fixes the cause and retries by hand: the second attempt succeeds and reports on its own marker.
+        log.outcome = .delivered("第二次成了")
+        let retried = await engine.retryDelegatedTask(id: failedRow.id, botStore: botStore, butlerManager: butler)
+        #expect(retried != nil)
+        let completedRow = try #require(db.fetchAutonomousTask(id: failedRow.id))
+        #expect(completedRow.status == "completed")
+        #expect(completedRow.attempt == 2)
+        #expect(log.requests.count == 2)
+
+        let markers = self.butlerMessages(db, butler)
+            .compactMap { CotButlerManager.decodeMetadata(from: $0.actionsJSON).delegationTaskID }
+        #expect(markers == ["\(failedRow.id)#1", "\(failedRow.id)#2"])
+    }
 }
