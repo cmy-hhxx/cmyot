@@ -622,6 +622,122 @@ nonisolated enum BotMemoryHistory {
 }
 
 
+// MARK: - MEMORY.md tidy-up
+
+/// Conservative tidy-up of `MEMORY.md`: it only drops the fact lines that state a fact a kept line already
+/// states, and leaves anything it cannot prove redundant exactly as it is.
+nonisolated enum BotMemoryTidy {
+
+    /// The author the tidy-up's history row carries, so the list shows where the change came from.
+    static let author = "tidy-up"
+
+    /// `text` without the fact lines that duplicate a kept one, or `nil` when nothing is provably redundant.
+    ///
+    /// Two fact lines state the same fact when their words match once case, spacing and one trailing full stop
+    /// are set aside. Such a group merges into its newest dated line, but only while every source it carries
+    /// agrees: a group whose sources disagree keeps all of its lines. Nothing else is rewritten — headings,
+    /// table rows, rules, the seed line and everything inside a code fence stay byte for byte.
+    static func tidied(_ text: String) -> String? {
+        let (lines, eol) = self.split(text)
+        let facts = BotMemoryLines.parseFacts(text)
+        guard facts.count > 1 else { return nil }
+
+        var order: [String] = []
+        var groups: [String: [BotMemoryLines.Fact]] = [:]
+        for fact in facts {
+            let key = self.similarKey(fact.text)
+            guard !key.isEmpty else { continue }
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(fact)
+        }
+
+        var dropped = Set<Int>()
+        for key in order {
+            guard let members = groups[key], members.count > 1, let kept = self.keeper(of: members) else { continue }
+            for member in members where member.line != kept.line { dropped.insert(member.line) }
+        }
+        guard !dropped.isEmpty else { return nil }
+
+        let kept = lines.enumerated().compactMap { dropped.contains($0.offset) ? nil : $0.element }
+        guard kept.count != lines.count else { return nil }
+        return kept.joined(separator: eol)
+    }
+
+
+    /// A fact's words with case, spacing and one trailing full stop set aside.
+    static func similarKey(_ text: String) -> String {
+        var body = text.trimmingCharacters(in: .whitespaces)
+        while let last = body.last, self.trailingStops.contains(last) { body.removeLast() }
+        return body.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+    }
+
+
+    private static let trailingStops: Set<Character> = ["。", ".", "；", ";"]
+
+
+    /// The line a duplicate group keeps: the newest dated one carrying the group's source, else the first one.
+    private static func keeper(of members: [BotMemoryLines.Fact]) -> BotMemoryLines.Fact? {
+        let sources = Set(members.compactMap(\.source))
+        guard sources.count <= 1 else { return nil }
+        let wanted = sources.first
+        let pool = members.filter { $0.source == wanted }
+        guard !pool.isEmpty else { return nil }
+        return pool.sorted { lhs, rhs in
+            let left = lhs.date ?? ""
+            let right = rhs.date ?? ""
+            return left == right ? lhs.line < rhs.line : left > right
+        }.first
+    }
+
+
+    private static func split(_ text: String) -> (lines: [String], eol: String) {
+        if text.contains("\r\n") {
+            return (text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"), "\r\n")
+        }
+        return (text.components(separatedBy: "\n"), "\n")
+    }
+}
+
+
+// MARK: - MEMORY.md tidy-up schedule
+
+/// Pure rule deciding whether the nightly tidy-up may run: after 3 a.m., once a day, and only while the app
+/// is idle with nothing freshly written.
+nonisolated enum BotMemoryTidyPlanner {
+
+    /// The tidy-up never starts before this hour.
+    static let earliestHour = 3
+    /// A `MEMORY.md` written this recently is left alone, so a write in progress never races the tidy-up.
+    static let quietInterval: TimeInterval = 15 * 60
+
+    /// Everything the rule needs to know, gathered without reading the file's contents.
+    struct Signals: Equatable, Sendable {
+        var isEnabled: Bool
+        var hasNewConversation: Bool
+        var isBusy: Bool
+        var lastRunDayKey: String?
+        var memoryModifiedAt: Date?
+    }
+
+
+    static func dayKey(for date: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1)
+    }
+
+
+    static func shouldRun(now: Date, signals: Signals, calendar: Calendar = .current) -> Bool {
+        guard signals.isEnabled, signals.hasNewConversation, !signals.isBusy else { return false }
+        guard calendar.component(.hour, from: now) >= self.earliestHour else { return false }
+        guard signals.lastRunDayKey != self.dayKey(for: now, calendar: calendar) else { return false }
+        if let modifiedAt = signals.memoryModifiedAt, now.timeIntervalSince(modifiedAt) < self.quietInterval {
+            return false
+        }
+        return true
+    }
+}
+
+
 // MARK: - Store
 
 /// Central @MainActor store exposing the user's structured SQLite KYC memories,
@@ -1060,6 +1176,15 @@ final class CotMemoryStore {
     }
 
 
+    /// Merges the duplicate fact lines of `MEMORY.md` away as one recorded step, so the history list can undo it.
+    @discardableResult
+    func tidyBotMemory(for botID: AIBotID = .butler) -> Bool {
+        self.mutate(botID, author: BotMemoryTidy.author, recordsUnchangedFacts: true) { current in
+            BotMemoryTidy.tidied(current)
+        }
+    }
+
+
     /// The bot's memory changes as a history list draws them; empty when nothing was ever recorded for it.
     func memoryHistoryRows(for botID: AIBotID = .butler, limit: Int = 50) -> [BotMemoryHistory.Row] {
         let history = self.database.botMemoryHistory(botID: botID.rawValue, limit: limit)
@@ -1219,8 +1344,11 @@ final class CotMemoryStore {
     // MARK: - Document plumbing
 
     /// Applies `transform` to `MEMORY.md` as it is now, as one step and one history row.
+    ///
+    /// A write that adds or removes no fact by its words (`recordsUnchangedFacts`) still gets its row, so the
+    /// step stays undoable in the history list.
     @discardableResult
-    private func mutate(_ botID: AIBotID, author: String, _ transform: (String) -> String?) -> Bool {
+    private func mutate(_ botID: AIBotID, author: String, recordsUnchangedFacts: Bool = false, _ transform: (String) -> String?) -> Bool {
         guard let url = self.memoryURL(botID) else { return false }
         for _ in 0..<3 {
             let current = Self.readText(at: url) ?? BotMemoryLines.seedDocument
@@ -1229,7 +1357,7 @@ final class CotMemoryStore {
             Self.writeText(next, to: url)
             self.record(next, for: botID, url: url)
             let change = BotMemoryLines.change(before: current, after: next)
-            if !change.isEmpty {
+            if !change.isEmpty || recordsUnchangedFacts {
                 self.database.appendBotMemoryHistory(
                     botID: botID.rawValue,
                     author: author,
@@ -1389,5 +1517,151 @@ final class CotMemoryStore {
             return trimmed
         }
         return "https://\(trimmed)"
+    }
+}
+
+
+// MARK: - Nightly tidy-up
+
+/// Runs the conservative `MEMORY.md` tidy-up once a night while the app is idle; every change it makes is a
+/// recorded step the memory history list can undo.
+@MainActor @Observable
+final class BotMemoryTidyService {
+
+    static let shared = BotMemoryTidyService()
+
+    private let database: CotLocalDatabase
+    private let memoryStore: CotMemoryStore
+    private let butler: CotButlerManager
+    private let busyOverride: (@MainActor () -> Bool)?
+    private let nowProvider: () -> Date
+    @ObservationIgnored private var schedulerTask: Task<Void, Never>?
+
+    private static let pollInterval: Duration = .seconds(900)
+
+
+    init(
+        database: CotLocalDatabase = .shared,
+        memoryStore: CotMemoryStore = .shared,
+        butler: CotButlerManager = .shared,
+        busy: (@MainActor () -> Bool)? = nil,
+        now: @escaping () -> Date = { Date() }
+    ) {
+        self.database = database
+        self.memoryStore = memoryStore
+        self.butler = butler
+        self.busyOverride = busy
+        self.nowProvider = now
+    }
+
+
+    isolated deinit {
+        self.schedulerTask?.cancel()
+    }
+
+
+    /// Whether the nightly tidy-up may run at all; on unless the owner turns it off.
+    var isEnabled: Bool {
+        get {
+            let raw = self.database
+                .string(forKey: CotLocalDatabase.ConfigKey.memoryTidyUpEnabled, default: "true")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return raw != "false" && raw != "0"
+        }
+        set {
+            self.database.set(newValue, forKey: CotLocalDatabase.ConfigKey.memoryTidyUpEnabled)
+        }
+    }
+
+
+    func startBackgroundScheduler() {
+        guard !CotLocalDatabase.isRunningUnitTests else { return }
+        guard self.schedulerTask == nil else { return }
+
+        self.schedulerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pollInterval)
+                guard !Task.isCancelled, let self else { break }
+                _ = self.runIfDue(now: self.nowProvider())
+            }
+        }
+    }
+
+
+    func stop() {
+        self.schedulerTask?.cancel()
+        self.schedulerTask = nil
+    }
+
+
+    /// Tidies every bot that has a `MEMORY.md` once the night window, the switch and the app's idleness allow it.
+    @discardableResult
+    func runIfDue(now: Date = Date()) -> [AIBotID] {
+        let calendar = Calendar.current
+        let base = BotMemoryTidyPlanner.Signals(
+            isEnabled: self.isEnabled,
+            hasNewConversation: self.hasNewConversation(now: now, calendar: calendar),
+            isBusy: self.isBusy,
+            lastRunDayKey: self.lastRunDayKey,
+            memoryModifiedAt: nil
+        )
+        guard BotMemoryTidyPlanner.shouldRun(now: now, signals: base, calendar: calendar) else { return [] }
+
+        var tidied: [AIBotID] = []
+        for botID in AIBotID.allCases {
+            // No `MEMORY.md`, or one this fresh: nothing to tidy yet.
+            guard let url = self.memoryStore.memoryURL(botID),
+                  let modifiedAt = Self.modificationDate(of: url)
+            else { continue }
+
+            var signals = base
+            signals.memoryModifiedAt = modifiedAt
+            guard BotMemoryTidyPlanner.shouldRun(now: now, signals: signals, calendar: calendar) else { continue }
+            if self.memoryStore.tidyBotMemory(for: botID) { tidied.append(botID) }
+        }
+
+        if !tidied.isEmpty {
+            let dayKey = BotMemoryTidyPlanner.dayKey(for: now, calendar: calendar)
+            self.database.set(dayKey, forKey: CotLocalDatabase.ConfigKey.memoryTidyUpLastDayKey)
+        }
+        return tidied
+    }
+
+
+    /// A turn in flight, or a Needs-you question still waiting for an answer.
+    private var isBusy: Bool {
+        if let busyOverride { return busyOverride() }
+        return self.butler.isStreaming || self.butler.needsYouStates.values.contains { $0.status == "pending" }
+    }
+
+
+    private var lastRunDayKey: String? {
+        let saved = self.database.string(forKey: CotLocalDatabase.ConfigKey.memoryTidyUpLastDayKey)
+        return saved.isEmpty ? nil : saved
+    }
+
+
+    /// Whether a conversation was archived since the day of the last tidy-up; since today when it never ran.
+    private func hasNewConversation(now: Date, calendar: Calendar) -> Bool {
+        let startOfToday = calendar.startOfDay(for: now)
+        let cutoff = self.lastRunDayKey.flatMap { Self.dayStart(ofKey: $0, calendar: calendar) } ?? startOfToday
+        return self.database.fetchAIConversationLogs(limit: 200).contains { $0.createdAt >= cutoff }
+    }
+
+
+    private static func dayStart(ofKey key: String, calendar: Calendar) -> Date? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2])
+        else { return nil }
+        return calendar.date(from: DateComponents(year: year, month: month, day: day))
+    }
+
+
+    private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 }

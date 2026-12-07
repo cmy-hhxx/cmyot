@@ -210,6 +210,7 @@ extension Logger {
         ButlerToolbarTipBubbleController.shared.startListening()
         CotProactiveDispatchService.shared.startBackgroundScheduler()
         ButlerDailyReportService.shared.startBackgroundScheduler()
+        BotMemoryTidyService.shared.startBackgroundScheduler()
         AppIconManager.shared.applySavedAppIconOnLaunch()
         
         if !CotLocalDatabase.isRunningUnitTests {

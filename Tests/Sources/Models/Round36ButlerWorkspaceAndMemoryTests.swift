@@ -834,4 +834,187 @@ struct Round36ButlerWorkspaceAndMemoryTests {
         #expect(store.soulDescription(.summarize) == "再改一次。")
         #expect(store.soulDescription(.explain) == "老版本留下的 soul。")
     }
+
+
+    // MARK: 8. Conservative Nightly MEMORY.md Tidy-up
+
+    @Test func memoryTidyDropsOnlyProvablyDuplicateFactLines() throws {
+        // Nothing redundant: an untouched file comes back as `nil`.
+        #expect(BotMemoryTidy.tidied("# Memory\n\n- 喜欢短句\n- 独立开发者\n") == nil)
+        #expect(BotMemoryTidy.tidied("") == nil)
+        #expect(BotMemoryTidy.tidied("   \n\n") == nil)
+        #expect(BotMemoryTidy.tidied(BotMemoryLines.seedDocument) == nil)
+
+        // The very same line twice keeps one copy, in place.
+        let exact = "# Memory\n\n- 喜欢短句\n- 独立开发者\n- 喜欢短句\n"
+        #expect(BotMemoryTidy.tidied(exact) == "# Memory\n\n- 喜欢短句\n- 独立开发者\n")
+
+        // Same words once case, spacing and one trailing full stop are set aside: the newest date survives.
+        let similar = "# Memory\n\n- 2026-12-01 喜欢短句\n- 2026-12-05 喜欢短句。\n"
+        #expect(BotMemoryTidy.tidied(similar) == "# Memory\n\n- 2026-12-05 喜欢短句。\n")
+        #expect(BotMemoryTidy.tidied("# Memory\n\n- Prefers Swift\n- prefers  swift.\n") == "# Memory\n\n- Prefers Swift\n")
+
+        // Headings, table rows and everything inside a code fence stay byte for byte.
+        let mixed = """
+        # Memory
+
+        - 喜欢短句
+        - 喜欢短句。
+        - 独立开发者
+
+        ## 重复的标题
+        ## 重复的标题
+
+        ```
+        - 独立开发者
+        ```
+
+        | 表格 | 行 |
+        | 表格 | 行 |
+        """
+        let tidied = try #require(BotMemoryTidy.tidied(mixed))
+        #expect(tidied.components(separatedBy: "喜欢短句").count - 1 == 1)
+        #expect(tidied.components(separatedBy: "独立开发者").count - 1 == 2)
+        #expect(tidied.components(separatedBy: "重复的标题").count - 1 == 2)
+        #expect(tidied.components(separatedBy: "| 表格 | 行 |").count - 1 == 2)
+
+        // Not provably the same fact: the whole file is left alone.
+        let conflicting = "# Memory\n\n- 喜欢短句 · from: butler\n- 喜欢短句 · from: memory_agent\n"
+        #expect(BotMemoryTidy.tidied(conflicting) == nil)
+        #expect(BotMemoryTidy.tidied("# Memory\n\n- 喜欢短句\n- 不喜欢短句\n") == nil)
+        #expect(BotMemoryTidy.tidied("# Memory\n\n- 喜欢 短句\n- 喜欢短句\n") == nil)
+    }
+
+
+    @Test func memoryTidyPlannerRunsOnlyAtNightWhenIdle() throws {
+        let calendar = Calendar.current
+        let night = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 3, minute: 30)))
+        let before = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 2, minute: 30)))
+        #expect(BotMemoryTidyPlanner.dayKey(for: night, calendar: calendar) == "2026-12-07")
+
+        var signals = BotMemoryTidyPlanner.Signals(
+            isEnabled: true,
+            hasNewConversation: true,
+            isBusy: false,
+            lastRunDayKey: nil,
+            memoryModifiedAt: nil
+        )
+        #expect(BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+
+        // Before 3 a.m.
+        #expect(!BotMemoryTidyPlanner.shouldRun(now: before, signals: signals, calendar: calendar))
+
+        // The switch is off.
+        signals.isEnabled = false
+        #expect(!BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+        signals.isEnabled = true
+
+        // No new conversation since the last tidy-up.
+        signals.hasNewConversation = false
+        #expect(!BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+        signals.hasNewConversation = true
+
+        // A turn in flight or a question still waiting for an answer.
+        signals.isBusy = true
+        #expect(!BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+        signals.isBusy = false
+
+        // Already ran tonight.
+        signals.lastRunDayKey = BotMemoryTidyPlanner.dayKey(for: night, calendar: calendar)
+        #expect(!BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+        signals.lastRunDayKey = nil
+
+        // The file was written a minute ago.
+        signals.memoryModifiedAt = night.addingTimeInterval(-60)
+        #expect(!BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+        signals.memoryModifiedAt = night.addingTimeInterval(-3600)
+        #expect(BotMemoryTidyPlanner.shouldRun(now: night, signals: signals, calendar: calendar))
+    }
+
+
+    @Test func memoryStoreTidyRecordsAnUndoableStepAndKeepsTheRecord() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "tidy-store.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let memoryURL = try #require(store.memoryURL(.butler))
+
+        let duplicated = "# Memory\n\n- 2026-12-01 喜欢短句 · from: butler\n- 2026-12-05 喜欢短句 · from: butler\n- 独立开发者\n"
+        try duplicated.write(to: memoryURL, atomically: true, encoding: .utf8)
+        store.reloadBotMemory(.butler)
+
+        #expect(store.tidyBotMemory(for: .butler))
+        let tidied = try String(contentsOf: memoryURL, encoding: .utf8)
+        #expect(tidied == "# Memory\n\n- 2026-12-05 喜欢短句 · from: butler\n- 独立开发者\n")
+        // A second pass has nothing left to prove redundant.
+        #expect(!store.tidyBotMemory(for: .butler))
+
+        // The step is recorded under the tidy-up's own author and is the one the list can undo.
+        let rows = store.memoryHistoryRows(for: .butler)
+        #expect(rows.map(\.author) == [BotMemoryTidy.author])
+        #expect(rows.map(\.canUndo) == [true])
+        #expect(rows.map(\.addedCount) == [0])
+        #expect(rows.map(\.removedCount) == [0])
+
+        // The tidy-up went through the record, so nothing counts as a lost write.
+        #expect(!store.putBackLostFacts(for: .butler))
+
+        #expect(store.undoLastMemoryChange(for: .butler))
+        #expect(try String(contentsOf: memoryURL, encoding: .utf8) == duplicated)
+    }
+
+
+    @Test func memoryTidyServiceRunsOnceANightAndItsSwitchPersists() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "tidy-service.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let butler = CotButlerManager(database: db, memoryStore: store)
+        let memoryURL = try #require(store.memoryURL(.butler))
+
+        let duplicated = "# Memory\n\n- 喜欢短句\n- 喜欢短句\n"
+        try duplicated.write(to: memoryURL, atomically: true, encoding: .utf8)
+        store.reloadBotMemory(.butler)
+
+        let calendar = Calendar.current
+        let night = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 3, minute: 30)))
+        db.appendAIConversationLog(AIConversationLogRecord(
+            id: "u1",
+            channel: "butler",
+            sessionID: "s1",
+            workspaceName: "投资研究",
+            botID: "butler",
+            role: "user",
+            content: "记住：我喜欢短句",
+            createdAt: night,
+            memoryExtracted: false
+        ))
+        try FileManager.default.setAttributes(
+            [.modificationDate: night.addingTimeInterval(-3600)],
+            ofItemAtPath: memoryURL.path
+        )
+
+        // On by default, and off persists across instances.
+        let service = BotMemoryTidyService(database: db, memoryStore: store, butler: butler, busy: { false })
+        #expect(service.isEnabled)
+        service.isEnabled = false
+        #expect(!BotMemoryTidyService(database: db, memoryStore: store, butler: butler).isEnabled)
+        #expect(service.runIfDue(now: night).isEmpty)
+        #expect(try String(contentsOf: memoryURL, encoding: .utf8) == duplicated)
+
+        // A busy app leaves the file alone.
+        service.isEnabled = true
+        let busy = BotMemoryTidyService(database: db, memoryStore: store, butler: butler, busy: { true })
+        #expect(busy.isEnabled)
+        #expect(busy.runIfDue(now: night).isEmpty)
+        #expect(try String(contentsOf: memoryURL, encoding: .utf8) == duplicated)
+
+        // Idle at night: butler's file is tidied, a bot without a `MEMORY.md` is skipped, and tonight is done.
+        #expect(service.runIfDue(now: night) == [.butler])
+        #expect(try String(contentsOf: memoryURL, encoding: .utf8) == "# Memory\n\n- 喜欢短句\n")
+        #expect(db.string(forKey: CotLocalDatabase.ConfigKey.memoryTidyUpLastDayKey) == "2026-12-07")
+        #expect(service.runIfDue(now: night).isEmpty)
+    }
 }

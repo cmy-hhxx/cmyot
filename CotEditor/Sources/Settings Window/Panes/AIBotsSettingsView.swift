@@ -856,6 +856,7 @@ struct AIModelsSettingsView: View {
     @State private var piKernel = PiKernelManager.shared
     @State private var kernelEnabled: Bool = PiKernelManager.shared.isKernelEnabled
     @State private var meetingBotsUseHarness: Bool = ButlerMeetingRoomManager.shared.usesHarnessForBotTurns
+    @State private var memoryTidyUpEnabled: Bool = BotMemoryTidyService.shared.isEnabled
     
     init() {
         let initial = Self.loadGatewayState()
@@ -980,6 +981,7 @@ struct AIModelsSettingsView: View {
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 1))
                 
                 self.meetingHarnessRow
+                self.memoryTidyUpRow
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UserProfileManager.activeProfileDidChangeNotification)) { _ in
@@ -1008,6 +1010,31 @@ struct AIModelsSettingsView: View {
                 .controlSize(.small)
                 .onChange(of: self.meetingBotsUseHarness) { _, enabled in
                     ButlerMeetingRoomManager.shared.usesHarnessForBotTurns = enabled
+                }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(minHeight: 40)
+        .background(self.cardSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 1))
+    }
+    
+    
+    /// The nightly tidy-up merges duplicate fact lines of each bot's `MEMORY.md`; off leaves the files alone.
+    private var memoryTidyUpRow: some View {
+        HStack(spacing: 10) {
+            Text(AppLanguage.text("夜间整理记忆", en: "Nightly Memory Tidy-up"))
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            
+            Spacer()
+            
+            Toggle("", isOn: self.$memoryTidyUpEnabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .onChange(of: self.memoryTidyUpEnabled) { _, enabled in
+                    BotMemoryTidyService.shared.isEnabled = enabled
                 }
         }
         .padding(.horizontal, 14)
@@ -1404,6 +1431,7 @@ struct AIModelsSettingsView: View {
         }
         self.kernelEnabled = self.piKernel.isKernelEnabled
         self.meetingBotsUseHarness = ButlerMeetingRoomManager.shared.usesHarnessForBotTurns
+        self.memoryTidyUpEnabled = BotMemoryTidyService.shared.isEnabled
     }
     
     private func fetchRemoteModels(for id: UUID, silentError: Bool) async {

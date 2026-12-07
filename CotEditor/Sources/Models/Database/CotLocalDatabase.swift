@@ -186,6 +186,10 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         static let aiBotsConfigJSON = "ai.botsConfigJSON"
         /// Prefix of the per-bot key holding the `SOUL.md` text the app itself last wrote.
         static let botSoulSnapshotPrefix = "ai.botSoulSnapshot."
+        /// Whether the nightly conservative `MEMORY.md` tidy-up may run; on unless the owner turns it off.
+        static let memoryTidyUpEnabled = "ai.memoryTidyUp.enabled"
+        /// The local day the tidy-up last changed a bot's `MEMORY.md`, so it runs once a night.
+        static let memoryTidyUpLastDayKey = "ai.memoryTidyUp.lastDayKey"
         static let userPersonalityProfileJSON = "analytics.userPersonalityProfileJSON"
         static let aiPersonalityAutoEnabled = "analytics.personalityAutoEnabled"
         static let cotPassStyleIndex = "pass.styleIndex"
