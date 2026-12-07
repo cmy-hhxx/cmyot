@@ -772,13 +772,15 @@ struct Round35AIBackendAndDashboardHeroTests {
 
 
     @Test func ompDialectFiltersPiOnlySwitchesAndDeclaresItsHandshakeSignals() {
+        // Butler: host dialogs are answered, so the extension keeps its tool UI.
         let args = PiHarnessDialect.omp.launchArguments(
             extensionPath: "/tmp/agent/extensions/cot-tools.ts",
             providerID: "cot-gw-abcdef0123",
             modelID: "mock-model",
             sessionDirectoryPath: "/tmp/agent/sessions/rpc-butler",
             systemPromptFilePath: "/tmp/agent/runtime/butler-system.md",
-            allowsBuiltinTools: false,
+            allowsBuiltinTools: true,
+            allowsHostDialogs: true,
             thinkingLevel: "low"
         )
         #expect(args == [
@@ -788,15 +790,37 @@ struct Round35AIBackendAndDashboardHeroTests {
             "-e", "/tmp/agent/extensions/cot-tools.ts",
             "--no-skills",
             "--no-context-files",
-            "--no-ui",
-            "--model", "mock-model",
             "--session-dir", "/tmp/agent/sessions/rpc-butler",
             "--system-prompt", "/tmp/agent/runtime/butler-system.md",
             "--thinking", "low",
         ])
-        for piOnly in ["--no-mcp", "--no-approve", "--no-prompt-templates", "--no-themes", "--no-builtin-tools", "--provider"] {
+        for piOnly in ["--no-mcp", "--no-approve", "--no-prompt-templates", "--no-themes", "--no-builtin-tools", "--provider", "--model"] {
             #expect(!args.contains(piOnly))
         }
+
+        // NEWS: no host dialogs (headless), and the tool surface is narrowed by name instead of `--no-builtin-tools`.
+        let newsArgs = PiHarnessDialect.omp.launchArguments(
+            extensionPath: "/tmp/agent/extensions/cot-tools.ts",
+            providerID: "cot-gw-abcdef0123",
+            modelID: "mock-model",
+            sessionDirectoryPath: "/tmp/agent/sessions/rpc-news",
+            systemPromptFilePath: "/tmp/agent/runtime/news-system.md",
+            allowsBuiltinTools: false,
+            allowsHostDialogs: false,
+            thinkingLevel: nil
+        )
+        #expect(newsArgs == [
+            "--mode", "rpc",
+            "--offline",
+            "--no-extensions",
+            "-e", "/tmp/agent/extensions/cot-tools.ts",
+            "--no-skills",
+            "--no-context-files",
+            "--no-ui",
+            "--session-dir", "/tmp/agent/sessions/rpc-news",
+            "--system-prompt", "/tmp/agent/runtime/news-system.md",
+            "--tools", PiCotToolsExtension.toolNames.joined(separator: ","),
+        ])
 
         #expect(PiHarnessDialect.omp.executableName == "omp")
         #expect(PiHarnessDialect.omp.requiresReadyHandshake == true)
@@ -804,6 +828,50 @@ struct Round35AIBackendAndDashboardHeroTests {
         #expect(PiHarnessDialect.omp.promptResultEventName == "prompt_result")
         #expect(PiHarnessDialect.omp.settledEventNames == ["session_settled"])
         #expect(PiHarnessDialect.omp.commandsCatalogCommand == "get_available_commands")
+        #expect(PiHarnessDialect.omp.modelCatalogCommand == "get_available_models")
+        #expect(PiHarnessDialect.omp.resolvesModelAtRuntime)
+        #expect(PiHarnessDialect.pi.modelCatalogCommand == nil)
+        #expect(!PiHarnessDialect.pi.resolvesModelAtRuntime)
+    }
+
+
+    @Test func ompDialectNarrowsNewsToolsToExactlyTheRegisteredExtensionTools() {
+        // Every name the NEWS narrowing passes must really be registered by the generated extension.
+        for name in PiCotToolsExtension.toolNames {
+            #expect(PiCotToolsExtension.source.contains("name: \"\(name)\""))
+        }
+        #expect(PiCotToolsExtension.toolNames.contains("ask_user"))
+        #expect(!PiCotToolsExtension.toolNames.contains("bash"))
+        #expect(!PiCotToolsExtension.toolNames.contains("read"))
+    }
+
+
+    @Test func harnessDialectResolvesModelsExactlyAndRecognizesAskUserCalls() {
+        let catalog = [
+            PiHarnessDialect.ModelEntry(provider: "other", id: "shared-model"),
+            PiHarnessDialect.ModelEntry(provider: "omp-gw", id: "shared-model"),
+            PiHarnessDialect.ModelEntry(provider: "omp-gw", id: "only-here"),
+        ]
+        // An exact `provider/id` wins over a same-id entry of another provider.
+        #expect(PiHarnessDialect.omp.resolveModel(providerID: "omp-gw", modelID: "shared-model", in: catalog)
+            == PiHarnessDialect.ModelEntry(provider: "omp-gw", id: "shared-model"))
+        // A bare id resolves through the catalog; an unknown provider falls back to the catalog's own provider.
+        #expect(PiHarnessDialect.omp.resolveModel(providerID: "cot-gw-1", modelID: "only-here", in: catalog)
+            == PiHarnessDialect.ModelEntry(provider: "omp-gw", id: "only-here"))
+        #expect(PiHarnessDialect.omp.resolveModel(providerID: "cot-gw-1", modelID: "shared-model", in: catalog)
+            == PiHarnessDialect.ModelEntry(provider: "other", id: "shared-model"))
+        // Unknown or empty model ids never resolve — the caller must fail loudly.
+        #expect(PiHarnessDialect.omp.resolveModel(providerID: "omp-gw", modelID: "missing", in: catalog) == nil)
+        #expect(PiHarnessDialect.omp.resolveModel(providerID: "omp-gw", modelID: "  ", in: catalog) == nil)
+
+        // pi exposes `ask_user` directly; omp wraps it in its `eval` bridge, so the outer call must count too.
+        let evalArgs: [String: Any] = ["language": "py", "code": "await tool.ask_user({\"question\": \"q\"})"]
+        #expect(PiHarnessDialect.pi.isAskUserToolCall(toolName: "ask_user", args: nil))
+        #expect(!PiHarnessDialect.pi.isAskUserToolCall(toolName: "eval", args: evalArgs))
+        #expect(PiHarnessDialect.omp.isAskUserToolCall(toolName: "ask_user", args: nil))
+        #expect(PiHarnessDialect.omp.isAskUserToolCall(toolName: "eval", args: evalArgs))
+        #expect(!PiHarnessDialect.omp.isAskUserToolCall(toolName: "bash", args: ["command": "ls"]))
+        #expect(!PiHarnessDialect.omp.isAskUserToolCall(toolName: "eval", args: nil))
     }
 
 
@@ -829,6 +897,11 @@ struct Round35AIBackendAndDashboardHeroTests {
         def handle(cmd):
             cid = cmd.get("id")
             ctype = cmd.get("type")
+            if ctype == "get_available_models":
+                emit({"type": "response", "id": cid, "command": ctype, "success": True,
+                      "data": {"models": [{"id": "mock-model", "provider": "mock-provider"},
+                                          {"id": "other-model", "provider": "mock-provider"}]}})
+                return
             if ctype in ("set_model", "set_thinking_level", "new_session", "get_state", "abort"):
                 emit({"type": "response", "id": cid, "command": ctype, "success": True})
                 return
@@ -1972,5 +2045,340 @@ struct Round35AIBackendAndDashboardHeroTests {
 
         await session.shutdownAll()
         #expect(await session.hasWarmDaemon(channel: .butler) == false)
+    }
+
+
+    // MARK: omp Ask-User Round Trip (real omp shapes: `eval`-bridged tool call + `extension_ui_request`)
+
+    /// Writes a mock `omp --mode rpc` daemon that answers `get_available_models` / `set_model`, records its argv
+    /// and every command it receives, and raises one blocking dialog through the `eval` bridge the way omp does:
+    /// the outer tool call is `eval`, its code mentions `ask_user`, and the dialog keeps the tool blocked until
+    /// the host answers it. `CANCEL_NOTICE` makes the daemon drop that dialog itself and report it the way omp
+    /// does (`method: "cancel"` naming the dropped dialog); `NOASKTOOL` raises a dialog with no `ask_user` call;
+    /// `UNKNOWN_MODEL` answers the catalog without the requested model.
+    private func writeMockOmpNeedsYouRPCScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-omp-needsyou-rpc.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, threading, time
+
+        args = sys.argv[1:]
+        HERE = os.path.dirname(os.path.abspath(__file__))
+        session_dir = ""
+        for i, a in enumerate(args):
+            if a == "--session-dir" and i + 1 < len(args):
+                session_dir = args[i + 1]
+        TAG = os.path.basename(session_dir.rstrip("/")) or "main"
+        LOG = os.path.join(HERE, "cmds-" + TAG + ".log")
+        ARGV = os.path.join(HERE, "argv-" + TAG + ".log")
+        lock = threading.Lock()
+        pending = {}
+
+        with open(ARGV, "w") as fh:
+            fh.write(json.dumps(args))
+
+        def emit(obj):
+            with lock:
+                sys.stdout.write(json.dumps(obj) + "\\n")
+                sys.stdout.flush()
+
+        def log_cmd(raw):
+            with lock:
+                with open(LOG, "a") as fh:
+                    fh.write(raw + "\\n")
+
+        def settle(text):
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": text}})
+            emit({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": "stop"}, "messageId": "msg-1"})
+            emit({"type": "agent_end", "messages": [], "isTerminal": True, "yielded": True})
+            emit({"type": "prompt_result", "id": pending.get("prompt_id"), "agentInvoked": True, "status": "completed", "sessionSettled": True})
+            emit({"type": "session_settled"})
+
+        def handle_prompt(cmd):
+            cid = cmd.get("id")
+            msg = cmd.get("message", "")
+            pending["prompt_id"] = cid
+            emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+            emit({"type": "agent_start"})
+            emit({"type": "turn_start"})
+            if "NOASKTOOL" in msg:
+                emit({"type": "extension_ui_request", "id": "omp-ext-headless", "method": "select", "title": "Q_HEADLESS", "options": ["YES"]})
+                time.sleep(0.2)
+                settle("REPLY_HEADLESS")
+                return
+            # omp reaches extension tools through its `eval` bridge: the outer tool call is `eval`.
+            emit({"type": "tool_execution_start", "toolCallId": "tc-omp-1", "toolName": "eval",
+                  "args": {"language": "py", "code": "await tool.ask_user({\\"question\\": \\"Q_OMP\\"})"}})
+            entry = {"event": threading.Event(), "value": "NONE"}
+            with lock:
+                pending["omp-ext-1"] = entry
+            emit({"type": "extension_ui_request", "id": "omp-ext-1", "method": "select", "title": "Q_OMP", "options": ["YES_OMP", "NO_OMP"]})
+            if "CANCEL_NOTICE" in msg:
+                time.sleep(0.3)
+                with lock:
+                    pending.pop("omp-ext-1", None)
+                emit({"type": "extension_ui_request", "id": "omp-cancel-1", "method": "cancel", "targetId": "omp-ext-1"})
+                emit({"type": "tool_execution_end", "toolCallId": "tc-omp-1", "toolName": "eval", "isError": False, "result": "DROPPED"})
+                settle("REPLY_OMP_DROPPED")
+                return
+            entry["event"].wait(timeout=25)
+            answer = entry["value"]
+            emit({"type": "tool_execution_end", "toolCallId": "tc-omp-1", "toolName": "eval", "isError": False, "result": "ANSWERED"})
+            settle("REPLY_OMP_" + str(answer))
+
+        def handle(cmd):
+            ctype = cmd.get("type")
+            if ctype == "prompt":
+                threading.Thread(target=handle_prompt, args=(cmd,), daemon=True).start()
+                return
+            if ctype == "extension_ui_response":
+                with lock:
+                    entry = pending.get(cmd.get("id"))
+                if entry is not None:
+                    entry["value"] = "CANCELLED" if cmd.get("cancelled") else str(cmd.get("value", ""))
+                    entry["event"].set()
+                return
+            if ctype == "get_available_models":
+                models = [{"id": "other-model", "provider": "omp-provider"}]
+                if "UNKNOWN_MODEL" not in open(LOG).read():
+                    models.append({"id": "mock-model", "provider": "omp-provider"})
+                emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True, "data": {"models": models}})
+                return
+            if ctype == "set_model":
+                emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True, "data": {}})
+                return
+            emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True})
+
+        emit({"type": "ready", "protocolVersion": 1, "supportedProtocolVersions": [1, 2], "maxFrameBytes": 1048576, "maxReassembledFrameBytes": 67108864})
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            log_cmd(raw)
+            try:
+                cmd = json.loads(raw)
+            except Exception:
+                continue
+            handle(cmd)
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
+
+
+    private func makeOmpNeedsYouRequest(
+        mockOmp: URL,
+        agentDir: URL,
+        tempDir: URL,
+        userPrompt: String,
+        sessionKey: String = "omp-needsyou-1"
+    ) -> PiRPCTurnRequest {
+        PiRPCTurnRequest(
+            channel: .butler,
+            dialect: .omp,
+            binaryPath: mockOmp.path(percentEncoded: false),
+            agentDirectoryURL: agentDir,
+            databasePath: tempDir.appending(path: "cot.sqlite3").path(percentEncoded: false),
+            workspaceConfigStamp: "omp-needsyou",
+            workingDirectoryURL: nil,
+            logicalSessionKey: sessionKey,
+            providerID: "omp-provider",
+            modelID: "mock-model",
+            thinkingLevel: nil,
+            systemPrompt: "sys",
+            userPrompt: userPrompt,
+            priorHistoryContext: nil
+        )
+    }
+
+
+    private func makeOmpNeedsYouDirectory(in tempDir: URL) throws -> URL {
+        let agentDir = tempDir.appending(path: "OmpKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: agentDir.appending(path: "extensions", directoryHint: .isDirectory),
+            withIntermediateDirectories: true
+        )
+        try Data("// noop".utf8).write(to: agentDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+        return agentDir
+    }
+
+
+    @Test func ompDialectEscalatesAskUserBehindTheEvalBridgeAndAnswersTheSameDialog() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpNeedsYouRPCScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        let recorder = NeedsYouEventRecorder()
+        let turn = Task {
+            try await runtime.runTurn(
+                self.makeOmpNeedsYouRequest(mockOmp: mockOmp, agentDir: agentDir, tempDir: tempDir, userPrompt: "ASK")
+            ) { event in recorder.record(event) }
+        }
+
+        let question = try await self.waitForQuestion(recorder)
+        #expect(question?.id == "omp-ext-1")
+        #expect(question?.channel == .butler)
+        #expect(question?.method == "select")
+        #expect(question?.question == "Q_OMP")
+        #expect(question?.options == ["YES_OMP", "NO_OMP"])
+
+        let delivered = await runtime.respondToExtensionUI(requestID: "omp-ext-1", value: "YES_OMP")
+        #expect(delivered)
+        #expect(try await turn.value.text == "REPLY_OMP_YES_OMP")
+
+        // The answer went back under the id that daemon assigned, and the model was resolved through omp's catalog.
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(log.contains("\"type\":\"extension_ui_response\""))
+        #expect(log.contains("\"id\":\"omp-ext-1\""))
+        #expect(log.contains("\"value\":\"YES_OMP\""))
+        #expect(log.contains("\"type\":\"get_available_models\""))
+        #expect(log.contains("\"type\":\"set_model\""))
+        #expect(log.contains("\"provider\":\"omp-provider\""))
+        #expect(log.contains("\"modelId\":\"mock-model\""))
+
+        // omp must start without `--model` (unknown ids kill the process) and without `--no-ui` (dialogs need it).
+        let argv = (try? String(contentsOf: tempDir.appending(path: "argv-rpc-butler.log"), encoding: .utf8)) ?? ""
+        #expect(!argv.contains("--model"))
+        #expect(!argv.contains("--no-ui"))
+        #expect(argv.contains("--no-skills"))
+    }
+
+
+    @Test func ompDialectClosesTheQuestionWhenTheHarnessDropsTheDialogItself() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpNeedsYouRPCScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        let recorder = NeedsYouEventRecorder()
+        let result = try await runtime.runTurn(
+            self.makeOmpNeedsYouRequest(mockOmp: mockOmp, agentDir: agentDir, tempDir: tempDir, userPrompt: "ASK CANCEL_NOTICE")
+        ) { event in recorder.record(event) }
+
+        #expect(result.text == "REPLY_OMP_DROPPED")
+        #expect(recorder.questions.map(\.id) == ["omp-ext-1"])
+        // The `cancel` notice closes the card, and the host must not answer a dialog the harness already dropped.
+        let closed = try await self.waitForClosedID(recorder)
+        #expect(closed == "omp-ext-1")
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(!log.contains("\"type\":\"extension_ui_response\""))
+        #expect(await runtime.respondToExtensionUI(requestID: "omp-ext-1", value: "YES_OMP") == false)
+    }
+
+
+    @Test func ompDialectKeepsDialogsHeadlessWithoutAnInFlightAskUserCall() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpNeedsYouRPCScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        let recorder = NeedsYouEventRecorder()
+        let result = try await runtime.runTurn(
+            self.makeOmpNeedsYouRequest(
+                mockOmp: mockOmp, agentDir: agentDir, tempDir: tempDir,
+                userPrompt: "NOASKTOOL", sessionKey: "omp-needsyou-2"
+            )
+        ) { event in recorder.record(event) }
+
+        #expect(result.text == "REPLY_HEADLESS")
+        #expect(recorder.questions.isEmpty)
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(log.contains("\"id\":\"omp-ext-headless\""))
+        #expect(log.contains("\"cancelled\":true"))
+    }
+
+
+    @Test func ompDialectFailsTheTurnLoudlyWhenItsCatalogHasNoSuchModel() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpNeedsYouRPCScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        // The daemon's catalog deliberately omits `mock-model` for this turn.
+        try Data("UNKNOWN_MODEL\n".utf8).write(to: tempDir.appending(path: "cmds-rpc-butler.log"), options: .atomic)
+
+        do {
+            _ = try await runtime.runTurn(
+                self.makeOmpNeedsYouRequest(
+                    mockOmp: mockOmp, agentDir: agentDir, tempDir: tempDir,
+                    userPrompt: "ASK", sessionKey: "omp-needsyou-3"
+                )
+            ) { _ in }
+            Issue.record("Expected an unresolvable omp model to fail the turn")
+        } catch {
+            #expect("\(error)".contains("mock-model"))
+        }
+        // No prompt may be submitted when the model could not be resolved.
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(!log.contains("\"type\":\"prompt\""))
+        #expect(!log.contains("\"type\":\"set_model\""))
+    }
+
+
+    // MARK: Harness Handle Call Sites (no consumer reaches `PiRPCRuntime.shared` directly any more)
+
+    /// Records how often one stub session was asked to reap its daemons; never spawns a process.
+    private actor ShutdownRecordingHarnessSession: AgentHarnessSession {
+
+        private var shutdowns = 0
+
+        var shutdownCount: Int { self.shutdowns }
+
+        func runTurn(
+            _ request: PiRPCTurnRequest,
+            onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+        ) async throws -> PiAgentRunResult {
+            PiAgentRunResult(text: "", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+
+        func abort(channel: PiAgentChannel) async {}
+        func abort(channel: PiAgentChannel, slot: Int) async {}
+        func resetSession(channel: PiAgentChannel, forceAbort: Bool) async {}
+        func resetSession(channel: PiAgentChannel, slot: Int, forceAbort: Bool) async {}
+        func hasWarmDaemon(channel: PiAgentChannel) async -> Bool { false }
+        func hasWarmDaemon(channel: PiAgentChannel, slot: Int) async -> Bool { false }
+
+        func respondToExtensionUI(
+            requestID: String,
+            value: String?,
+            confirmed: Bool?,
+            cancelled: Bool
+        ) async -> Bool { false }
+
+        func shutdownAll() async {
+            self.shutdowns += 1
+        }
+    }
+
+
+    @Test func kernelManagerReapsDaemonsThroughTheInjectedHarnessHandle() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "kernel-handle.sqlite3"))
+        let kernel = PiKernelManager(
+            customAgentDirectoryURL: tempDir.appending(path: "KernelHandle", directoryHint: .isDirectory),
+            database: db
+        )
+        let stub = ShutdownRecordingHarnessSession()
+        kernel.harnessSession = stub
+
+        // The termination path reaps through the handle, not through `PiRPCRuntime.shared`.
+        await kernel.shutdownHarnessForTermination()
+        #expect(await stub.shutdownCount == 1)
     }
 }

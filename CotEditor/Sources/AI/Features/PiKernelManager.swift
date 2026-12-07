@@ -177,6 +177,9 @@ final class PiKernelManager {
     @ObservationIgnored private var writtenFileCache: [String: Data] = [:]
     @ObservationIgnored private var ensuredDirectoryPaths: Set<String> = []
     @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
+    /// Injectable harness handle reaped on app termination: production keeps `PiRPCRuntime.shared`, a test
+    /// injects any `AgentHarnessSession` so no daemon is ever spawned.
+    @ObservationIgnored var harnessSession: any AgentHarnessSession = PiRPCRuntime.shared
     private(set) var workspaceConfigStamp: String = "initial"
     private static let extraBinsLock = NSLock()
     private nonisolated(unsafe) static var cachedNodeRuntimeBins: (expiresAt: TimeInterval, bins: [String])?
@@ -243,9 +246,9 @@ final class PiKernelManager {
                 forName: NSApplication.willTerminateNotification,
                 object: nil,
                 queue: .main
-            ) { _ in
-                Task.detached(priority: .userInitiated) {
-                    await PiRPCRuntime.shared.shutdownAll()
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    await self?.shutdownHarnessForTermination()
                 }
             }
             Task { @MainActor [weak self] in
@@ -1379,7 +1382,14 @@ final class PiKernelManager {
             await PiRPCRuntime.shared.shutdownAll()
         }
     }
-    
+
+
+    /// Reaps every warm harness daemon through the injected handle; the app-termination observer calls this so the
+    /// shutdown path depends on `AgentHarnessSession` instead of the concrete runtime.
+    func shutdownHarnessForTermination() async {
+        await self.harnessSession.shutdownAll()
+    }
+
     
     // MARK: Interactive Terminal Launch
     

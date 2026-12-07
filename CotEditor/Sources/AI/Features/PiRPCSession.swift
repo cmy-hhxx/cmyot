@@ -102,6 +102,47 @@ nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
         }
     }
 
+    /// Command returning the harness's own model catalog (`nil` when the family takes its model from argv).
+    var modelCatalogCommand: String? { self == .omp ? "get_available_models" : nil }
+
+    /// Whether this family resolves its model against its own catalog at runtime instead of trusting argv:
+    /// omp exits on a `--model` it does not know and fuzzy-matches the ones it does, so the requested model is
+    /// resolved exactly and applied through `set_model` after the handshake.
+    var resolvesModelAtRuntime: Bool { self.modelCatalogCommand != nil }
+
+    /// One entry of a harness model catalog.
+    struct ModelEntry: Sendable, Equatable {
+        var provider: String
+        var id: String
+    }
+
+    /// Resolves one requested model against a harness catalog. An exact `provider/id` wins; otherwise an exact
+    /// `id` wins, preferring the requested provider when several providers offer it. `nil` means the catalog has
+    /// no such model — the caller must fail loudly rather than run another one.
+    func resolveModel(providerID: String, modelID: String, in catalog: [ModelEntry]) -> ModelEntry? {
+        let wantedID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wantedID.isEmpty else { return nil }
+        if let qualified = catalog.first(where: { $0.id == wantedID && $0.provider == providerID }) {
+            return qualified
+        }
+        let sameID = catalog.filter { $0.id == wantedID }
+        return sameID.first { $0.provider == providerID } ?? sameID.first
+    }
+
+    /// Whether one tool frame of this family is (or wraps) an `ask_user` call.
+    ///
+    /// pi exposes the extension's tools to the model directly, so the tool name is enough. omp keeps extension
+    /// tools on demand behind its built-in `eval` bridge (`await tool.ask_user({...})`), so an outer tool call
+    /// whose arguments mention `ask_user` counts as one too.
+    func isAskUserToolCall(toolName: String, args: [String: Any]?) -> Bool {
+        if toolName == "ask_user" { return true }
+        guard self == .omp, let args, !args.isEmpty else { return false }
+        guard let data = try? JSONSerialization.data(withJSONObject: args),
+              let text = String(data: data, encoding: .utf8)
+        else { return false }
+        return text.contains("ask_user")
+    }
+
     /// Builds the daemon argv for this family. `pi`'s list is byte-identical to the pre-dialect runtime.
     func launchArguments(
         extensionPath: String,
@@ -110,6 +151,7 @@ nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
         sessionDirectoryPath: String,
         systemPromptFilePath: String,
         allowsBuiltinTools: Bool,
+        allowsHostDialogs: Bool = false,
         thinkingLevel: String?
     ) -> [String] {
         var args: [String] = ["--mode", "rpc", "--offline", "--no-extensions", "-e", extensionPath]
@@ -127,15 +169,29 @@ nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
                 ]
             case .omp:
                 // omp has no `--no-mcp` / `--no-approve` / `--no-prompt-templates` / `--no-themes`, and exits
-                // immediately on a provider id it does not know, so only `--model` is passed.
-                args += ["--no-skills", "--no-context-files", "--no-ui"]
+                // immediately on a `--model` it does not know, so no model is passed here: it is resolved exactly
+                // against `get_available_models` and applied with `set_model` after the handshake.
+                args += ["--no-skills", "--no-context-files"]
+                // `--no-ui` runs extensions headless (`ctx.hasUI == false`), which silences `ask_user` entirely;
+                // it is only kept where the host never answers a dialog.
+                if !allowsHostDialogs {
+                    args.append("--no-ui")
+                }
         }
 
-        args += ["--model", modelID, "--session-dir", sessionDirectoryPath, "--system-prompt", systemPromptFilePath]
+        if self == .pi {
+            args += ["--model", modelID]
+        }
+        args += ["--session-dir", sessionDirectoryPath, "--system-prompt", systemPromptFilePath]
 
-        // omp has no `--no-builtin-tools`; `--no-tools` would also drop the Cot extension.
-        if !allowsBuiltinTools, self == .pi {
-            args.append("--no-builtin-tools")
+        // pi drops its built-in tools by flag; omp has no such switch (`--no-tools` also drops the Cot
+        // extension), so it narrows by name to exactly the tools that extension registers.
+        if !allowsBuiltinTools {
+            if self == .pi {
+                args.append("--no-builtin-tools")
+            } else {
+                args += ["--tools", PiCotToolsExtension.toolNames.joined(separator: ",")]
+            }
         }
         if let thinkingLevel {
             args += ["--thinking", thinkingLevel]
@@ -388,6 +444,9 @@ actor PiRPCRuntime {
         var currentProviderID: String
         var currentModelID: String
         var currentThinkingLevel: String?
+        /// `provider/model` this daemon actually applied through `set_model` (only families that resolve their
+        /// model at runtime keep it; `nil` until the first resolution).
+        var resolvedModelKey: String?
         var activeLogicalSessionKey: String?
         var isRunningTurn: Bool = false
         /// Set once the family that requires a startup handshake emitted its `ready` frame.
@@ -733,7 +792,9 @@ actor PiRPCRuntime {
         }
         
         // Sync model & thinking level on warm daemon; recycle if model catalog refreshed or `set_model` fails
-        if daemon.currentProviderID != request.providerID || daemon.currentModelID != request.modelID {
+        if daemon.dialect.resolvesModelAtRuntime {
+            try await self.syncRuntimeResolvedModel(daemon: daemon, request: request)
+        } else if daemon.currentProviderID != request.providerID || daemon.currentModelID != request.modelID {
             let modelSwitched: Bool
             do {
                 let resp = try await self.sendCommand(
@@ -786,7 +847,58 @@ actor PiRPCRuntime {
         
         return (daemon, effectivePrompt)
     }
-    
+
+
+    /// Applies the requested model on a family that resolves it at runtime: the harness's own catalog decides
+    /// whether the model exists, and an unresolvable one fails the turn with an explicit error instead of
+    /// silently running whatever the daemon started with.
+    private func syncRuntimeResolvedModel(daemon: ChannelDaemon, request: PiRPCTurnRequest) async throws {
+        let wanted = "\(request.providerID)/\(request.modelID)"
+        if daemon.resolvedModelKey == wanted { return }
+        let catalog = try await self.fetchModelCatalog(daemon: daemon)
+        guard let match = daemon.dialect.resolveModel(
+            providerID: request.providerID,
+            modelID: request.modelID,
+            in: catalog
+        ) else {
+            throw AIError.http(
+                status: 400,
+                message: AppLanguage.text(
+                    "omp 未配置模型「\(request.modelID)」，请先在 omp 中添加该模型，或切回 pi 内核",
+                    en: "omp has no model '\(request.modelID)'; add it to omp or switch back to the pi harness"
+                )
+            )
+        }
+        let resp = try await self.sendCommand(
+            to: daemon,
+            payload: ["type": "set_model", "provider": match.provider, "modelId": match.id],
+            timeoutSec: 6
+        )
+        guard (resp["success"] as? Bool) == true else {
+            let detail = Self.dialectFailureText(resp["error"])
+                ?? AppLanguage.text("omp 拒绝了该模型", en: "omp rejected the model")
+            throw AIError.http(
+                status: 400,
+                message: AppLanguage.text("omp 无法切换到模型「\(request.modelID)」：\(detail)", en: "omp could not switch to '\(request.modelID)': \(detail)")
+            )
+        }
+        daemon.resolvedModelKey = wanted
+        daemon.currentProviderID = match.provider
+        daemon.currentModelID = match.id
+    }
+
+
+    /// Reads the harness's own model catalog (`get_available_models` on omp).
+    private func fetchModelCatalog(daemon: ChannelDaemon) async throws -> [PiHarnessDialect.ModelEntry] {
+        guard let command = daemon.dialect.modelCatalogCommand else { return [] }
+        let resp = try await self.sendCommand(to: daemon, payload: ["type": command], timeoutSec: 15)
+        let models = ((resp["data"] as? [String: Any])?["models"] as? [[String: Any]]) ?? []
+        return models.compactMap { entry in
+            guard let id = entry["id"] as? String, let provider = entry["provider"] as? String else { return nil }
+            return PiHarnessDialect.ModelEntry(provider: provider, id: id)
+        }
+    }
+
     
     /// Registers the turn on its daemon key, arms the prompt-ack / idle / duration watchdogs, and writes `prompt`.
     private func submitTurn(
@@ -1179,6 +1291,8 @@ actor PiRPCRuntime {
             sessionDirectoryPath: sessionDir.path(percentEncoded: false),
             systemPromptFilePath: systemPromptFile.path(percentEncoded: false),
             allowsBuiltinTools: key.channel.allowsBuiltinTools,
+            // Only the butler channel ever escalates a dialog into the host's Needs-you queue.
+            allowsHostDialogs: key.channel == .butler,
             thinkingLevel: Self.normalizedPiThinkingLevel(request.thinkingLevel)
         )
 
@@ -1687,6 +1801,13 @@ actor PiRPCRuntime {
                 // Command-catalog push, thinking-level echo, and chunked frames are not decoded in this cut.
                 return true
 
+            case "extension_ui_request":
+                // omp resolves an aborted or timed-out dialog itself and reports it as a `cancel` notice naming
+                // the dialog it dropped; every other method keeps flowing to the shared dialog handler.
+                guard (json["method"] as? String) == "cancel" else { return false }
+                self.handleDialectDialogCancel(key: key, daemonID: daemonID, targetID: json["targetId"] as? String)
+                return true
+
             case "agent_end":
                 // omp reports `isTerminal` instead of pi's `willRetry`; `prompt_result` settles the turn.
                 if (json["isTerminal"] as? Bool) == true,
@@ -1755,6 +1876,20 @@ actor PiRPCRuntime {
             }
         }
         return nil
+    }
+
+
+    /// Closes the host question of a dialog the harness dropped on its own (omp `cancel` notice). No reply is
+    /// written: the harness already resolved that dialog, and an answer for an unknown id is ignored anyway.
+    private func handleDialectDialogCancel(key: PiDaemonKey, daemonID: UUID, targetID: String?) {
+        guard let targetID else { return }
+        let hostID = key.needsYouRequestID(targetID)
+        guard let pending = self.pendingExtensionUI.removeValue(forKey: hostID),
+              pending.key == key,
+              pending.daemonID == daemonID
+        else { return }
+        let onEvent = pending.onEvent
+        Task { @MainActor in onEvent(.needsYouClosed(id: hostID)) }
     }
 
 
@@ -2159,7 +2294,9 @@ actor PiRPCRuntime {
             turn.toolNames.append(toolName)
         }
         turn.toolStartedAt[toolCallID] = now
-        if toolName == "ask_user" {
+        // omp reaches extension tools through its `eval` bridge, so the outer tool call counts as an `ask_user`.
+        let dialect = self.daemon(for: key)?.dialect ?? .pi
+        if dialect.isAskUserToolCall(toolName: toolName, args: args) {
             turn.inFlightAskUser[toolCallID] = (args?["question"] as? String) ?? ""
         }
         turn.toolTimeoutTasks[toolCallID]?.cancel()

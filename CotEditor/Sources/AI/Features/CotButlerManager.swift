@@ -282,6 +282,9 @@ final class CotButlerManager {
     /// Live state of Needs-you questions raised by `ask_user`, keyed by the Pi request id.
     private(set) var needsYouStates: [String: ButlerNeedsYouState] = [:]
     @ObservationIgnored private var lastStreamPatchSentAt: Date = .distantPast
+    /// Injectable harness handle answering Needs-you questions: production keeps `PiRPCRuntime.shared`, a test
+    /// injects any `AgentHarnessSession` so no daemon is ever spawned.
+    @ObservationIgnored var harnessSession: any AgentHarnessSession = PiRPCRuntime.shared
     
     /// Pending draft/quote handoff injected from Editor selection, Result Panel, or NEWS center.
     var pendingDraftText: String?
@@ -2444,9 +2447,10 @@ final class CotButlerManager {
         guard let state = self.needsYouStates[requestID], state.status == "pending" else { return }
         let payload = state.payload
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let delivered = await PiRPCRuntime.shared.respondToExtensionUI(
+        let delivered = await self.harnessSession.respondToExtensionUI(
             requestID: requestID,
             value: trimmed,
+            confirmed: nil,
             cancelled: cancelled || (trimmed?.isEmpty ?? true)
         )
         if !delivered {

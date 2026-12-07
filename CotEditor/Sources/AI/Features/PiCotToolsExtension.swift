@@ -28,7 +28,26 @@ import Foundation
 nonisolated enum PiCotToolsExtension {
     
     static let filename = "cot-tools.ts"
-    
+
+    /// Every tool name `source` registers, in registration order.
+    ///
+    /// A harness that cannot drop its built-in tools by flag narrows the surface by name instead
+    /// (`omp --tools <names>`), so this list is what keeps the NEWS channel tool-restricted there.
+    static let toolNames: [String] = [
+        "lookup_stock_quote",
+        "search_news",
+        "web_search",
+        "web_fetch",
+        "get_workspace_context",
+        "search_documents",
+        "read_document",
+        "read_memory",
+        "editor_action",
+        "find_and_download_podcast",
+        "send_sticker",
+        "ask_user",
+    ]
+
     static let source: String = #"""
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";

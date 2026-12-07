@@ -747,4 +747,123 @@ struct ProactiveDispatchTests {
         let webHTML = BeautifulAgentUIBundle.htmlDocument()
         #expect(webHTML.contains("selectTab"))
     }
+
+
+    // MARK: Needs-you answers go through the injected harness handle
+
+    /// Records the dialog answers one stub session received; never spawns a process.
+    private actor RecordingHarnessSession: AgentHarnessSession {
+
+        struct Answer: Sendable {
+            var requestID: String
+            var value: String?
+            var cancelled: Bool
+        }
+
+        private var stored: [Answer] = []
+        private let delivers: Bool
+
+        init(delivers: Bool) {
+            self.delivers = delivers
+        }
+
+        var answers: [Answer] { self.stored }
+
+        func runTurn(
+            _ request: PiRPCTurnRequest,
+            onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+        ) async throws -> PiAgentRunResult {
+            PiAgentRunResult(text: "", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+
+        func abort(channel: PiAgentChannel) async {}
+        func abort(channel: PiAgentChannel, slot: Int) async {}
+        func resetSession(channel: PiAgentChannel, forceAbort: Bool) async {}
+        func resetSession(channel: PiAgentChannel, slot: Int, forceAbort: Bool) async {}
+        func shutdownAll() async {}
+        func hasWarmDaemon(channel: PiAgentChannel) async -> Bool { false }
+        func hasWarmDaemon(channel: PiAgentChannel, slot: Int) async -> Bool { false }
+
+        func respondToExtensionUI(
+            requestID: String,
+            value: String?,
+            confirmed: Bool?,
+            cancelled: Bool
+        ) async -> Bool {
+            self.stored.append(Answer(requestID: requestID, value: value, cancelled: cancelled))
+            return self.delivers
+        }
+    }
+
+
+    @Test func answerNeedsYouRoutesThroughTheInjectedHarnessHandle() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotNeedsYouHandle-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "needsyou-handle.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        butler.startNewSession()
+        let sessionID = butler.activeSessionID
+
+        let request = PiExtensionUIRequest(
+            id: "handle-1",
+            channel: .butler,
+            method: "select",
+            question: "走句柄吗？",
+            options: ["是", "否"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_000_000
+        )
+        butler.recordNeedsYouRequest(request, sessionID: sessionID)
+
+        // A handle that delivers: the card resolves as answered and keeps the trimmed answer.
+        let delivering = RecordingHarnessSession(delivers: true)
+        butler.harnessSession = delivering
+        await butler.answerNeedsYou(requestID: "handle-1", value: "  是  ", cancelled: false)
+        let delivered = await delivering.answers
+        #expect(delivered.map(\.requestID) == ["handle-1"])
+        #expect(delivered.first?.value == "是")
+        #expect(delivered.first?.cancelled == false)
+        #expect(butler.needsYouState(for: "handle-1")?.status == "answered")
+        #expect(butler.needsYouState(for: "handle-1")?.answer == "是")
+
+        // A handle that cannot deliver expires the card instead of leaving it pending.
+        let request2 = PiExtensionUIRequest(
+            id: "handle-2",
+            channel: .butler,
+            method: "input",
+            question: "再问一次？",
+            options: [],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_001_000
+        )
+        butler.recordNeedsYouRequest(request2, sessionID: sessionID)
+        let refusing = RecordingHarnessSession(delivers: false)
+        butler.harnessSession = refusing
+        await butler.answerNeedsYou(requestID: "handle-2", value: "好", cancelled: false)
+        #expect(await refusing.answers.map(\.requestID) == ["handle-2"])
+        #expect(butler.needsYouState(for: "handle-2")?.status == "expired")
+
+        // An empty answer reaches the harness as a cancellation (the tool call must unblock).
+        let request3 = PiExtensionUIRequest(
+            id: "handle-3",
+            channel: .butler,
+            method: "select",
+            question: "跳过？",
+            options: ["A"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_002_000
+        )
+        butler.recordNeedsYouRequest(request3, sessionID: sessionID)
+        let skipping = RecordingHarnessSession(delivers: true)
+        butler.harnessSession = skipping
+        await butler.answerNeedsYou(requestID: "handle-3", value: "   ", cancelled: false)
+        #expect(await skipping.answers.first?.cancelled == true)
+        #expect(butler.needsYouState(for: "handle-3")?.status == "answered")
+    }
 }
