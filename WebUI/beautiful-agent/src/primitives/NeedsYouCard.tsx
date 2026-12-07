@@ -8,6 +8,14 @@ function clockText(ms?: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Who raised the question: a meeting bot on its own harness slot. Empty for the butler's own questions. */
+function askerText(needsYou: NeedsYouPayload, locale: "zh" | "en"): string {
+  const name = (needsYou.askerName ?? "").trim();
+  const slot = typeof needsYou.askerSlot === "number" ? needsYou.askerSlot : null;
+  const slotLabel = slot === null ? "" : `${locale === "zh" ? "槽位" : "slot"} ${slot}`;
+  return [name, slotLabel].filter(Boolean).join(" · ");
+}
+
 const NeedsYouCard = memo(function NeedsYouCard({
   needsYou,
   locale,
@@ -22,6 +30,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
   const isPending = status === "pending";
   const options = needsYou.options ?? [];
   const time = clockText(needsYou.createdAtMs);
+  const asker = askerText(needsYou, locale);
 
   const send = (value: string | null, cancelled = false) => {
     postToNative("needsYouAnswer", {
@@ -43,6 +52,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
         <div className="bf-head">
           <span className="bf-pip is-ask" />
           <span className="bf-cat">{locale === "zh" ? "需要你拍板" : "Needs you"}</span>
+          {asker && <span className="bf-ask-by">{asker}</span>}
           {time && <span className="bf-time">{time}</span>}
         </div>
 

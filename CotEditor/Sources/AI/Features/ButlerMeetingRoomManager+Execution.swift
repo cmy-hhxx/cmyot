@@ -225,6 +225,48 @@ typealias MeetingHarnessTurnRunner = @MainActor @Sendable (
 ) async throws -> PiAgentRunResult
 
 
+/// What one meeting harness turn consumed, handed to the usage recorder.
+nonisolated struct MeetingHarnessUsageRecord: Sendable, Equatable {
+
+    let feature: String
+    let model: String
+    let provider: String
+    let inputTokens: Int
+    let outputTokens: Int
+    let latencyMs: Int
+    let success: Bool
+}
+
+
+/// Builds the usage record of one meeting harness turn.
+///
+/// The harness reports no token counts, so both sides are estimated from the prompts and the reply —
+/// the same accounting the butler's own Pi RPC turns use.
+@MainActor
+enum MeetingHarnessUsage {
+
+    static func record(
+        botID: String,
+        configuration: AIConfiguration,
+        endpointProfile: AIEndpointProfile,
+        systemPrompt: String,
+        userPrompt: String,
+        result: PiAgentRunResult,
+        latencyMs: Int
+    ) -> MeetingHarnessUsageRecord {
+        MeetingHarnessUsageRecord(
+            feature: "meeting_\(botID)",
+            model: configuration.model,
+            provider: "Pi RPC · \(endpointProfile.endpoint.label)",
+            inputTokens: AINextTokenPredictor.estimateTokens(in: systemPrompt + "\n" + userPrompt),
+            outputTokens: AINextTokenPredictor.estimateTokens(in: result.text + "\n" + result.thinking),
+            latencyMs: max(1, latencyMs),
+            success: !result.aborted && !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+    }
+}
+
+
 extension ButlerMeetingRoomManager {
 
     struct MeetingTurnContext: Sendable {
@@ -1099,6 +1141,7 @@ extension ButlerMeetingRoomManager {
         )
         var lastStreamPush = Date.distantPast
         do {
+            let startedAt = Date()
             let result = try await self.harnessTurnRunner(request) { [weak self] event in
                 guard let self, self.activeGeneration == context.generation else { return }
                 switch event {
@@ -1111,19 +1154,22 @@ extension ButlerMeetingRoomManager {
                             makeStreamingMessage: makeStreamingMessage
                         )
                     case .needsYou(let question):
-                        self.recordHarnessNeedsYou(question)
+                        self.recordHarnessNeedsYou(question, bot: bot, slot: slot)
                     case .needsYouClosed(let id):
                         CotButlerManager.shared.expireNeedsYou(requestID: id)
                     default:
                         break
                 }
             }
+            self.recordHarnessUsage(botID: bot.id, request: request, result: result, startedAt: startedAt)
             let clean = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !result.aborted, !clean.isEmpty else { return nil }
             guard (context.isMentioned || context.mustRespond), MeetingRoomPersona.isPass(clean) else { return clean }
             
             request.userPrompt = userContext + "\n\n" + Self.passRetryNote(userSentSticker: context.userSentSticker)
+            let retryStartedAt = Date()
             let retry = try await self.harnessTurnRunner(request) { _ in }
+            self.recordHarnessUsage(botID: bot.id, request: request, result: retry, startedAt: retryStartedAt)
             let retryClean = retry.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !retry.aborted, !retryClean.isEmpty, !MeetingRoomPersona.isPass(retryClean) else { return nil }
             return retryClean
@@ -1152,11 +1198,40 @@ extension ButlerMeetingRoomManager {
     }
     
     
-    /// Puts a harness question card into the same Needs-you queue the butler uses.
-    private func recordHarnessNeedsYou(_ request: PiExtensionUIRequest) {
+    /// Puts a harness question card into the same Needs-you queue the butler uses, tagged with the bot
+    /// and the slot that raised it.
+    private func recordHarnessNeedsYou(_ request: PiExtensionUIRequest, bot: UnifiedBotDescriptor, slot: Int?) {
         let butler = CotButlerManager.shared
         guard !butler.activeSessionID.isEmpty else { return }
-        butler.recordNeedsYouRequest(request, sessionID: butler.activeSessionID)
+        butler.recordNeedsYouRequest(
+            request,
+            sessionID: butler.activeSessionID,
+            askerBotID: bot.id,
+            askerName: bot.name,
+            askerSlot: slot
+        )
+    }
+    
+    
+    /// Records what one finished harness turn consumed; a turn that threw has no result to record.
+    private func recordHarnessUsage(
+        botID: String,
+        request: MeetingHarnessTurnRequest,
+        result: PiAgentRunResult,
+        startedAt: Date
+    ) {
+        let latencyMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        self.harnessUsageRecorder(
+            MeetingHarnessUsage.record(
+                botID: botID,
+                configuration: request.configuration,
+                endpointProfile: request.endpointProfile,
+                systemPrompt: request.systemPrompt,
+                userPrompt: request.userPrompt,
+                result: result,
+                latencyMs: latencyMs
+            )
+        )
     }
     
     

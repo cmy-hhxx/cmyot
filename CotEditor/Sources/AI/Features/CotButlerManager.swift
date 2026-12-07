@@ -106,6 +106,11 @@ nonisolated struct ButlerNeedsYouPayload: Codable, Sendable, Equatable {
     /// Live host state overlaid when the message payload is built: `"pending" | "answered" | "cancelled" | "expired"`.
     var status: String? = nil
     var answer: String? = nil
+    /// Meeting bot that raised this question on its own harness slot; `nil` for the butler's own questions.
+    /// All three are absent from legacy payloads, so an older card simply shows no asker.
+    var askerBotID: String? = nil
+    var askerName: String? = nil
+    var askerSlot: Int? = nil
 }
 
 
@@ -2391,7 +2396,16 @@ final class CotButlerManager {
     // MARK: - Needs you (blocking `ask_user` questions)
 
     /// Appends the question card into the session that raised it and records its live state.
-    func recordNeedsYouRequest(_ request: PiExtensionUIRequest, sessionID: String) {
+    ///
+    /// `askerBotID` / `askerName` / `askerSlot` tag a question raised by a meeting bot on its own harness
+    /// slot; the butler's own questions leave them `nil`.
+    func recordNeedsYouRequest(
+        _ request: PiExtensionUIRequest,
+        sessionID: String,
+        askerBotID: String? = nil,
+        askerName: String? = nil,
+        askerSlot: Int? = nil
+    ) {
         let payload = ButlerNeedsYouPayload(
             requestID: request.id,
             question: request.question,
@@ -2399,7 +2413,10 @@ final class CotButlerManager {
             method: request.method,
             placeholder: request.placeholder,
             message: request.message,
-            createdAtMs: Int(request.createdAtMs)
+            createdAtMs: Int(request.createdAtMs),
+            askerBotID: askerBotID,
+            askerName: askerName,
+            askerSlot: askerSlot
         )
         self.needsYouStates[request.id] = ButlerNeedsYouState(status: "pending", answer: nil, payload: payload)
         let message = ButlerChatMessage(

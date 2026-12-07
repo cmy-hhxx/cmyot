@@ -591,6 +591,111 @@ struct ProactiveDispatchTests {
     }
 
 
+    @Test func needsYouAskerRoundTripsAndLegacyPayloadWithoutItStillDecodes() {
+        let payload = ButlerNeedsYouPayload(
+            requestID: "req-asker",
+            question: "要不要我直接改文档？",
+            options: ["改", "先别"],
+            method: "select",
+            createdAtMs: 1_700_000_000_000,
+            askerBotID: AIBotID.weeklyReport.rawValue,
+            askerName: "周报搭档",
+            askerSlot: 2
+        )
+        let encoded = CotButlerManager.encodeMetadata(ButlerMessageMetadata(needsYou: payload))
+        let decoded = CotButlerManager.decodeMetadata(from: encoded)
+        #expect(decoded.needsYou == payload)
+        #expect(decoded.needsYou?.askerBotID == AIBotID.weeklyReport.rawValue)
+        #expect(decoded.needsYou?.askerName == "周报搭档")
+        #expect(decoded.needsYou?.askerSlot == 2)
+
+        // A card persisted before the asker fields existed still decodes, and simply carries no asker.
+        let legacy = #"{"needsYou":{"requestID":"req-legacy","question":"旧卡片","options":["A","B"],"method":"select","createdAtMs":1}}"#
+        let legacyDecoded = CotButlerManager.decodeMetadata(from: legacy)
+        #expect(legacyDecoded.needsYou?.requestID == "req-legacy")
+        #expect(legacyDecoded.needsYou?.options == ["A", "B"])
+        #expect(legacyDecoded.needsYou?.askerBotID == nil)
+        #expect(legacyDecoded.needsYou?.askerName == nil)
+        #expect(legacyDecoded.needsYou?.askerSlot == nil)
+        #expect(CotButlerManager.decodeMetadata(from: "[]").needsYou == nil)
+    }
+
+
+    @Test func needsYouCardCarriesItsAskerIntoTheQueueAndPersistsIt() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotNeedsYouAsker-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "needsyou-asker.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        butler.startNewSession()
+        let sessionID = butler.activeSessionID
+        #expect(!sessionID.isEmpty)
+
+        let meetingRequest = PiExtensionUIRequest(
+            id: "ext-2#slot2",
+            channel: .butler,
+            method: "select",
+            question: "要不要我直接改文档？",
+            options: ["改", "先别"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_002_000
+        )
+        butler.recordNeedsYouRequest(
+            meetingRequest,
+            sessionID: sessionID,
+            askerBotID: AIBotID.weeklyReport.rawValue,
+            askerName: "周报搭档",
+            askerSlot: 2
+        )
+        let butlerRequest = PiExtensionUIRequest(
+            id: "ext-3",
+            channel: .butler,
+            method: "select",
+            question: "总管自己的提问？",
+            options: ["A", "B"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_001_000
+        )
+        butler.recordNeedsYouRequest(butlerRequest, sessionID: sessionID)
+
+        let pending = butler.pendingNeedsYouPayloads()
+        let meetingCard = pending.first { $0.requestID == "ext-2#slot2" }
+        #expect(meetingCard?.askerName == "周报搭档")
+        #expect(meetingCard?.askerBotID == AIBotID.weeklyReport.rawValue)
+        #expect(meetingCard?.askerSlot == 2)
+        // The butler's own question stays untagged, so its card shows no asker.
+        #expect(pending.first { $0.requestID == "ext-3" }?.askerName == nil)
+
+        let messages = db.fetchButlerMessages(sessionID: sessionID)
+        let persisted = messages.compactMap { CotButlerManager.decodeMetadata(from: $0.actionsJSON ?? "").needsYou }
+        #expect(persisted.first { $0.requestID == "ext-2#slot2" }?.askerName == "周报搭档")
+        #expect(persisted.first { $0.requestID == "ext-2#slot2" }?.askerSlot == 2)
+    }
+
+
+    @Test func webUIBundleRendersTheNeedsYouAskerAndKeepsForbiddenItemsOut() {
+        let webHTML = BeautifulAgentUIBundle.htmlDocument()
+        #expect(webHTML.contains("bf-ask-by"))
+        #expect(webHTML.contains("askerName"))
+        #expect(webHTML.contains("askerSlot"))
+
+        // Hard bundle constraints must survive the rebuild.
+        #expect(!webHTML.contains("dismissProactiveCard"))
+        #expect(!webHTML.contains("已连接 Pi 内核"))
+        #expect(!webHTML.contains("M12 2l2.4 7.2"))
+        for emoji in ["✨", "🚀", "🎉", "🤖"] {
+            #expect(!webHTML.contains(emoji))
+        }
+        #expect(webHTML.contains("requestAnimationFrame"))
+        #expect(webHTML.contains("backgroundWorkers"))
+        #expect(webHTML.contains("showEffort:!1"))
+    }
+
+
     @Test func webUIBundleShipsNeedsYouCardAndButlerHome() {
         let webHTML = BeautifulAgentUIBundle.htmlDocument()
         #expect(webHTML.contains("needsYouAnswer"))

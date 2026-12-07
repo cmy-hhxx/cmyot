@@ -623,6 +623,12 @@ a:hover .animated-underline::after {
   font-variant-numeric: tabular-nums;
 }
 
+.bf-ask-by {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--bf-ink-3);
+}
+
 .bf-pip {
   flex: none;
   width: 8px;

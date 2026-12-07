@@ -864,6 +864,166 @@ struct MeetingRoomQualityTests {
     }
 
 
+    @MainActor
+    @Test
+    func harnessTurnsRecordUsageUnderTheMeetingFeatureKey() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_harness_usage_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        // 1. A finished harness turn records one usage event under the feature key the AIService path uses.
+        let fixture = self.makeHarnessFixture(in: tempDir)
+        var records: [MeetingHarnessUsageRecord] = []
+        fixture.manager.harnessIsAvailable = { true }
+        fixture.manager.harnessUsageRecorder = { records.append($0) }
+        fixture.manager.harnessTurnRunner = { _, _ in
+            PiAgentRunResult(text: "已经改完了。", thinking: "先看了一遍", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+        let reply = await fixture.manager.generateUnifiedBotReply(
+            bot: fixture.bot,
+            context: fixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: "mr-bot-usage-1",
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: "mr-bot-usage-1", role: "bot", botID: fixture.bot.id, botName: fixture.bot.name,
+                    botHandle: fixture.bot.handle, botAccentHex: fixture.bot.accentHex, botRoleLabel: fixture.bot.roleLabel,
+                    text: text, status: "speaking", receipts: [], delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: fixture.botStore
+        )
+        #expect(reply == "已经改完了。")
+        #expect(records.count == 1)
+        #expect(records.first?.feature == "meeting_\(fixture.bot.id)")
+        #expect(records.first?.provider.hasPrefix("Pi RPC") == true)
+        #expect(records.first?.model.isEmpty == false)
+        #expect((records.first?.inputTokens ?? 0) > 0)
+        #expect((records.first?.outputTokens ?? 0) > 0)
+        #expect((records.first?.latencyMs ?? 0) >= 1)
+        #expect(records.first?.success == true)
+
+        // 2. The `[PASS]` retry is a second real request, so it is counted too.
+        let mentionedFixture = self.makeHarnessFixture(in: tempDir, isMentioned: true)
+        var retryRecords: [MeetingHarnessUsageRecord] = []
+        mentionedFixture.manager.harnessIsAvailable = { true }
+        mentionedFixture.manager.harnessUsageRecorder = { retryRecords.append($0) }
+        mentionedFixture.manager.harnessTurnRunner = { _, _ in
+            PiAgentRunResult(text: "[PASS]", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+        _ = await mentionedFixture.manager.generateUnifiedBotReply(
+            bot: mentionedFixture.bot,
+            context: mentionedFixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: "mr-bot-usage-2",
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: "mr-bot-usage-2", role: "bot", botID: mentionedFixture.bot.id, botName: mentionedFixture.bot.name,
+                    botHandle: mentionedFixture.bot.handle, botAccentHex: mentionedFixture.bot.accentHex,
+                    botRoleLabel: mentionedFixture.bot.roleLabel, text: text, status: "speaking", receipts: [],
+                    delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: mentionedFixture.botStore
+        )
+        #expect(retryRecords.count == 2)
+        #expect(retryRecords.allSatisfy { $0.feature == "meeting_\(mentionedFixture.bot.id)" })
+
+        // 3. An aborted harness turn is still recorded — as a failed request — and the turn falls back.
+        let abortedFixture = self.makeHarnessFixture(in: tempDir)
+        var abortedRecords: [MeetingHarnessUsageRecord] = []
+        abortedFixture.manager.harnessIsAvailable = { true }
+        abortedFixture.manager.harnessUsageRecorder = { abortedRecords.append($0) }
+        abortedFixture.manager.harnessTurnRunner = { _, _ in
+            PiAgentRunResult(text: "", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: true)
+        }
+        let fallbackReply = await abortedFixture.manager.generateUnifiedBotReply(
+            bot: abortedFixture.bot,
+            context: abortedFixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: "mr-bot-usage-3",
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: "mr-bot-usage-3", role: "bot", botID: abortedFixture.bot.id, botName: abortedFixture.bot.name,
+                    botHandle: abortedFixture.bot.handle, botAccentHex: abortedFixture.bot.accentHex,
+                    botRoleLabel: abortedFixture.bot.roleLabel, text: text, status: "speaking", receipts: [],
+                    delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: abortedFixture.botStore
+        )
+        #expect(abortedRecords.count == 1)
+        #expect(abortedRecords.first?.success == false)
+        #expect(!fallbackReply.isEmpty)
+    }
+
+
+    @MainActor
+    @Test
+    func meetingHarnessSwitchPersistsAndGatesRouting() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_harness_switch_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "meeting-switch.sqlite3"))
+        let manager = ButlerMeetingRoomManager(database: db)
+        #expect(manager.usesHarnessForBotTurns)
+
+        manager.usesHarnessForBotTurns = false
+        #expect(!manager.usesHarnessForBotTurns)
+        #expect(!MeetingHarnessRouting.shouldUseHarness(
+            isEnabled: manager.usesHarnessForBotTurns,
+            isAvailable: true,
+            hasEndpointProfile: true,
+            slot: 1
+        ))
+
+        // The switch is persisted, so a fresh manager on the same database reads the same value back.
+        let reloaded = ButlerMeetingRoomManager(database: db)
+        #expect(!reloaded.usesHarnessForBotTurns)
+        reloaded.usesHarnessForBotTurns = true
+        #expect(ButlerMeetingRoomManager(database: db).usesHarnessForBotTurns)
+
+        // The settings pane binds its switch to this property in both directions.
+        let repoRoot = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let settingsSource = try String(
+            contentsOf: repoRoot.appending(path: "CotEditor/Sources/Settings Window/Panes/AIBotsSettingsView.swift"),
+            encoding: .utf8
+        )
+        #expect(settingsSource.contains("$meetingBotsUseHarness"))
+        #expect(settingsSource.contains("ButlerMeetingRoomManager.shared.usesHarnessForBotTurns = enabled"))
+        #expect(settingsSource.contains("ButlerMeetingRoomManager.shared.usesHarnessForBotTurns"))
+    }
+
+
     // MARK: Harness Test Helpers
 
     @MainActor

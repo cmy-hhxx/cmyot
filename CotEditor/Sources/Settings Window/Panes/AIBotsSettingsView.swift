@@ -855,6 +855,7 @@ struct AIModelsSettingsView: View {
     
     @State private var piKernel = PiKernelManager.shared
     @State private var kernelEnabled: Bool = PiKernelManager.shared.isKernelEnabled
+    @State private var meetingBotsUseHarness: Bool = ButlerMeetingRoomManager.shared.usesHarnessForBotTurns
     
     init() {
         let initial = Self.loadGatewayState()
@@ -977,6 +978,8 @@ struct AIModelsSettingsView: View {
                 .frame(minHeight: 40)
                 .background(self.cardSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 1))
+                
+                self.meetingHarnessRow
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UserProfileManager.activeProfileDidChangeNotification)) { _ in
@@ -989,6 +992,31 @@ struct AIModelsSettingsView: View {
     
     
     // MARK: - Add Subscription / Official API Menu Bar
+    
+    /// Meeting / group-chat bot turns may run on the harness; off forces every turn onto `AIService`.
+    private var meetingHarnessRow: some View {
+        HStack(spacing: 10) {
+            Text(AppLanguage.text("会议 / 群聊 Bot 走 Pi 内核", en: "Meeting Bots on Pi Kernel"))
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            
+            Spacer()
+            
+            Toggle("", isOn: self.$meetingBotsUseHarness)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .onChange(of: self.meetingBotsUseHarness) { _, enabled in
+                    ButlerMeetingRoomManager.shared.usesHarnessForBotTurns = enabled
+                }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(minHeight: 40)
+        .background(self.cardSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 1))
+    }
+    
     
     private var addSubscriptionBar: some View {
         let existingProviders = Set(self.slots.map { $0.profile.provider })
@@ -1375,6 +1403,7 @@ struct AIModelsSettingsView: View {
             self.expandedID = nil
         }
         self.kernelEnabled = self.piKernel.isKernelEnabled
+        self.meetingBotsUseHarness = ButlerMeetingRoomManager.shared.usesHarnessForBotTurns
     }
     
     private func fetchRemoteModels(for id: UUID, silentError: Bool) async {

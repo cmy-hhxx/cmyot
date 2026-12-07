@@ -91,6 +91,9 @@ export type NeedsYouPayload = {
   createdAtMs?: number;
   status?: "pending" | "answered" | "cancelled" | "expired" | string | null;
   answer?: string | null;
+  askerBotID?: string | null;
+  askerName?: string | null;
+  askerSlot?: number | null;
 };
 
 export type AgentMessage = {

@@ -353,6 +353,18 @@ final class ButlerMeetingRoomManager {
     /// a mock daemon so no real `pi` / `omp` is ever spawned.
     @ObservationIgnored var harnessIsAvailable: @MainActor @Sendable () -> Bool = { PiKernelManager.shared.canRunRPC }
     @ObservationIgnored var harnessTurnRunner: MeetingHarnessTurnRunner = ButlerMeetingRoomManager.liveHarnessTurnRunner
+    /// Usage seam of one harness turn: production writes `AnalyticsManager`, tests capture the records.
+    @ObservationIgnored var harnessUsageRecorder: @MainActor @Sendable (MeetingHarnessUsageRecord) -> Void = { record in
+        AnalyticsManager.shared.recordAIUsage(
+            feature: record.feature,
+            model: record.model,
+            provider: record.provider,
+            inputTokens: record.inputTokens,
+            outputTokens: record.outputTokens,
+            latencyMs: record.latencyMs,
+            success: record.success
+        )
+    }
     @ObservationIgnored private var cachedRosterKey: String?
     @ObservationIgnored private var cachedRosterAt: Date = .distantPast
     @ObservationIgnored private var cachedRoster: [MeetingRoomParticipantPayload] = []
