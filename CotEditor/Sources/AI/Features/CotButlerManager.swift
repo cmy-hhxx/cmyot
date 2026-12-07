@@ -2327,9 +2327,7 @@ final class CotButlerManager {
                 self.recordNeedsYouRequest(request, sessionID: sessionID)
 
             case .needsYouClosed(let id):
-                if let state = self.needsYouStates[id], state.status == "pending" {
-                    self.needsYouStates[id] = ButlerNeedsYouState(status: "expired", answer: nil, payload: state.payload)
-                }
+                self.expireNeedsYou(requestID: id)
 
             case .settled:
                 NotificationCenter.default.post(name: Self.turnDidSettleNotification, object: self)
@@ -2413,6 +2411,13 @@ final class CotButlerManager {
             createdAt: Date()
         )
         self.recordAssistantTurn(message, resolvedText: request.question, sessionID: sessionID)
+    }
+
+
+    /// Marks a question card expired once its daemon can no longer answer it.
+    func expireNeedsYou(requestID: String) {
+        guard let state = self.needsYouStates[requestID], state.status == "pending" else { return }
+        self.needsYouStates[requestID] = ButlerNeedsYouState(status: "expired", answer: nil, payload: state.payload)
     }
 
 

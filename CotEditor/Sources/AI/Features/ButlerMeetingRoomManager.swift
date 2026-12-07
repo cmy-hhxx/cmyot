@@ -344,6 +344,15 @@ final class ButlerMeetingRoomManager {
     let database: CotLocalDatabase
     @ObservationIgnored var activeTask: Task<Void, Never>?
     @ObservationIgnored var activeGeneration: UInt64 = 0
+    /// Whether meeting / group-chat bot turns may run on the harness; flip off to force `AIService`.
+    var usesHarnessForBotTurns: Bool {
+        get { self.database.bool(forKey: CotLocalDatabase.ConfigKey.butlerMeetingBotsUseHarness, default: true) }
+        set { self.database.set(newValue, forKey: CotLocalDatabase.ConfigKey.butlerMeetingBotsUseHarness) }
+    }
+    /// Harness availability + execution seam: production resolves `PiKernelManager.shared`, tests inject
+    /// a mock daemon so no real `pi` / `omp` is ever spawned.
+    @ObservationIgnored var harnessIsAvailable: @MainActor @Sendable () -> Bool = { PiKernelManager.shared.canRunRPC }
+    @ObservationIgnored var harnessTurnRunner: MeetingHarnessTurnRunner = ButlerMeetingRoomManager.liveHarnessTurnRunner
     @ObservationIgnored private var cachedRosterKey: String?
     @ObservationIgnored private var cachedRosterAt: Date = .distantPast
     @ObservationIgnored private var cachedRoster: [MeetingRoomParticipantPayload] = []
@@ -352,6 +361,21 @@ final class ButlerMeetingRoomManager {
     
     static let encoder = JSONEncoder()
     static let decoder = JSONDecoder()
+    
+    /// Production harness runner: one warm `pi` / `omp` daemon per meeting bot slot.
+    static let liveHarnessTurnRunner: MeetingHarnessTurnRunner = { request, onEvent in
+        try await PiKernelManager.shared.runRPCTurn(
+            channel: .butler,
+            logicalSessionKey: request.logicalSessionKey,
+            systemPrompt: request.systemPrompt,
+            userPrompt: request.userPrompt,
+            priorHistoryContext: nil,
+            endpointProfile: request.endpointProfile,
+            configuration: request.configuration,
+            concurrentSlot: request.slot,
+            onEvent: onEvent
+        )
+    }
     
     
     init(database: CotLocalDatabase = .shared) {

@@ -1256,6 +1256,7 @@ final class PiKernelManager {
         configuration: AIConfiguration,
         thinkingLevel: String? = nil,
         workingDirectory: URL? = nil,
+        concurrentSlot: Int? = nil,
         onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
     ) async throws -> PiAgentRunResult {
         let dialect = self.harnessDialect
@@ -1303,7 +1304,8 @@ final class PiKernelManager {
             thinkingLevel: effectiveThinking,
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
-            priorHistoryContext: priorHistoryContext
+            priorHistoryContext: priorHistoryContext,
+            concurrentSlot: concurrentSlot
         )
         return try await PiRPCRuntime.shared.runTurn(request, onEvent: onEvent)
     }

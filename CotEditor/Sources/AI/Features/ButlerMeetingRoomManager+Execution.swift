@@ -166,6 +166,65 @@ nonisolated enum MeetingTurnFanOut {
 }
 
 
+/// Pure, deterministic harness-routing rules of one meeting fan-out: which speaker owns which stable
+/// daemon slot, and whether a bot turn may run on the harness at all.
+nonisolated enum MeetingHarnessRouting {
+
+    /// Extra slot daemons one channel may keep alive at the same time.
+    static var slotBudget: Int { PiRPCRuntime.TimeoutPolicy.default.maxConcurrentSlotDaemons }
+
+
+    /// Stable 1-based slot per speaker in speaking order; `nil` marks a speaker beyond the budget,
+    /// which must stay on `AIService`. The slot never changes inside one turn.
+    static func slots(speakerCount: Int, budget: Int = MeetingHarnessRouting.slotBudget) -> [Int?] {
+        (0..<max(0, speakerCount)).map { index in
+            let slot = index + 1
+            return slot <= max(0, budget) ? slot : nil
+        }
+    }
+
+
+    /// Slot of a standalone turn (e.g. the butler wrap-up that runs after the fan-out settled).
+    static func standaloneSlot(budget: Int = MeetingHarnessRouting.slotBudget) -> Int? {
+        self.slots(speakerCount: 1, budget: budget).first ?? nil
+    }
+
+
+    /// A turn may run on the harness only when the user has not forced `AIService`, a harness binary
+    /// is available, an endpoint profile resolves, and the speaker owns a slot inside the budget.
+    static func shouldUseHarness(
+        isEnabled: Bool,
+        isAvailable: Bool,
+        hasEndpointProfile: Bool,
+        slot: Int?
+    ) -> Bool {
+        guard isEnabled, isAvailable, hasEndpointProfile, let slot else { return false }
+        return slot >= 1
+    }
+}
+
+
+/// Everything one meeting bot turn needs to run on a warm harness daemon.
+nonisolated struct MeetingHarnessTurnRequest: Sendable {
+
+    let botID: String
+    let logicalSessionKey: String
+    let systemPrompt: String
+    var userPrompt: String
+    let configuration: AIConfiguration
+    let endpointProfile: AIEndpointProfile
+    let slot: Int
+}
+
+
+/// Runs one meeting bot turn on the harness. Throwing means "fall back to `AIService`" — a meeting
+/// turn never fails because the harness did.
+typealias MeetingHarnessTurnRunner = @MainActor @Sendable (
+    MeetingHarnessTurnRequest,
+    @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+) async throws -> PiAgentRunResult
+
+
 extension ButlerMeetingRoomManager {
 
     struct MeetingTurnContext: Sendable {
@@ -425,6 +484,7 @@ extension ButlerMeetingRoomManager {
                 bot: butler,
                 context: ctx,
                 stickerState: stickerState,
+                harnessSlot: MeetingHarnessRouting.standaloneSlot(),
                 botStore: botStore
             )
         }
@@ -548,6 +608,7 @@ extension ButlerMeetingRoomManager {
                 bot: butler,
                 context: ctx,
                 stickerState: stickerState,
+                harnessSlot: MeetingHarnessRouting.standaloneSlot(),
                 botStore: botStore
             )
         }
@@ -566,6 +627,8 @@ extension ButlerMeetingRoomManager {
     ) async -> (reports: [MeetingTurnReport], stickerState: StickerTurnState) {
         guard !turns.isEmpty else { return ([], base) }
 
+        // Speaking order fixes the harness slot of every speaker for this whole turn.
+        let harnessSlots = MeetingHarnessRouting.slots(speakerCount: turns.count)
         var outcomes: [MeetingTurnFanOut.Outcome] = []
         await withTaskGroup(of: MeetingTurnFanOut.Outcome.self) { group in
             for (index, turn) in turns.enumerated() {
@@ -577,6 +640,7 @@ extension ButlerMeetingRoomManager {
                         bot: turn.bot,
                         context: turn.context,
                         stickerState: turn.stickerSeed,
+                        harnessSlot: harnessSlots[index],
                         botStore: botStore
                     )
                     return MeetingTurnFanOut.Outcome(
@@ -620,6 +684,7 @@ extension ButlerMeetingRoomManager {
         bot: UnifiedBotDescriptor,
         context: MeetingTurnContext,
         stickerState: StickerTurnState,
+        harnessSlot: Int? = nil,
         botStore: AIBotStore
     ) async -> MeetingTurnFanOut.Result {
         var state = stickerState
@@ -680,6 +745,7 @@ extension ButlerMeetingRoomManager {
             makeStreamingMessage: { makeMessage($0, "speaking") },
             stickerCandidates: candidates,
             allowStickerOnly: allowStickerOnly,
+            harnessSlot: harnessSlot,
             botStore: botStore
         )
         guard self.activeGeneration == context.generation else {
@@ -849,7 +915,7 @@ extension ButlerMeetingRoomManager {
     }
     
     
-    private func generateUnifiedBotReply(
+    func generateUnifiedBotReply(
         bot: UnifiedBotDescriptor,
         context: MeetingTurnContext,
         telemetry: MeetingBotDailyTelemetry?,
@@ -858,6 +924,7 @@ extension ButlerMeetingRoomManager {
         makeStreamingMessage: @escaping (String) -> MeetingRoomMessage,
         stickerCandidates: [StickerAsset],
         allowStickerOnly: Bool,
+        harnessSlot: Int? = nil,
         botStore: AIBotStore
     ) async -> String {
         let evidence = telemetry?.evidenceSummary ?? ""
@@ -876,6 +943,82 @@ extension ButlerMeetingRoomManager {
             )
         }
         
+        let prompts = self.buildBotTurnPrompts(
+            bot: bot,
+            context: context,
+            evidence: evidence,
+            receipts: receipts,
+            placeholderID: placeholderID,
+            stickerCandidates: stickerCandidates,
+            allowStickerOnly: allowStickerOnly
+        )
+        
+        // Harness first (tools, memory, Needs-you); any unavailability or failure falls through to AIService.
+        if let harnessReply = await self.runHarnessBotReply(
+            bot: bot,
+            context: context,
+            systemPrompt: prompts.system,
+            userContext: prompts.user,
+            configuration: config,
+            slot: harnessSlot,
+            placeholderID: placeholderID,
+            makeStreamingMessage: makeStreamingMessage,
+            botStore: botStore
+        ) {
+            return harnessReply
+        }
+        
+        var lastStreamPush = Date.distantPast
+        do {
+            let raw = try await AIService.shared.chat(
+                [.system(prompts.system), .user(prompts.user)],
+                configuration: config,
+                analyticsFeature: "meeting_\(bot.id)"
+            ) { [weak self] partial in
+                guard let self, self.activeGeneration == context.generation else { return }
+                lastStreamPush = self.pushStreamingPreview(
+                    partial,
+                    placeholderID: placeholderID,
+                    botID: bot.id,
+                    lastPush: lastStreamPush,
+                    makeStreamingMessage: makeStreamingMessage
+                )
+            }
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (context.isMentioned || context.mustRespond) && MeetingRoomPersona.isPass(clean) {
+                let retryRaw = try await AIService.shared.chat(
+                    [.system(prompts.system), .user(prompts.user + "\n\n" + Self.passRetryNote(userSentSticker: context.userSentSticker))],
+                    configuration: config,
+                    analyticsFeature: "meeting_\(bot.id)"
+                )
+                let retryClean = retryRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !MeetingRoomPersona.isPass(retryClean) { return retryClean }
+            } else if !clean.isEmpty {
+                return clean
+            }
+        } catch {
+            // Fall back cleanly
+        }
+        
+        return Self.buildOfflineFallbackReport(
+            bot: bot,
+            evidence: evidence,
+            context: context,
+            receipts: receipts
+        )
+    }
+    
+    
+    /// Builds the system prompt and the user context block of one bot turn.
+    private func buildBotTurnPrompts(
+        bot: UnifiedBotDescriptor,
+        context: MeetingTurnContext,
+        evidence: String,
+        receipts: [String],
+        placeholderID: String,
+        stickerCandidates: [StickerAsset],
+        allowStickerOnly: Bool
+    ) -> (system: String, user: String) {
         let systemPrompt = MeetingRoomPersona.systemPrompt(
             bot: bot,
             isMentioned: context.isMentioned,
@@ -910,57 +1053,138 @@ extension ButlerMeetingRoomManager {
                 contextLines.append("【群里同事刚刚已经回应的（请换你自己的性格或专长角度直接回应用户，不要复读同事原话）】\n\(merged)")
             }
         }
-        let userContext = contextLines.joined(separator: "\n\n")
-        
-        var lastStreamPush = Date.distantPast
-        do {
-            let raw = try await AIService.shared.chat(
-                [.system(systemPrompt), .user(userContext)],
-                configuration: config,
-                analyticsFeature: "meeting_\(bot.id)"
-            ) { [weak self] partial in
-                guard let self, self.activeGeneration == context.generation else { return }
-                let now = Date()
-                guard now.timeIntervalSince(lastStreamPush) >= 0.08 else { return }
-                lastStreamPush = now
-                let sanitized = BotReplyDirectiveParser.stripDirectivesForLiveDisplay(partial)
-                guard !sanitized.isEmpty else { return }
-                if let idx = self.messages.firstIndex(where: { $0.id == placeholderID }) {
-                    self.messages[idx].text = sanitized
-                    self.revision &+= 1
-                } else {
-                    self.messages.append(makeStreamingMessage(sanitized))
-                    self.botStatuses[bot.id] = "speaking"
-                    self.revision &+= 1
-                }
-            }
-            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if (context.isMentioned || context.mustRespond) && MeetingRoomPersona.isPass(clean) {
-                let retryNote = context.userSentSticker
-                    ? "注意：用户刚发了表情包，请直接看懂画面情绪并自然回应（或回一张贴切表情包），禁止回复 [PASS]，也不要汇报工作。"
-                    : "注意：请站在用户视角直接给出自然、有帮助的答复，禁止回复 [PASS]。"
-                let retryRaw = try await AIService.shared.chat(
-                    [.system(systemPrompt), .user(userContext + "\n\n" + retryNote)],
-                    configuration: config,
-                    analyticsFeature: "meeting_\(bot.id)"
-                )
-                let retryClean = retryRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !MeetingRoomPersona.isPass(retryClean) { return retryClean }
-            } else if !clean.isEmpty {
-                return clean
-            }
-        } catch {
-            // Fall back cleanly
-        }
-        
-        return Self.buildOfflineFallbackReport(
-            bot: bot,
-            evidence: evidence,
-            context: context,
-            receipts: receipts
-        )
+        return (systemPrompt, contextLines.joined(separator: "\n\n"))
     }
     
+    
+    /// Correction note appended when a bot that must answer replied `[PASS]`.
+    private static func passRetryNote(userSentSticker: Bool) -> String {
+        userSentSticker
+            ? "注意：用户刚发了表情包，请直接看懂画面情绪并自然回应（或回一张贴切表情包），禁止回复 [PASS]，也不要汇报工作。"
+            : "注意：请站在用户视角直接给出自然、有帮助的答复，禁止回复 [PASS]。"
+    }
+    
+    
+    /// Runs this bot turn on the harness, or returns `nil` when the turn must stay on `AIService`:
+    /// no usable harness binary, the user forced `AIService`, no endpoint profile, no slot inside the
+    /// budget, or the harness failed / stayed empty this turn.
+    private func runHarnessBotReply(
+        bot: UnifiedBotDescriptor,
+        context: MeetingTurnContext,
+        systemPrompt: String,
+        userContext: String,
+        configuration: AIConfiguration,
+        slot: Int?,
+        placeholderID: String,
+        makeStreamingMessage: @escaping (String) -> MeetingRoomMessage,
+        botStore: AIBotStore
+    ) async -> String? {
+        let endpointProfile = Self.harnessEndpointProfile(for: bot, botStore: botStore)
+        let allowed = MeetingHarnessRouting.shouldUseHarness(
+            isEnabled: self.usesHarnessForBotTurns,
+            isAvailable: self.harnessIsAvailable(),
+            hasEndpointProfile: endpointProfile != nil,
+            slot: slot
+        )
+        guard allowed, let endpointProfile, let slot else { return nil }
+        
+        var request = MeetingHarnessTurnRequest(
+            botID: bot.id,
+            logicalSessionKey: "meeting:\(self.activeSessionID):bot:\(bot.id)",
+            systemPrompt: systemPrompt,
+            userPrompt: userContext,
+            configuration: configuration,
+            endpointProfile: endpointProfile,
+            slot: slot
+        )
+        var lastStreamPush = Date.distantPast
+        do {
+            let result = try await self.harnessTurnRunner(request) { [weak self] event in
+                guard let self, self.activeGeneration == context.generation else { return }
+                switch event {
+                    case .textDelta(let text), .textEnd(let text):
+                        lastStreamPush = self.pushStreamingPreview(
+                            text,
+                            placeholderID: placeholderID,
+                            botID: bot.id,
+                            lastPush: lastStreamPush,
+                            makeStreamingMessage: makeStreamingMessage
+                        )
+                    case .needsYou(let question):
+                        self.recordHarnessNeedsYou(question)
+                    case .needsYouClosed(let id):
+                        CotButlerManager.shared.expireNeedsYou(requestID: id)
+                    default:
+                        break
+                }
+            }
+            let clean = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !result.aborted, !clean.isEmpty else { return nil }
+            guard (context.isMentioned || context.mustRespond), MeetingRoomPersona.isPass(clean) else { return clean }
+            
+            request.userPrompt = userContext + "\n\n" + Self.passRetryNote(userSentSticker: context.userSentSticker)
+            let retry = try await self.harnessTurnRunner(request) { _ in }
+            let retryClean = retry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !retry.aborted, !retryClean.isEmpty, !MeetingRoomPersona.isPass(retryClean) else { return nil }
+            return retryClean
+        } catch {
+            return nil
+        }
+    }
+    
+    
+    /// Resolves the gateway this bot's harness turn talks to, mirroring `resolvedConfiguration(forBotID:)`.
+    private static func harnessEndpointProfile(
+        for bot: UnifiedBotDescriptor,
+        botStore: AIBotStore
+    ) -> AIEndpointProfile? {
+        if let builtIn = bot.builtInID {
+            return botStore.resolvedEndpointProfile(for: builtIn)
+        }
+        let profiles = AIEndpointStore.profiles
+        if let targetID = bot.customProfile?.endpointID,
+           let matched = profiles.first(where: { $0.id == targetID })
+        {
+            return matched
+        }
+        let activeID = AIEndpointStore.activeID ?? profiles.first?.id
+        return profiles.first(where: { $0.id == activeID }) ?? profiles.first
+    }
+    
+    
+    /// Puts a harness question card into the same Needs-you queue the butler uses.
+    private func recordHarnessNeedsYou(_ request: PiExtensionUIRequest) {
+        let butler = CotButlerManager.shared
+        guard !butler.activeSessionID.isEmpty else { return }
+        butler.recordNeedsYouRequest(request, sessionID: butler.activeSessionID)
+    }
+    
+    
+    /// Applies the shared live-preview rules to one streaming snapshot — directive stripping, 0.08s
+    /// coalescing, and the placeholder write — and returns the timestamp of this push.
+    @discardableResult
+    private func pushStreamingPreview(
+        _ partial: String,
+        placeholderID: String,
+        botID: String,
+        lastPush: Date,
+        makeStreamingMessage: (String) -> MeetingRoomMessage
+    ) -> Date {
+        let now = Date()
+        guard now.timeIntervalSince(lastPush) >= 0.08 else { return lastPush }
+        let sanitized = BotReplyDirectiveParser.stripDirectivesForLiveDisplay(partial)
+        guard !sanitized.isEmpty else { return now }
+        if let idx = self.messages.firstIndex(where: { $0.id == placeholderID }) {
+            self.messages[idx].text = sanitized
+        } else {
+            self.messages.append(makeStreamingMessage(sanitized))
+            self.botStatuses[botID] = "speaking"
+        }
+        self.revision &+= 1
+        return now
+    }
+    
+
     
     private static func detectMentionedCustomBots(
         in prompt: String,

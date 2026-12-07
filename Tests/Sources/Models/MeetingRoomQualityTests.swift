@@ -555,4 +555,426 @@ struct MeetingRoomQualityTests {
         #expect(MeetingTurnFanOut.reorderedMessages(appended, turnMessageIDs: ["m-c"]).map(\.id) == ["u-1", "m-c", "m-a"])
         #expect(MeetingTurnFanOut.reorderedMessages(appended, turnMessageIDs: ["m-missing"]).map(\.id) == ["u-1", "m-c", "m-a"])
     }
+
+
+    // MARK: Harness Routing (meeting bots on per-slot pi / omp daemons)
+
+    @Test
+    func harnessSlotsFollowSpeakingOrderAndNeverExceedTheDaemonBudget() {
+        #expect(MeetingHarnessRouting.slotBudget == PiRPCRuntime.TimeoutPolicy.default.maxConcurrentSlotDaemons)
+        #expect(MeetingHarnessRouting.slots(speakerCount: 3) == [1, 2, 3])
+        #expect(MeetingHarnessRouting.slots(speakerCount: 6, budget: 4) == [1, 2, 3, 4, nil, nil])
+        #expect(MeetingHarnessRouting.slots(speakerCount: 0).isEmpty)
+        #expect(MeetingHarnessRouting.slots(speakerCount: 2, budget: 0) == [nil, nil])
+        #expect(MeetingHarnessRouting.standaloneSlot() == 1)
+        #expect(MeetingHarnessRouting.standaloneSlot(budget: 0) == nil)
+
+        // Every fallback reason keeps the turn on AIService.
+        #expect(MeetingHarnessRouting.shouldUseHarness(isEnabled: true, isAvailable: true, hasEndpointProfile: true, slot: 1))
+        #expect(!MeetingHarnessRouting.shouldUseHarness(isEnabled: false, isAvailable: true, hasEndpointProfile: true, slot: 1))
+        #expect(!MeetingHarnessRouting.shouldUseHarness(isEnabled: true, isAvailable: false, hasEndpointProfile: true, slot: 1))
+        #expect(!MeetingHarnessRouting.shouldUseHarness(isEnabled: true, isAvailable: true, hasEndpointProfile: false, slot: 1))
+        #expect(!MeetingHarnessRouting.shouldUseHarness(isEnabled: true, isAvailable: true, hasEndpointProfile: true, slot: nil))
+        #expect(!MeetingHarnessRouting.shouldUseHarness(isEnabled: true, isAvailable: true, hasEndpointProfile: true, slot: 0))
+    }
+
+
+    @MainActor
+    @Test
+    func meetingBotTurnRunsOnTheHarnessDaemonAndKeepsTheSanitizedStreamingPreview() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_harness_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        let fixture = self.makeHarnessFixture(in: tempDir)
+        let mockPi = try Self.writeMockMeetingPiScript(in: tempDir)
+        let piDir = tempDir.appending(path: "PiKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: piDir.appending(path: "extensions", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("// noop".utf8).write(to: piDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 20,
+            abortGraceMilliseconds: 120
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+
+        var receivedPrompts: [String] = []
+        var receivedSystemPrompts: [String] = []
+        var receivedSlots: [Int] = []
+        var sawTextDelta = false
+        fixture.manager.harnessIsAvailable = { true }
+        fixture.manager.harnessTurnRunner = { request, onEvent in
+            receivedPrompts.append(request.userPrompt)
+            receivedSystemPrompts.append(request.systemPrompt)
+            receivedSlots.append(request.slot)
+            let turn = PiRPCTurnRequest(
+                channel: .butler,
+                binaryPath: mockPi.path(percentEncoded: false),
+                agentDirectoryURL: piDir,
+                databasePath: tempDir.appending(path: "cot.sqlite3").path(percentEncoded: false),
+                workspaceConfigStamp: "s1",
+                workingDirectoryURL: nil,
+                logicalSessionKey: request.logicalSessionKey,
+                providerID: "mock-provider",
+                modelID: "mock-model",
+                thinkingLevel: nil,
+                systemPrompt: request.systemPrompt,
+                userPrompt: request.userPrompt,
+                priorHistoryContext: nil,
+                concurrentSlot: request.slot
+            )
+            return try await runtime.runTurn(turn) { event in
+                if case .textDelta = event { sawTextDelta = true }
+                onEvent(event)
+            }
+        }
+
+        let placeholderID = "mr-bot-harness-1"
+        let reply = await fixture.manager.generateUnifiedBotReply(
+            bot: fixture.bot,
+            context: fixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: placeholderID,
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: placeholderID, role: "bot", botID: fixture.bot.id, botName: fixture.bot.name,
+                    botHandle: fixture.bot.handle, botAccentHex: fixture.bot.accentHex, botRoleLabel: fixture.bot.roleLabel,
+                    text: text, status: "speaking", receipts: [], delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: fixture.botStore
+        )
+
+        // The turn really ran on a slot daemon: one command, stable slot, and the daemon logged the prompt.
+        #expect(receivedSlots == [1])
+        #expect(receivedPrompts.count == 1)
+        #expect(receivedPrompts[0].contains("【用户刚发的内容"))
+        #expect(receivedSystemPrompts[0].contains("PASS"))
+        let daemonLog = (try? String(contentsOf: tempDir.appending(path: "prompt.log"), encoding: .utf8)) ?? ""
+        #expect(daemonLog.contains("【用户刚发的内容"))
+        #expect(sawTextDelta)
+
+        // Raw directives survive for `finalizeBotReplyMessage`, while the live preview stays sanitized.
+        #expect(reply == "[MOOD:happy] 收工，[STICKER:stk_demo] 汇报完毕")
+        let preview = fixture.manager.messages.first { $0.id == placeholderID }
+        #expect(preview != nil)
+        #expect(preview?.text.contains("收工") == true)
+        #expect(preview?.text.contains("汇报完毕") == true)
+        #expect(preview?.text.contains("[MOOD") == false)
+        #expect(preview?.text.contains("[STICKER") == false)
+        #expect(fixture.manager.botStatuses[fixture.bot.id] == "speaking")
+
+        let parsed = BotReplyDirectiveParser.parse(
+            raw: reply,
+            allowedStickerIDs: ["stk_demo"],
+            allowStickerOnly: false,
+            stickerOnlyCountInTurn: 0,
+            allowOnlineSearch: false
+        )
+        #expect(parsed.stickerID == "stk_demo")
+        #expect(parsed.text == "收工， 汇报完毕")
+    }
+
+
+    @MainActor
+    @Test
+    func meetingBotTurnFallsBackToAIServiceWithoutFailingTheTurn() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_harness_fallback_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        let fixture = self.makeHarnessFixture(in: tempDir)
+        var harnessCalls = 0
+        fixture.manager.harnessTurnRunner = { _, _ in
+            harnessCalls += 1
+            throw AIError.http(status: 503, message: "no harness")
+        }
+        let reply: (Int?) async -> String = { slot in
+            await fixture.manager.generateUnifiedBotReply(
+                bot: fixture.bot,
+                context: fixture.context,
+                telemetry: nil,
+                receipts: [],
+                placeholderID: "mr-bot-fallback-\(slot.map { "\($0)" } ?? "none")",
+                makeStreamingMessage: { text in
+                    MeetingRoomMessage(
+                        id: "mr-bot-fallback", role: "bot", botID: fixture.bot.id, botName: fixture.bot.name,
+                        botHandle: fixture.bot.handle, botAccentHex: fixture.bot.accentHex, botRoleLabel: fixture.bot.roleLabel,
+                        text: text, status: "speaking", receipts: [], delegatedFromButler: false, createdAtMs: 0
+                    )
+                },
+                stickerCandidates: [],
+                allowStickerOnly: false,
+                harnessSlot: slot,
+                botStore: fixture.botStore
+            )
+        }
+
+        // 1. No usable harness binary: the runner is never asked, AIService answers, the turn still replies.
+        fixture.manager.harnessIsAvailable = { false }
+        let unavailable = await reply(1)
+        #expect(harnessCalls == 0)
+        #expect(!unavailable.isEmpty)
+        #expect(!MeetingRoomPersona.isPass(unavailable))
+
+        // 2. The harness fails this turn: fall back instead of failing the turn.
+        fixture.manager.harnessIsAvailable = { true }
+        let failed = await reply(1)
+        #expect(harnessCalls == 1)
+        #expect(!failed.isEmpty)
+        #expect(!MeetingRoomPersona.isPass(failed))
+
+        // 3. Over the slot budget: no slot, so the harness is skipped entirely.
+        let overBudget = await reply(nil)
+        #expect(harnessCalls == 1)
+        #expect(!overBudget.isEmpty)
+
+        // 4. The user forced AIService: the harness stays untouched.
+        fixture.manager.usesHarnessForBotTurns = false
+        let forced = await reply(1)
+        #expect(harnessCalls == 1)
+        #expect(!forced.isEmpty)
+    }
+
+
+    @MainActor
+    @Test
+    func harnessRepliesKeepPassRetryAndNeedsYouQueueing() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_harness_pass_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        // An optional speaker keeps its `[PASS]`; a mentioned speaker gets exactly one harness retry.
+        let optionalFixture = self.makeHarnessFixture(in: tempDir, isMentioned: false)
+        var optionalCalls = 0
+        optionalFixture.manager.harnessIsAvailable = { true }
+        optionalFixture.manager.harnessTurnRunner = { _, _ in
+            optionalCalls += 1
+            return PiAgentRunResult(text: "[PASS]", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+        let optionalReply = await optionalFixture.manager.generateUnifiedBotReply(
+            bot: optionalFixture.bot,
+            context: optionalFixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: "mr-bot-pass-optional",
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: "mr-bot-pass-optional", role: "bot", botID: optionalFixture.bot.id, botName: optionalFixture.bot.name,
+                    botHandle: optionalFixture.bot.handle, botAccentHex: optionalFixture.bot.accentHex,
+                    botRoleLabel: optionalFixture.bot.roleLabel, text: text, status: "speaking", receipts: [],
+                    delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: optionalFixture.botStore
+        )
+        #expect(optionalCalls == 1)
+        #expect(MeetingRoomPersona.isPass(optionalReply))
+
+        let mentionedFixture = self.makeHarnessFixture(in: tempDir, isMentioned: true)
+        var mentionedPrompts: [String] = []
+        mentionedFixture.manager.harnessIsAvailable = { true }
+        mentionedFixture.manager.harnessTurnRunner = { request, onEvent in
+            mentionedPrompts.append(request.userPrompt)
+            if mentionedPrompts.count == 1 {
+                let question = PiExtensionUIRequest(
+                    id: "ext-meeting-1#slot1",
+                    channel: .butler,
+                    method: "select",
+                    question: "要不要我直接改文档？",
+                    options: ["改", "先别"],
+                    placeholder: nil,
+                    message: nil,
+                    createdAtMs: 0
+                )
+                onEvent(.needsYou(question))
+                onEvent(.needsYouClosed(id: question.id))
+                return PiAgentRunResult(text: "[PASS]", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+            }
+            return PiAgentRunResult(text: "已经改完了。", thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+        let mentionedReply = await mentionedFixture.manager.generateUnifiedBotReply(
+            bot: mentionedFixture.bot,
+            context: mentionedFixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: "mr-bot-pass-mentioned",
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: "mr-bot-pass-mentioned", role: "bot", botID: mentionedFixture.bot.id, botName: mentionedFixture.bot.name,
+                    botHandle: mentionedFixture.bot.handle, botAccentHex: mentionedFixture.bot.accentHex,
+                    botRoleLabel: mentionedFixture.bot.roleLabel, text: text, status: "speaking", receipts: [],
+                    delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: mentionedFixture.botStore
+        )
+        #expect(mentionedPrompts.count == 2)
+        #expect(mentionedPrompts[1].contains("禁止回复 [PASS]"))
+        #expect(mentionedReply == "已经改完了。")
+
+        // The slot-qualified question entered the shared Needs-you queue and expired when its daemon closed it.
+        #expect(CotButlerManager.shared.needsYouState(for: "ext-meeting-1#slot1")?.status == "expired")
+    }
+
+
+    // MARK: Harness Test Helpers
+
+    @MainActor
+    private func makeHarnessFixture(
+        in dir: URL,
+        isMentioned: Bool = false
+    ) -> (
+        manager: ButlerMeetingRoomManager,
+        botStore: AIBotStore,
+        bot: UnifiedBotDescriptor,
+        context: ButlerMeetingRoomManager.MeetingTurnContext
+    ) {
+        let db = CotLocalDatabase(customURL: dir.appending(path: "meeting-harness-\(UUID().uuidString).sqlite3"))
+        let botStore = AIBotStore(database: db)
+        let manager = ButlerMeetingRoomManager(database: db)
+        manager.activeGeneration = 7
+        let bot = UnifiedBotDescriptor(
+            id: AIBotID.weeklyReport.rawValue,
+            isBuiltIn: true,
+            builtInID: .weeklyReport,
+            customProfile: nil,
+            name: "周报搭档",
+            nickname: "周报",
+            handle: "@周报",
+            roleLabel: "周报",
+            accentHex: "#2F6BFF",
+            personaPrompt: "",
+            preferredStickerCategories: [],
+            emotion: BotEmotionEngine.initialState(botID: AIBotID.weeklyReport.rawValue, baseline: .calm),
+            isEnabled: true
+        )
+        let context = ButlerMeetingRoomManager.MeetingTurnContext(
+            rawPrompt: "今天进度如何",
+            llmPrompt: "今天进度如何",
+            currentUserMessageID: "mr-user-1",
+            userSentSticker: false,
+            userSticker: nil,
+            isProgressCheck: true,
+            isMentioned: isMentioned,
+            mustRespond: isMentioned,
+            isButlerSynthesis: false,
+            delegatedFromButler: false,
+            shouldRefresh: false,
+            generation: 7,
+            allowRemoteAI: true,
+            telemetryMap: [:],
+            subordinateReports: []
+        )
+        return (manager, botStore, bot, context)
+    }
+
+
+    /// Writes a self-contained executable mock `pi --mode rpc` script that logs every prompt it receives
+    /// and streams one reply carrying raw sticker / mood directives.
+    private static func writeMockMeetingPiScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-pi-meeting.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, time
+
+        log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt.log")
+
+        def emit(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n")
+            sys.stdout.flush()
+
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                cmd = json.loads(raw)
+            except Exception:
+                continue
+            cid = cmd.get("id")
+            ctype = cmd.get("type")
+
+            if ctype in ("set_model", "set_thinking_level", "new_session", "get_state"):
+                emit({"type": "response", "id": cid, "command": ctype, "success": True})
+                continue
+
+            if ctype == "abort":
+                emit({"type": "response", "id": cid, "command": "abort", "success": True})
+                continue
+
+            if ctype == "prompt":
+                msg = cmd.get("message", "")
+                with open(log_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(msg, ensure_ascii=False) + "\\n")
+                emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+                emit({
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                        "type": "text_delta",
+                        "contentIndex": 0,
+                        "delta": "[MOOD:happy] 收工，[STICK"
+                    }
+                })
+                time.sleep(0.12)
+                emit({
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                        "type": "text_delta",
+                        "contentIndex": 0,
+                        "delta": "ER:stk_demo] 汇报完毕"
+                    }
+                })
+                emit({"type": "agent_settled"})
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
 }

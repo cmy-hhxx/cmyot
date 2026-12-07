@@ -371,6 +371,22 @@ M1 期间修掉的两个实现缺陷：
 | 未验证 | 真实 `pi` / `omp` 二进制未跑（提问测试用 mock daemon）；`concurrentSlot` 目前仍只有测试在设置，生产侧（群聊 / 会议）尚未接线，因此「群聊 / 会议里的 bot 提问」还没有真实链路；300s 默认回收阈值未实测 |
 | 后续项 | ① 会议 / 群聊按 bot 分配槽位并接线（`ButlerMeetingRoomManager+Execution` 本刀未动）；② 卡片上区分「哪个 bot / 槽位在问」需要 `ButlerNeedsYouPayload` + WebUI 改动，本刀不做（宿主 id 已足够路由）；③ omp 的 `ask_user` 往返仍未接；④ `AgentHarnessSession` protocol 抽象仍未做；⑤ `PiRPCSession.swift` 继续变长，SwiftLint `file_length` warning 仍在（不卡门禁） |
 
+### 4.12 M4(b) 第三刀结果（2026-12-07，会议 / 群聊 bot 走 harness）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `ButlerMeetingRoomManager+Execution.swift`、`ButlerMeetingRoomManager.swift`、`PiKernelManager.swift`、`CotButlerManager.swift`、`CotLocalDatabase.swift`、`MeetingRoomQualityTests.swift`（追加 4 个测试 + 1 个 mock daemon）、`plan.md`；无新增源文件；WebUI / `BeautifulAgentUI.html` / M5 / 频控 / DND / 层级语义 / `handleIncomingJSON` / `PiHarnessDialect` / ready 门 / 空闲回收 / 槽位提问语义一行未动 |
+| 接线 | `generateUnifiedBotReply` 先问 harness，再走原来的 `AIService.shared.chat`；`PiKernelManager.runRPCTurn` 新增 `concurrentSlot: Int? = nil`（默认 nil，既有 3 个调用点字节不变），会议侧统一走 `channel: .butler` + 槽位 daemon；会话键 `meeting:<activeSessionID>:bot:<botID>`（同一 bot 复用自己那条 warm daemon） |
+| 走 harness / 兜底判定 | 纯函数 `MeetingHarnessRouting.shouldUseHarness(isEnabled:isAvailable:hasEndpointProfile:slot:)`：开关关 / 没有可用 harness 二进制（`PiKernelManager.canRunRPC`）/ 没有 endpoint profile / 没有槽位（超预算）→ 一律不尝试，直接回落 AIService；harness 本轮抛错、`aborted`、空文本、必须回答却仍 `[PASS]` → 也回落 AIService；AIService 再失败才走既有离线兜底。**任何情况下这一轮都不会失败** |
+| 槽位分配 | `runFanOutBotTurns` 按发言顺序一次性算 `MeetingHarnessRouting.slots(speakerCount:)`（1 起，预算 = `TimeoutPolicy.default.maxConcurrentSlotDaemons` = 4），一轮内固定不变；超预算的 speaker 拿 `nil` → AIService。总管收口这种独立轮拿 `standaloneSlot()`（= 1） |
+| 流式与指令 | harness 的 `.textDelta` / `.textEnd`（runtime 已按 block 累积）与 AIService 的 partial 共用同一个 `pushStreamingPreview`（`stripDirectivesForLiveDisplay` + 0.08s 节流 + 占位消息写入 + `speaking` 状态）；harness 返回的原始文本原样交给 `finalizeBotReplyMessage`，`[PASS]` / 贴纸 / 情绪解析、贴纸预算、receipts、`historySnapshot`、`activeGeneration` 取消语义、M4 消息顺序全部未改；必须回答却 `[PASS]` 时在 harness 上重试一次（沿用同一句纠正提示） |
+| 提问进队列 | harness 的 `.needsYou` 走 `CotButlerManager.recordNeedsYouRequest`（进同一个 Needs-you 队列，槽位限定 id 天然唯一），`.needsYouClosed` 走新抽出的 `expireNeedsYou(requestID:)`（原来内联在 `handlePiStreamEvent` 里的同一段逻辑，语义不变） |
+| 开关 | `butler.meetingBotsUseHarness`（默认 true）+ `ButlerMeetingRoomManager.usesHarnessForBotTurns`；关掉即强制 AIService。**目前只有持久化开关，没有设置面板入口** |
+| 测试 | 追加 4 个：① 槽位按发言顺序稳定且不超预算 + 四种回落原因逐条判定；② mock `pi --mode rpc` daemon 跑通一整轮（daemon 日志里确有会议上下文 prompt、slot=1、收到 `textDelta`、预览被清洗、原始指令保留且 `BotReplyDirectiveParser.parse` 仍解析出贴纸）；③ 不可用 / 本轮报错 / 超预算 / 强制 AIService 四种情况都回落且本轮有回复；④ harness 回复的 `[PASS]` 保留、必须回答时只重试一次且带上纠正提示、槽位提问进队列并在 daemon 关闭后 expired |
+| 门禁 | `./Scripts/verify.sh --tests ProactiveDispatchTests --tests Round36ButlerWorkspaceAndMemoryTests --tests MeetingRoomQualityTests --tests Round43VimMaterialProactiveDashboardTests --tests Round35AIBackendAndDashboardHeroTests --tests Round34BeautifulAgentAndPiTests` 退出 0：形式验证自测 27/27、`mode=diff files=6 errors=0 warnings=0 (clean)`、全文 0 处 `[ERROR]`；115 个测试（7 个 suite）通过，`** TEST SUCCEEDED **` |
+| 未验证 | 真实 `pi` / `omp` 二进制没跑（harness 测试用 mock daemon）；真实会议里的工具调用（读记忆 / 搜文档 / `editor_action`）与提问往返没有端到端实测；harness 轮目前**不写 `AnalyticsManager` 用量**（AIService 路径会写）；`cot-tools.ts` 的工具事件在群聊里没有任何呈现 |
+| 后续项 | ① 提问卡片上区分「哪个 bot / 哪个槽位在问」（需 `ButlerNeedsYouPayload` + WebUI 改动）；② 工具 / 思考事件在群聊消息上的呈现（现在只吃文本增量）；③ 设置面板里给 `usesHarnessForBotTurns` 一个开关；④ harness 轮补 `recordAIUsage`（feature `meeting_<botID>`）；⑤ 会议 bot 目前共用 `.butler` 通道的槽位预算，与总管私聊主 daemon 互不取消，但预算被会议占满时其它 slot 调用方会拿 503；⑥ `AgentHarnessSession` protocol 抽象仍未做；⑦ `PiRPCSession.swift` / `ButlerMeetingRoomManager+Execution.swift` 继续变长，SwiftLint `file_length` warning 仍在（不卡门禁） |
+
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
 - bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。

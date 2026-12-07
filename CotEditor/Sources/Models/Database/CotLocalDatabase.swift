@@ -191,6 +191,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         static let butlerMeetingRoomJSON = "butler.meetingRoomHistoryJSON"
         static let butlerMeetingRoomIsActive = "butler.meetingRoomIsActive"
         static let butlerMeetingRoomActiveSessionID = "butler.meetingRoomActiveSessionID"
+        static let butlerMeetingBotsUseHarness = "butler.meetingBotsUseHarness"
         static let butlerFloatingPanelPinned = "butler.floatingPanelPinned"
         static let butlerFloatingPanelFrameJSON = "butler.floatingPanelFrameJSON"
         static let cotPassSerialCode = "pass.serialCode"
