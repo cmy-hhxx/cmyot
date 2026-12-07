@@ -510,4 +510,180 @@ struct Round36ButlerWorkspaceAndMemoryTests {
         #expect(!prompt.contains("- 事实201"))
         #expect(prompt.contains("50 more lines stay in MEMORY.md."))
     }
+
+
+    // MARK: 6. Every Bot Owns Its SOUL.md / MEMORY.md
+
+    @Test func everyBotSeedsItsOwnSoulAndMemoryFromItsCurrentPersona() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "per-bot.sqlite3"))
+        db.aiPersona = "全局人设：先给结论。"
+        let botStore = AIBotStore(database: db)
+        var translate = botStore.config(for: .translate)
+        translate.customPersona = "翻译官自己的口吻。"
+        botStore.updateConfig(translate, for: .translate)
+
+        let store = CotMemoryStore(
+            database: db,
+            agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory),
+            botStore: botStore
+        )
+        store.upsertMemory(dimension: .writingStyle, factKey: "butler_fact", title: "总管的事实", detail: "")
+
+        store.ensureBotWorkspace(.translate)
+        store.ensureBotWorkspace(.summarize)
+
+        #expect(store.soulDescription(.translate) == "翻译官自己的口吻。")
+        #expect(store.soulDescription(.summarize) == "全局人设：先给结论。")
+
+        // A bot's own MEMORY.md starts from the seed document: another bot's SQLite facts never leak into it.
+        let translateMemory = try String(contentsOf: try #require(store.memoryURL(.translate)), encoding: .utf8)
+        #expect(translateMemory == BotMemoryLines.seedDocument)
+        let butlerMemory = try String(contentsOf: try #require(store.memoryURL(.butler)), encoding: .utf8)
+        #expect(butlerMemory.contains("总管的事实"))
+
+        let notesDir = try #require(store.topicNotesDirectoryURL(.translate)).path(percentEncoded: false)
+        #expect(FileManager.default.fileExists(atPath: notesDir))
+    }
+
+
+    @Test func eachBotPromptUsesItsOwnSoulAndMemoryFile() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "per-bot-prompt.sqlite3"))
+        db.aiPersona = "全局人设：先给结论。"
+        let botStore = AIBotStore(database: db)
+        var translate = botStore.config(for: .translate)
+        translate.customPersona = "翻译官自己的口吻。"
+        botStore.updateConfig(translate, for: .translate)
+
+        let store = CotMemoryStore(
+            database: db,
+            agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory),
+            botStore: botStore
+        )
+        store.ensureBotWorkspace(.translate)
+        store.ensureBotWorkspace(.summarize)
+        #expect(store.addFact("翻译官的私事", for: .translate, author: "translate"))
+        #expect(store.addFact("提炼师的私事", for: .summarize, author: "summarize"))
+
+        let translateContext = store.compiledKYCContext(botID: .translate)
+        #expect(translateContext.contains("翻译官的私事"))
+        #expect(!translateContext.contains("提炼师的私事"))
+
+        let manager = CotButlerManager(database: db, memoryStore: store)
+        let prompt = manager.buildDelegatedBotSystemPrompt(for: .translate, workspacePath: nil)
+        #expect(prompt.contains("翻译官自己的口吻。"))
+        #expect(prompt.contains("翻译官的私事"))
+        #expect(!prompt.contains("提炼师的私事"))
+        #expect(!prompt.contains("全局人设：先给结论。"))
+    }
+
+
+    @Test func globalPersonaChangeOnlyCoversBotsWithoutTheirOwnPersona() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "global-persona.sqlite3"))
+        db.aiPersona = "旧全局人设。"
+        let botStore = AIBotStore(database: db)
+        var translate = botStore.config(for: .translate)
+        translate.customPersona = "翻译官自己的口吻。"
+        botStore.updateConfig(translate, for: .translate)
+
+        let store = CotMemoryStore(
+            database: db,
+            agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory),
+            botStore: botStore
+        )
+        store.ensureBotWorkspace(.translate)
+        store.ensureBotWorkspace(.summarize)
+        store.writeSoul("总管手写的 soul。", for: .butler)
+
+        let manager = CotButlerManager(database: db, memoryStore: store)
+        manager.applyGlobalPersonaToAllBots("新全局人设。", clearPerBotOverrides: true, botStore: botStore)
+
+        #expect(db.aiPersona == "新全局人设。")
+        #expect(store.soulDescription(.summarize) == "新全局人设。")
+        // A bot with a persona of its own keeps its soul, and clearing the override never erases the file.
+        #expect(botStore.config(for: .translate).customPersona.isEmpty)
+        #expect(store.soulDescription(.translate) == "翻译官自己的口吻。")
+        // Butler's file keeps its existing global-persona path.
+        #expect(store.soulDescription(.butler) == "总管手写的 soul。")
+    }
+
+
+    @Test func topicNotesStayInsideTheBotsOwnMemoryFolder() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let notesDir = tempDir.appending(path: "agents/translate/memory", directoryHint: .isDirectory)
+        let plain = try #require(BotTopicNotes.fileURL(topic: " 投资框架 ", in: notesDir))
+        #expect(plain.lastPathComponent == "投资框架.md")
+        #expect(plain.path.hasPrefix(notesDir.standardizedFileURL.path + "/"))
+
+        let nested = try #require(BotTopicNotes.fileURL(topic: "projects/alpha.md", in: notesDir))
+        #expect(nested.lastPathComponent == "alpha.md")
+        #expect(nested.path.hasPrefix(notesDir.standardizedFileURL.path + "/"))
+
+        for refused in ["../escape.md", "a/../../escape.md", "/etc/passwd", "~/notes.md", "", "   ", "..", "./x.md", "a\\b.md", "a//b.md"] {
+            #expect(BotTopicNotes.fileURL(topic: refused, in: notesDir) == nil)
+        }
+        #expect(BotTopicNotes.maxFileBytes == 256 * 1024)
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "notes.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        store.ensureBotWorkspace(.translate)
+
+        let noteURL = try #require(store.topicNoteURL(.translate, topic: "投资框架"))
+        try "框架笔记".write(to: noteURL, atomically: true, encoding: .utf8)
+        #expect(try String(contentsOf: noteURL, encoding: .utf8) == "框架笔记")
+        #expect(store.topicNoteURL(.translate, topic: "../../butler/MEMORY.md") == nil)
+        #expect(store.topicNoteURL(.butler, topic: "投资框架")?.path != noteURL.path)
+    }
+
+
+    @Test func onlyButlersMemoryEntersTheSqliteIndex() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "index.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        store.ensureBotWorkspace(.translate)
+        store.ensureBotWorkspace(.summarize)
+
+        #expect(store.addFact("翻译官的私事", for: .translate, author: "translate"))
+        #expect(!store.memories.contains { $0.title == "翻译官的私事" })
+        let translateMemory = try String(contentsOf: try #require(store.memoryURL(.translate)), encoding: .utf8)
+        #expect(translateMemory.contains("翻译官的私事"))
+
+        let handWritten = "# Memory\n\nOne line per fact, newest first. Longer notes go in memory/<topic>.md.\n\n- 提炼师手写的私事\n"
+        try handWritten.write(to: try #require(store.memoryURL(.summarize)), atomically: true, encoding: .utf8)
+        store.reloadBotMemory(.summarize)
+        #expect(!store.memories.contains { $0.title == "提炼师手写的私事" })
+
+        // Butler keeps its SQLite index, history and undo.
+        #expect(store.addFact("总管的公事", author: "butler"))
+        #expect(store.memories.contains { $0.title == "总管的公事" })
+        #expect(store.undoLastMemoryChange(for: .butler))
+        #expect(!store.memories.contains { $0.title == "总管的公事" })
+    }
+
+
+    @Test func cotToolsExposeTopicNoteToolsConfinedToTheBotsFolder() {
+        #expect(PiCotToolsExtension.toolNames.contains("read_topic_note"))
+        #expect(PiCotToolsExtension.toolNames.contains("write_topic_note"))
+
+        let source = PiCotToolsExtension.source
+        #expect(source.contains("name: \"read_topic_note\""))
+        #expect(source.contains("name: \"write_topic_note\""))
+        #expect(source.contains("TOPIC_NOTE_MAX_BYTES"))
+        #expect(source.contains("-bot.txt"))
+        #expect(source.contains("已拒绝"))
+        // `--tools` narrowing must keep listing every registered tool.
+        #expect(source.components(separatedBy: "pi.registerTool({").count - 1 == PiCotToolsExtension.toolNames.count)
+    }
 }

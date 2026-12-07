@@ -121,15 +121,17 @@ import Observation
         
         let customBotPersona = botConfig.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         let isQuick = action.isQuickAction
-        let persona: String = if isQuick {
+        let legacyPersona: String = if isQuick {
             customBotPersona
         } else {
             customBotPersona.isEmpty
                 ? db.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
                 : customBotPersona
         }
+        // The bot's own `SOUL.md` is the persona; the DB persona only stands in when it has no folder yet.
+        let persona = CotMemoryStore.shared.soul(botID) ?? legacyPersona
         let stagePrompt = db.customStagePrompt(forKey: action.databaseConfigKey) ?? action.defaultSystemPrompt
-        let kycContext = isQuick ? "" : CotMemoryStore.shared.compiledKYCContext()
+        let kycContext = isQuick ? "" : CotMemoryStore.shared.compiledKYCContext(botID: botID)
         let fullSystemPrompt = [persona, kycContext, stagePrompt]
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
@@ -226,11 +228,15 @@ import Observation
         let botStore = AIBotStore.shared
         let botConfig = botStore.config(for: botID)
         let customBotPersona = botConfig.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
-        let persona = customBotPersona.isEmpty
+        let legacyPersona = customBotPersona.isEmpty
             ? CotLocalDatabase.shared.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
             : customBotPersona
+        let persona = CotMemoryStore.shared.soul(botID) ?? legacyPersona
         let stagePrompt = botStore.systemPrompt(for: botID)
-        let fullSystem = persona.isEmpty ? stagePrompt : "\(persona)\n\n\(stagePrompt)"
+        let memoryContext = CotMemoryStore.shared.compiledKYCContext(botID: botID)
+        let fullSystem = [persona, memoryContext, stagePrompt]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
         let resolvedConfig = botStore.resolvedConfiguration(for: botID)
         
         return try await self.executeBot(

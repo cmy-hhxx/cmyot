@@ -1039,7 +1039,9 @@ final class PiKernelManager {
             try self.ensureDirectory(botSessionDir, fileManager: fm)
             
             let customPersona = botCfg.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
-            let soul = botID == .butler ? CotMemoryStore.shared.soul(.butler) : nil
+            // Every bot reads its own `SOUL.md` / `MEMORY.md`; the DB persona only stands in when it has no folder.
+            CotMemoryStore.shared.ensureBotWorkspace(botID)
+            let soul = CotMemoryStore.shared.soul(botID)
             let effectivePersona = soul ?? (customPersona.isEmpty ? globalPersona : customPersona)
             let stagePrompt = resolvedBotStore.systemPrompt(for: botID)
             let memoryContext = CotMemoryStore.shared.compiledKYCContext(botID: botID)
@@ -1558,6 +1560,8 @@ final class PiKernelManager {
     /// loaded with CotEditor's native `extensions/cot-tools.ts`.
     ///
     /// `harness` names the session running the turn; `nil` keeps `PiRPCRuntime.shared`.
+    /// `botID` names the bot this turn belongs to, which is what confines the extension's topic-note tools to
+    /// that bot's own `agents/<botID>/memory/`; `nil` marks no bot, so those tools refuse.
     func runRPCTurn(
         channel: PiAgentChannel,
         logicalSessionKey: String,
@@ -1569,6 +1573,7 @@ final class PiKernelManager {
         thinkingLevel: String? = nil,
         workingDirectory: URL? = nil,
         concurrentSlot: Int? = nil,
+        botID: AIBotID? = nil,
         harness: (any AgentHarnessSession)? = nil,
         onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
     ) async throws -> PiAgentRunResult {
@@ -1603,6 +1608,10 @@ final class PiKernelManager {
         self.beginBotRun(trackedBot)
         defer { self.endBotRun(trackedBot) }
         
+        // An unresolved bot (e.g. a custom meeting bot without its own folder) writes an empty marker, so the
+        // extension's topic-note tools refuse instead of reaching into another bot's folder.
+        self.writeTurnBotMarker(botID, channel: channel, slot: concurrentSlot ?? 0)
+        
         let request = PiRPCTurnRequest(
             channel: channel,
             dialect: dialect,
@@ -1622,6 +1631,16 @@ final class PiKernelManager {
         )
         let session: any AgentHarnessSession = harness ?? PiRPCRuntime.shared
         return try await session.runTurn(request, onEvent: onEvent)
+    }
+    
+    
+    /// Names the bot this turn belongs to next to the daemon's dynamic system prompt, so `cot-tools.ts` can
+    /// confine its topic-note tools to that bot's own `agents/<botID>/memory/`.
+    private func writeTurnBotMarker(_ botID: AIBotID?, channel: PiAgentChannel, slot: Int) {
+        let runtimeDir = self.agentDirectoryURL.appending(path: "runtime", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+        let stem = PiDaemonKey(channel: channel, slot: slot).fileStem
+        try? Data((botID?.rawValue ?? "").utf8).write(to: runtimeDir.appending(path: "\(stem)-bot.txt"), options: .atomic)
     }
     
     

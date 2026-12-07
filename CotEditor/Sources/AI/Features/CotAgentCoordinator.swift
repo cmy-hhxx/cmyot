@@ -387,6 +387,11 @@ final class CotAgentCoordinator {
                 if self.database === CotLocalDatabase.shared {
                     CotMemoryStore.shared.writeSoul(prompt, for: .butler)
                 }
+                // Bots without a persona of their own follow the global one; a bot's own SOUL.md is never overwritten.
+                let ownPersona = Set(AIBotID.allCases.filter {
+                    !AIBotStore.shared.config(for: $0).customPersona.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })
+                self.memoryStore.applyGlobalPersonaToBots(prompt, botsWithOwnPersona: ownPersona)
                 return AppliedActionReceipt(symbolName: "sparkles", summary: AppLanguage.text("众 Bot 人设已同步", en: "All Bots Updated"))
                 
             case "update_bot":
@@ -399,6 +404,11 @@ final class CotAgentCoordinator {
                 if let persona = action.persona { cfg.customPersona = persona.trimmingCharacters(in: .whitespacesAndNewlines) }
                 if let model = action.modelOverride { cfg.modelOverride = model.trimmingCharacters(in: .whitespacesAndNewlines) }
                 botStore.updateConfig(cfg, for: botID)
+                // The bot's own persona lands in its SOUL.md; butler keeps its global-persona file.
+                let persona = cfg.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
+                if botID != .butler, !persona.isEmpty {
+                    self.memoryStore.writeSoul(persona, for: botID)
+                }
                 return AppliedActionReceipt(symbolName: botID.symbolName, summary: botID.displayName)
                 
             case "upsert_memory":

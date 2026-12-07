@@ -401,6 +401,7 @@ final class ButlerMeetingRoomManager {
                 endpointProfile: request.endpointProfile,
                 configuration: request.configuration,
                 concurrentSlot: request.slot,
+                botID: AIBotID(rawValue: request.botID),
                 harness: session,
                 onEvent: onEvent
             )

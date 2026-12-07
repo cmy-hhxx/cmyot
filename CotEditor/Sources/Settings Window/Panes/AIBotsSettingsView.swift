@@ -1933,6 +1933,10 @@ private struct AIBotInlineInspectorView: View {
         self.config.proactiveLevel = self.proactiveLevel
         self.config.customPersona = self.personaDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         self.botStore.updateConfig(self.config, for: self.botID)
+        // The bot's own persona lands in its SOUL.md; butler keeps its global-persona file.
+        if self.botID != .butler, !self.config.customPersona.isEmpty {
+            CotMemoryStore.shared.writeSoul(self.config.customPersona, for: self.botID)
+        }
         self.onEndpointsUpdated()
         
         withAnimation(.easeOut(duration: 0.15)) {

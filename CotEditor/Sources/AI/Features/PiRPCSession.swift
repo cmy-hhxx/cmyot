@@ -53,6 +53,11 @@ nonisolated struct PiDaemonKey: Hashable, Sendable {
 
     var isMain: Bool { self.slot == 0 }
 
+    /// `<channel><slot suffix>`: the stem every per-daemon runtime file shares (session dir, system prompt, bot marker).
+    var fileStem: String {
+        self.channel.rawValue + (self.isMain ? "" : "-s\(self.slot)")
+    }
+
     /// Host-side identity of one blocking dialog raised on this daemon.
     ///
     /// The main daemon keeps Pi's raw request id byte-identical; a slot daemon gets a slot-qualified id so two
@@ -426,6 +431,7 @@ actor PiRPCRuntime {
     private static let fastCotToolNames: Set<String> = [
         "lookup_stock_quote", "search_news", "web_search", "web_fetch",
         "get_workspace_context", "search_documents", "read_document", "read_memory", "editor_action",
+        "read_topic_note", "write_topic_note",
     ]
     
     private final class ChannelDaemon: @unchecked Sendable {
@@ -1293,19 +1299,18 @@ actor PiRPCRuntime {
         key: PiDaemonKey,
         workingDirectoryURL safeCWD: URL
     ) throws -> ChannelDaemon {
-        let slotSuffix = key.isMain ? "" : "-s\(key.slot)"
         let fm = FileManager.default
         let runtimeDir = request.agentDirectoryURL.appending(path: "runtime", directoryHint: .isDirectory)
         let sessionDir = request.agentDirectoryURL
             .appending(path: "sessions", directoryHint: .isDirectory)
-            .appending(path: "rpc-\(key.channel.rawValue)\(slotSuffix)", directoryHint: .isDirectory)
+            .appending(path: "rpc-\(key.fileStem)", directoryHint: .isDirectory)
         let extensionURL = request.agentDirectoryURL
             .appending(path: "extensions", directoryHint: .isDirectory)
             .appending(path: PiCotToolsExtension.filename)
         try fm.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
         
-        let systemPromptFile = runtimeDir.appending(path: "\(key.channel.rawValue)\(slotSuffix)-system.md")
+        let systemPromptFile = runtimeDir.appending(path: "\(key.fileStem)-system.md")
         try Data(request.systemPrompt.utf8).write(to: systemPromptFile, options: .atomic)
         
         let args = request.dialect.launchArguments(

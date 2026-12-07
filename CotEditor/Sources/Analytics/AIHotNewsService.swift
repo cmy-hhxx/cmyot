@@ -1872,7 +1872,8 @@ final class AIHotNewsService {
                     priorHistoryContext: priorSummary,
                     endpointProfile: endpointProfile,
                     configuration: resolvedConfig,
-                    thinkingLevel: effort.apiValue
+                    thinkingLevel: effort.apiValue,
+                    botID: .readingCompanion
                 ) { [weak self] event in
                     guard let self, self.activeChatGeneration == generation else { return }
                     let elapsedMs = max(0, Int(Date().timeIntervalSince(startedAt) * 1000))

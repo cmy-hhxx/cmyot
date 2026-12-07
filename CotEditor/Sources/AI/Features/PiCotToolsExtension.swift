@@ -46,13 +46,16 @@ nonisolated enum PiCotToolsExtension {
         "find_and_download_podcast",
         "send_sticker",
         "ask_user",
+        "read_topic_note",
+        "write_topic_note",
     ]
 
     static let source: String = #"""
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36";
 const EM_SEARCH_TOKEN = "D43BF722C8E33DA55D5C6812C6C46";
@@ -169,6 +172,51 @@ async function enqueueEditorAction(
   } catch {
     return false;
   }
+}
+
+const TOPIC_NOTE_MAX_BYTES = 256 * 1024;
+
+interface BotNotesIdentity {
+  botID: string;
+  memoryDir: string;
+}
+
+// The app names the bot of the current turn in a marker next to the dynamic system prompt; a warm daemon
+// serves several bots in turn, so this is what keeps topic notes inside one bot's own folder.
+function botNotesIdentity(): BotNotesIdentity | null {
+  const promptFile = (process.env.COT_DYNAMIC_SYSTEM_PROMPT_FILE || "").trim();
+  if (!promptFile) return null;
+  const promptName = path.basename(promptFile);
+  const stem = promptName.endsWith("-system.md")
+    ? promptName.slice(0, -"-system.md".length)
+    : path.basename(promptName, ".md");
+  const markerFile = path.join(path.dirname(promptFile), stem + "-bot.txt");
+  if (!existsSync(markerFile)) return null;
+  let botID = "";
+  try {
+    botID = readFileSync(markerFile, "utf8").trim();
+  } catch {
+    return null;
+  }
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(botID)) return null;
+  const agentDir = path.dirname(path.dirname(promptFile));
+  return { botID, memoryDir: path.join(agentDir, "agents", botID, "memory") };
+}
+
+// A topic is always relative to that one bot's memory/ folder: no absolute path, no `..`, nothing that
+// resolves outside it. Mirrors `BotTopicNotes.fileURL` on the app side.
+function resolveTopicNote(memoryDir: string, topic: string): string | null {
+  const trimmed = String(topic || "").trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("~") || trimmed.includes("\\") || trimmed.includes("\0")) {
+    return null;
+  }
+  const parts = trimmed.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return null;
+  const last = parts[parts.length - 1].toLowerCase().endsWith(".md") ? parts[parts.length - 1] : parts[parts.length - 1] + ".md";
+  const base = path.resolve(memoryDir);
+  const resolved = path.resolve(base, ...parts.slice(0, -1), last);
+  if (!resolved.startsWith(base + path.sep)) return null;
+  return resolved;
 }
 
 async function fetchText(
@@ -1316,6 +1364,78 @@ export default function (pi: ExtensionAPI) {
         }],
         details: { asked: true, answered: answer.length > 0, question, options },
       };
+    },
+  });
+
+  // 13. Read One Of Your Own Topic Notes (memory/<topic>.md)
+  pi.registerTool({
+    name: "read_topic_note",
+    label: "读取主题笔记",
+    description:
+      "读取你自己 memory/<topic>.md 里的长笔记（MEMORY.md 一行放不下的内容）。只能读你自己这个 Bot 的笔记目录，越界一律拒绝。",
+    parameters: Type.Object({
+      topic: Type.String({ description: "笔记主题，如 投资框架 或 projects/alpha.md" }),
+    }),
+    async execute(_id, params, _signal) {
+      const identity = botNotesIdentity();
+      if (!identity) {
+        return { content: [{ type: "text", text: "已拒绝：无法确定当前 Bot 身份（缺少本回合的运行时标记）。" }], details: { ok: false } };
+      }
+      const file = resolveTopicNote(identity.memoryDir, String(params.topic || ""));
+      if (!file) {
+        return {
+          content: [{ type: "text", text: "已拒绝：topic 只能是你自己 memory/ 目录下的相对路径（禁止 .. 与绝对路径）。" }],
+          details: { ok: false },
+        };
+      }
+      if (!existsSync(file)) {
+        return { content: [{ type: "text", text: `还没有这份主题笔记：${String(params.topic || "").trim()}` }], details: { ok: true, exists: false } };
+      }
+      try {
+        if (statSync(file).size > TOPIC_NOTE_MAX_BYTES) {
+          return { content: [{ type: "text", text: "已拒绝：这份主题笔记超过 256 KB 上限。" }], details: { ok: false } };
+        }
+        const text = readFileSync(file, "utf8");
+        return { content: [{ type: "text", text: text.length > 0 ? text : "（这份主题笔记是空的。）" }], details: { ok: true, exists: true } };
+      } catch {
+        return { content: [{ type: "text", text: "读取主题笔记失败。" }], details: { ok: false } };
+      }
+    },
+  });
+
+  // 14. Write One Of Your Own Topic Notes (memory/<topic>.md)
+  pi.registerTool({
+    name: "write_topic_note",
+    label: "写入主题笔记",
+    description:
+      "把你自己的长笔记整份写进 memory/<topic>.md（覆盖整个文件）。只能写你自己这个 Bot 的笔记目录，越界一律拒绝。",
+    parameters: Type.Object({
+      topic: Type.String({ description: "笔记主题，如 投资框架 或 projects/alpha.md" }),
+      content: Type.String({ description: "整份笔记正文（Markdown）" }),
+    }),
+    async execute(_id, params, _signal) {
+      const identity = botNotesIdentity();
+      if (!identity) {
+        return { content: [{ type: "text", text: "已拒绝：无法确定当前 Bot 身份（缺少本回合的运行时标记）。" }], details: { ok: false } };
+      }
+      const file = resolveTopicNote(identity.memoryDir, String(params.topic || ""));
+      if (!file) {
+        return {
+          content: [{ type: "text", text: "已拒绝：topic 只能是你自己 memory/ 目录下的相对路径（禁止 .. 与绝对路径）。" }],
+          details: { ok: false },
+        };
+      }
+      const content = String(params.content || "");
+      if (Buffer.byteLength(content, "utf8") > TOPIC_NOTE_MAX_BYTES) {
+        return { content: [{ type: "text", text: "已拒绝：单份主题笔记不得超过 256 KB。" }], details: { ok: false } };
+      }
+      try {
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, content, "utf8");
+        return { content: [{ type: "text", text: `已写入主题笔记：${String(params.topic || "").trim()}` }], details: { ok: true } };
+      } catch {
+        return { content: [{ type: "text", text: "写入主题笔记失败。" }], details: { ok: false } };
+      }
     },
   });
 }

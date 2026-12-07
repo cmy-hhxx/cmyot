@@ -544,6 +544,45 @@ nonisolated enum BotSoul {
 }
 
 
+// MARK: - memory/<topic>.md
+
+/// `memory/<topic>.md` beside a bot's `MEMORY.md`: the longer notes its seed line points at.
+///
+/// A topic is always relative to that one bot's `memory/` folder: no absolute path, no `..`, nothing that
+/// resolves outside it. `cot-tools.ts` mirrors these rules for the harness tools.
+nonisolated enum BotTopicNotes {
+
+    static let folderName = "memory"
+    /// One note file never exceeds this, so a runaway write cannot fill a bot folder.
+    static let maxFileBytes = 256 * 1024
+
+
+    /// `topic` as a file inside `memoryDirectory`, or `nil` when it would leave the folder.
+    static func fileURL(topic: String, in memoryDirectory: URL) -> URL? {
+        let trimmed = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("~"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0")
+        else { return nil }
+
+        let components = trimmed.components(separatedBy: "/")
+        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+
+        let base = memoryDirectory.standardizedFileURL
+        var last = components[components.count - 1]
+        if !last.lowercased().hasSuffix(".md") { last += ".md" }
+        let resolved = components.dropLast()
+            .reduce(base) { $0.appending(path: $1) }
+            .appending(path: last)
+            .standardizedFileURL
+        guard resolved.path.hasPrefix(base.path + "/") else { return nil }
+        return resolved
+    }
+}
+
+
 // MARK: - Store
 
 /// Central @MainActor store exposing the user's structured SQLite KYC memories,
@@ -571,15 +610,18 @@ final class CotMemoryStore {
     private let database: CotLocalDatabase
     /// `<agentDir>/agents`, one folder per bot holding `SOUL.md` and `MEMORY.md`; `nil` keeps SQLite-only behaviour.
     private let agentsDirectoryURL: URL?
+    /// Bot settings the persona seed reads; `nil` resolves `AIBotStore.shared` for the shared database.
+    private let botStore: AIBotStore?
     /// `MEMORY.md` as the app last recorded it, and when it was read, per bot.
     private var recordedMemory: [String: String] = [:]
     private var memoryModifiedAt: [String: Date] = [:]
     private var dbObserver: (any NSObjectProtocol)?
 
 
-    init(database: CotLocalDatabase = .shared, agentsDirectoryURL: URL? = nil) {
+    init(database: CotLocalDatabase = .shared, agentsDirectoryURL: URL? = nil, botStore: AIBotStore? = nil) {
         self.database = database
         self.agentsDirectoryURL = agentsDirectoryURL
+        self.botStore = botStore
         self.reloadFromDatabase()
         self.reloadBotMemory(.butler)
 
@@ -805,6 +847,41 @@ final class CotMemoryStore {
     }
 
 
+    /// The bot's own `memory/` folder, where its longer topic notes live.
+    func topicNotesDirectoryURL(_ botID: AIBotID) -> URL? {
+        self.botFolderURL(botID)?.appending(path: BotTopicNotes.folderName, directoryHint: .isDirectory)
+    }
+
+
+    /// One `memory/<topic>.md` of `botID`, or `nil` when the topic would leave that bot's notes folder.
+    func topicNoteURL(_ botID: AIBotID, topic: String) -> URL? {
+        self.topicNotesDirectoryURL(botID).flatMap { BotTopicNotes.fileURL(topic: topic, in: $0) }
+    }
+
+
+    /// Creates the bot's folder, `SOUL.md`, `MEMORY.md` and `memory/` when missing, so every bot has its own documents.
+    func ensureBotWorkspace(_ botID: AIBotID) {
+        guard let folder = self.botFolderURL(botID) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let notes = self.topicNotesDirectoryURL(botID) {
+            try? FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        }
+        _ = self.soul(botID)
+        self.ensureMemoryDocument(botID)
+    }
+
+
+    /// A global persona change reaches every bot that has no persona of its own; a bot's own `SOUL.md` stays.
+    /// Butler keeps its existing global-persona path and is not written here.
+    func applyGlobalPersonaToBots(_ persona: String, botsWithOwnPersona: Set<AIBotID> = []) {
+        let clean = persona.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        for botID in AIBotID.allCases where botID != .butler && !botsWithOwnPersona.contains(botID) {
+            self.writeSoul(clean, for: botID)
+        }
+    }
+
+
     /// `SOUL.md` for `botID`; seeded from the bot's current persona when the file does not exist yet.
     func soul(_ botID: AIBotID = .butler) -> String? {
         guard let url = self.soulURL(botID) else { return nil }
@@ -835,11 +912,14 @@ final class CotMemoryStore {
     }
 
 
-    /// Re-reads `MEMORY.md` and re-indexes it into SQLite; seeds the file from SQLite when it does not exist yet.
+    /// Re-reads `MEMORY.md` and re-indexes it into SQLite; seeds the file when it does not exist yet.
+    ///
+    /// Only butler's file is seeded from SQLite: every other bot starts from the plain seed document, because
+    /// its facts never enter the shared index (`applyFacts` keeps that table butler-only).
     func reloadBotMemory(_ botID: AIBotID) {
         guard let url = self.memoryURL(botID) else { return }
         guard let text = Self.readText(at: url) else {
-            let seeded = self.seedMemoryDocument()
+            let seeded = botID == .butler ? self.seedMemoryDocument() : BotMemoryLines.seedDocument
             Self.writeText(seeded, to: url)
             self.record(seeded, for: botID, url: url)
             self.applyFacts(BotMemoryLines.parseFacts(seeded), for: botID)
@@ -847,6 +927,13 @@ final class CotMemoryStore {
         }
         self.record(text, for: botID, url: url)
         self.applyFacts(BotMemoryLines.parseFacts(text), for: botID)
+    }
+
+
+    /// Writes `MEMORY.md` from its seed when the bot has none yet.
+    private func ensureMemoryDocument(_ botID: AIBotID) {
+        guard let url = self.memoryURL(botID), Self.readText(at: url) == nil else { return }
+        self.reloadBotMemory(botID)
     }
 
 
@@ -861,6 +948,7 @@ final class CotMemoryStore {
     /// The `MEMORY.md` lines a session loads, with a note about what stays on disk.
     func memoryPrompt(_ botID: AIBotID = .butler) -> String? {
         guard let url = self.memoryURL(botID) else { return nil }
+        self.ensureMemoryDocument(botID)
         self.refreshBotMemoryIfChanged(botID)
         guard let text = Self.readText(at: url) else { return nil }
         let loaded = BotMemoryLines.loadedLines(text)
@@ -1155,8 +1243,10 @@ final class CotMemoryStore {
 
     private func legacyPersona(_ botID: AIBotID) -> String {
         let global = self.database.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard self.database === CotLocalDatabase.shared else { return global }
-        let custom = AIBotStore.shared.config(for: botID).customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let botStore = self.botStore ?? (self.database === CotLocalDatabase.shared ? AIBotStore.shared : nil) else {
+            return global
+        }
+        let custom = botStore.config(for: botID).customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         return custom.isEmpty ? global : custom
     }
 

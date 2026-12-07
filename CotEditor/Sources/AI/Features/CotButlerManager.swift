@@ -1133,19 +1133,28 @@ final class CotButlerManager {
     }
     
     
-    func applyGlobalPersonaToAllBots(_ persona: String, clearPerBotOverrides: Bool = true) {
+    func applyGlobalPersonaToAllBots(
+        _ persona: String,
+        clearPerBotOverrides: Bool = true,
+        botStore: AIBotStore = .shared
+    ) {
         let clean = persona.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         self.database.aiPersona = clean
         if self.database === CotLocalDatabase.shared {
             CotMemoryStore.shared.writeSoul(clean, for: .butler)
         }
+        // Every bot without a persona of its own follows the global one; a bot's own SOUL.md is never overwritten.
+        let ownPersona = Set(AIBotID.allCases.filter {
+            !botStore.config(for: $0).customPersona.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
+        self.memoryStore.applyGlobalPersonaToBots(clean, botsWithOwnPersona: ownPersona)
         if clearPerBotOverrides {
             for botID in AIBotID.allCases {
-                var cfg = AIBotStore.shared.config(for: botID)
+                var cfg = botStore.config(for: botID)
                 if !cfg.customPersona.isEmpty {
                     cfg.customPersona = ""
-                    AIBotStore.shared.updateConfig(cfg, for: botID)
+                    botStore.updateConfig(cfg, for: botID)
                 }
             }
         }
@@ -1765,7 +1774,8 @@ final class CotButlerManager {
                     priorHistoryContext: nil,
                     endpointProfile: endpointProfile,
                     configuration: resolvedConfig,
-                    workingDirectory: workingDir
+                    workingDirectory: workingDir,
+                    botID: botID
                 ) { [weak self] event in
                     guard let self, self.activeTurnGeneration == generation else { return }
                     self.handlePiStreamEvent(event)
@@ -1928,7 +1938,8 @@ final class CotButlerManager {
         let customPersona = AIBotStore.shared.config(for: botID).customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         let globalPersona = self.database.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         let emotion = AIBotStore.shared.emotionState(for: botID.rawValue)
-        let kyc = self.memoryStore.compiledKYCContext()
+        let soul = self.memoryStore.soul(botID)
+        let kyc = self.memoryStore.compiledKYCContext(botID: botID)
         
         var parts: [String] = [
             "你是「\(botName)」（定位：\(botID.tagline)）。",
@@ -1958,11 +1969,15 @@ final class CotButlerManager {
         } else if botID == .organizeAndMerge {
             parts.append("注意：本次是在对话面板中与用户直接沟通，涉及整理结果时直接输出清晰的整理方案与正文。")
         }
-        if !customPersona.isEmpty {
-            parts.append("角色性格补充：\(customPersona)")
-        }
-        if !globalPersona.isEmpty {
-            parts.append("用户的全局表达偏好：\(globalPersona)")
+        if let soul, !soul.isEmpty {
+            parts.append("你的人设：\n\(soul)")
+        } else {
+            if !customPersona.isEmpty {
+                parts.append("角色性格补充：\(customPersona)")
+            }
+            if !globalPersona.isEmpty {
+                parts.append("用户的全局表达偏好：\(globalPersona)")
+            }
         }
         if !kyc.isEmpty {
             parts.append("你对用户的了解（自然体现在默契中）：\n\(kyc)")
@@ -2050,7 +2065,8 @@ final class CotButlerManager {
                     priorHistoryContext: priorHistory,
                     endpointProfile: endpointProfile,
                     configuration: resolvedConfig,
-                    workingDirectory: workingDir
+                    workingDirectory: workingDir,
+                    botID: .butler
                 ) { [weak self] event in
                     guard let self, self.activeTurnGeneration == generation else { return }
                     self.handlePiStreamEvent(event)
@@ -2761,7 +2777,7 @@ final class CotButlerManager {
             3. `web_search(query, limit?)` & `web_fetch(url)` — 全网实时检索最新事件、财报、公告与技术文档，并可抓取网页正文精读。
             4. `get_workspace_context()` — 读取用户当前打开的标签页、正在编辑的文档正文与选中文本。
             5. `search_documents(query?, limit?)` & `read_document(idOrTitle)` — 搜索并阅读用户的本地笔记与历史周报。
-            6. `read_memory()` — 读取用户已保存的长期记忆画像、股票自选池、关注信息源与创作者。
+            6. `read_memory()` — 读取用户已保存的长期记忆画像、股票自选池、关注信息源与创作者；`read_topic_note(topic)` / `write_topic_note(topic, content)` — 读写你自己 `memory/<topic>.md` 里的长笔记。
             7. `editor_action(type, ...)` — 即时控制 CotEditor 界面与记忆：
                - `open_board` / `convert_tab` (`board: "market"|"podcast"|"news"|"butler"|"document"`, `query`, `splitRight`)
                - `open_document` (`title`, `content`, `splitRight`)
