@@ -52,6 +52,14 @@ nonisolated struct PiDaemonKey: Hashable, Sendable {
     }
 
     var isMain: Bool { self.slot == 0 }
+
+    /// Host-side identity of one blocking dialog raised on this daemon.
+    ///
+    /// The main daemon keeps Pi's raw request id byte-identical; a slot daemon gets a slot-qualified id so two
+    /// daemons can never collide inside the one shared Needs-you queue, and an answer always names its daemon.
+    func needsYouRequestID(_ rawRequestID: String) -> String {
+        self.isMain ? rawRequestID : "\(rawRequestID)#slot\(self.slot)"
+    }
 }
 
 
@@ -431,6 +439,15 @@ actor PiRPCRuntime {
         let turnID: UUID
         let daemonID: UUID
     }
+
+    /// One blocking dialog awaiting a host answer: the daemon key that owns it, the id that daemon assigned (what
+    /// goes back on the wire), and the raising turn's event sink so closing it can always notify the host.
+    private struct PendingExtensionUIEntry {
+        let key: PiDaemonKey
+        let daemonID: UUID
+        let daemonRequestID: String
+        let onEvent: @MainActor @Sendable (PiAgentStreamEvent) -> Void
+    }
     
     private struct ActiveTurn {
         let id = UUID()
@@ -513,9 +530,9 @@ actor PiRPCRuntime {
     /// The channel's main in-flight turn; slot turns live in `slotTurns`.
     private var activeTurns: [PiAgentChannel: ActiveTurn] = [:]
     private var slotTurns: [PiDaemonKey: ActiveTurn] = [:]
-    /// Blocking extension-UI dialogs awaiting a host answer, keyed by the request id Pi assigned.
-    /// Main daemon only: slot daemons answer dialogs headlessly in this cut.
-    private var pendingExtensionUI: [String: (channel: PiAgentChannel, daemonID: UUID)] = [:]
+    /// Blocking extension-UI dialogs awaiting a host answer, keyed by the host-side request id (unique across
+    /// daemon keys) and owned by exactly one daemon key: main and opt-in slots alike.
+    private var pendingExtensionUI: [String: PendingExtensionUIEntry] = [:]
     /// Monotonic "last activity" stamp per daemon key feeding the pure idle-reclaim rule.
     private var lastDaemonActivityUptime: [PiDaemonKey: TimeInterval] = [:]
     /// The single armed one-shot reclaim timer per daemon key (never a resident poll).
@@ -867,10 +884,8 @@ actor PiRPCRuntime {
     
     
     private func abort(key: PiDaemonKey) {
-        // Needs-you dialogs only exist on the main daemon; a slot abort must never close the channel's questions.
-        if key.isMain {
-            self.cancelPendingExtensionUI(for: key.channel)
-        }
+        // Only this key's dialogs are released: a slot abort must never close a sibling slot's or the main questions.
+        self.cancelPendingExtensionUI(for: key)
         if let active = self.turn(for: key) {
             self.cancelActiveTurn(key: key, turnID: active.id, sendAbort: true)
             return
@@ -893,6 +908,8 @@ actor PiRPCRuntime {
     
     
     private func resetSession(key: PiDaemonKey, forceAbort: Bool) async {
+        // A reset invalidates this daemon's own blocking dialogs; sibling keys keep theirs.
+        self.cancelPendingExtensionUI(for: key)
         if forceAbort, let active = self.turn(for: key) {
             self.cancelActiveTurn(key: key, turnID: active.id, sendAbort: true)
         }
@@ -1279,10 +1296,8 @@ actor PiRPCRuntime {
     
     
     private func terminateDaemon(key: PiDaemonKey, expectedDaemonID: UUID?, reason: String) {
-        // Needs-you dialogs only exist on the main daemon: recycling a slot must never close the channel's questions.
-        if key.isMain {
-            self.cancelPendingExtensionUI(for: key.channel)
-        }
+        // Recycling one key releases only its own dialogs: a slot must never close the channel's other questions.
+        self.cancelPendingExtensionUI(for: key)
         if let expectedDaemonID, let current = self.daemon(for: key), current.id != expectedDaemonID {
             return
         }
@@ -1331,9 +1346,7 @@ actor PiRPCRuntime {
             return
         }
         let stderrText = daemon.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isMain {
-            self.cancelPendingExtensionUI(for: key.channel)
-        }
+        self.cancelPendingExtensionUI(for: key)
         self.removeDaemon(for: key)
         self.idleReclaimTasks.removeValue(forKey: key)?.cancel()
         self.lastDaemonActivityUptime.removeValue(forKey: key)
@@ -1425,8 +1438,8 @@ actor PiRPCRuntime {
             idleSeconds: max(0, now - (self.lastDaemonActivityUptime[key] ?? now)),
             isDaemonRunning: daemon.process.isRunning,
             hasInFlightTurn: self.turn(for: key) != nil || daemon.isRunningTurn,
-            // Slot daemons answer dialogs headlessly, so only the main key can own a pending question.
-            hasPendingExtensionUI: key.isMain && self.pendingExtensionUI.values.contains { $0.channel == key.channel },
+            // A blocking question keeps its own daemon alive; every other key is judged on its own state.
+            hasPendingExtensionUI: self.pendingExtensionUI.values.contains { $0.key == key },
             hasPendingResponses: self.pendingResponses.values.contains { $0.key == key }
         )
         if PiDaemonIdleReclaim.shouldReclaim(snapshot, idleThresholdSeconds: self.timeoutPolicy.idleReclaimSeconds) {
@@ -1533,16 +1546,17 @@ actor PiRPCRuntime {
     
     // MARK: - Extension UI Dialogs (Needs you)
 
-    /// Routes a blocking dialog: `ask_user` becomes a host question, anything else is cancelled headlessly as before.
+    /// Routes a blocking dialog of one daemon key: an `ask_user` dialog on the butler channel becomes a host
+    /// question in the shared Needs-you queue, anything else is cancelled headlessly as before.
     private func handleExtensionUIDialog(
-        channel: PiAgentChannel,
+        key: PiDaemonKey,
         daemon: ChannelDaemon,
         requestID: String,
         method: String,
         json: [String: Any]
     ) {
         let title = (json["title"] as? String) ?? ""
-        guard channel == .butler, var turn = self.activeTurns[channel], turn.daemonID == daemon.id else {
+        guard key.channel == .butler, var turn = self.turn(for: key), turn.daemonID == daemon.id else {
             self.writeExtensionUICancel(requestID: requestID, to: daemon)
             return
         }
@@ -1552,12 +1566,18 @@ actor PiRPCRuntime {
             return
         }
         turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
-        self.activeTurns[channel] = turn
-        self.pendingExtensionUI[requestID] = (channel: channel, daemonID: daemon.id)
+        self.setTurn(turn, for: key)
+        let hostRequestID = key.needsYouRequestID(requestID)
+        self.pendingExtensionUI[hostRequestID] = PendingExtensionUIEntry(
+            key: key,
+            daemonID: daemon.id,
+            daemonRequestID: requestID,
+            onEvent: turn.onEvent
+        )
 
         let request = PiExtensionUIRequest(
-            id: requestID,
-            channel: channel,
+            id: hostRequestID,
+            channel: key.channel,
             method: method,
             question: title,
             options: (json["options"] as? [String]) ?? [],
@@ -1589,12 +1609,12 @@ actor PiRPCRuntime {
         cancelled: Bool = false
     ) -> Bool {
         guard let pending = self.pendingExtensionUI.removeValue(forKey: requestID),
-              let daemon = self.daemons[pending.channel],
+              let daemon = self.daemon(for: pending.key),
               daemon.id == pending.daemonID,
               daemon.process.isRunning
         else { return false }
 
-        var reply: [String: Any] = ["type": "extension_ui_response", "id": requestID]
+        var reply: [String: Any] = ["type": "extension_ui_response", "id": pending.daemonRequestID]
         if cancelled {
             reply["cancelled"] = true
         } else if let confirmed {
@@ -1607,19 +1627,18 @@ actor PiRPCRuntime {
     }
 
 
-    /// Releases every pending dialog of a channel; `abort` alone never unblocks a blocked tool call.
-    private func cancelPendingExtensionUI(for channel: PiAgentChannel) {
-        let ids = self.pendingExtensionUI.compactMap { key, entry in entry.channel == channel ? key : nil }
+    /// Releases every pending dialog owned by one daemon key; sibling keys keep theirs, and `abort` alone never
+    /// unblocks a blocked tool call.
+    private func cancelPendingExtensionUI(for key: PiDaemonKey) {
+        let ids = self.pendingExtensionUI.compactMap { id, entry in entry.key == key ? id : nil }
         guard !ids.isEmpty else { return }
         var closedEvents: [(String, @MainActor @Sendable (PiAgentStreamEvent) -> Void)] = []
         for id in ids {
             guard let pending = self.pendingExtensionUI.removeValue(forKey: id) else { continue }
-            if let daemon = self.daemons[pending.channel], daemon.id == pending.daemonID, daemon.process.isRunning {
-                self.writeExtensionUICancel(requestID: id, to: daemon)
+            if let daemon = self.daemon(for: pending.key), daemon.id == pending.daemonID, daemon.process.isRunning {
+                self.writeExtensionUICancel(requestID: pending.daemonRequestID, to: daemon)
             }
-            if let turn = self.activeTurns[channel] {
-                closedEvents.append((id, turn.onEvent))
-            }
+            closedEvents.append((id, pending.onEvent))
         }
         for (id, onEvent) in closedEvents {
             Task { @MainActor in onEvent(.needsYouClosed(id: id)) }
@@ -1752,7 +1771,7 @@ actor PiRPCRuntime {
            let method = json["method"] as? String,
            ["select", "confirm", "input", "editor"].contains(method)
         {
-            self.handleExtensionUIDialog(channel: channel, daemon: daemon, requestID: reqID, method: method, json: json)
+            self.handleExtensionUIDialog(key: key, daemon: daemon, requestID: reqID, method: method, json: json)
             return
         }
         
@@ -1774,8 +1793,9 @@ actor PiRPCRuntime {
     }
     
     
-    /// Decodes one frame of an opt-in slot daemon. Blocking dialogs stay headless in this cut: the slot daemon
-    /// cancels them itself instead of raising a host question, so the main daemon's Needs-you path is untouched.
+    /// Decodes one frame of an opt-in slot daemon. Blocking dialogs follow the same escalation rule as the main
+    /// daemon (`ask_user` on the butler channel → host question, slot-qualified id), so a slot turn joins the one
+    /// shared Needs-you queue without ever touching another key's questions.
     private func handleSlotFrame(key: PiDaemonKey, daemonID: UUID, json: [String: Any]) {
         guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
         guard let eventType = json["type"] as? String else { return }
@@ -1785,7 +1805,7 @@ actor PiRPCRuntime {
            let method = json["method"] as? String,
            ["select", "confirm", "input", "editor"].contains(method)
         {
-            self.writeExtensionUICancel(requestID: reqID, to: daemon)
+            self.handleExtensionUIDialog(key: key, daemon: daemon, requestID: reqID, method: method, json: json)
             return
         }
         

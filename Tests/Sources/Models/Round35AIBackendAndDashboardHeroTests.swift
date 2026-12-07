@@ -1444,4 +1444,468 @@ struct Round35AIBackendAndDashboardHeroTests {
         #expect(request.concurrentSlot == nil)
         #expect(request.dialect == .pi)
     }
+    
+    
+    // MARK: 14. Needs-you Questions On Opt-In Slot Daemons
+    
+    /// Thread-safe Needs-you sink: keeps the questions one turn raised and the ids it was told are closed.
+    private final class NeedsYouEventRecorder: @unchecked Sendable {
+        
+        private let lock = NSLock()
+        private var raised: [PiExtensionUIRequest] = []
+        private var closed: [String] = []
+        
+        func record(_ event: PiAgentStreamEvent) {
+            self.lock.lock()
+            switch event {
+                case .needsYou(let request): self.raised.append(request)
+                case .needsYouClosed(let id): self.closed.append(id)
+                default: break
+            }
+            self.lock.unlock()
+        }
+        
+        var questions: [PiExtensionUIRequest] {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.raised
+        }
+        
+        var closedIDs: [String] {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.closed
+        }
+    }
+    
+    
+    private func waitForQuestion(_ recorder: NeedsYouEventRecorder, timeoutSeconds: Double = 8) async throws -> PiExtensionUIRequest? {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if let request = recorder.questions.first { return request }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        return nil
+    }
+    
+    
+    private func waitForClosedID(_ recorder: NeedsYouEventRecorder, timeoutSeconds: Double = 8) async throws -> String? {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if let id = recorder.closedIDs.first { return id }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        return nil
+    }
+    
+    
+    /// Polls one daemon's command log until `needle` shows up: the mock child logs a command only after it read it.
+    private func waitForCommandLog(in dir: URL, daemonTag: String, containing needle: String, timeoutSeconds: Double = 5) async throws -> String {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var log = ""
+        while Date() < deadline {
+            log = self.commandLog(in: dir, daemonTag: daemonTag)
+            if log.contains(needle) { return log }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        return log
+    }
+    
+    
+    private func makeNeedsYouRuntime(idleReclaimSeconds: Double = 30) -> PiRPCRuntime {
+        PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 20,
+            workspaceToolTimeoutSeconds: 20,
+            idleTurnTimeoutSeconds: 20,
+            maxTurnDurationSeconds: 30,
+            abortGraceMilliseconds: 120,
+            idleReclaimSeconds: idleReclaimSeconds
+        ))
+    }
+    
+    
+    /// Writes a mock `pi --mode rpc` script that raises one blocking `ask_user` dialog per prompt and keeps the tool
+    /// call blocked until the host answers it. Every daemon assigns the SAME raw dialog id (`ext-1`), so the host
+    /// must keep two daemons apart by daemon key. `NOASK` prompts settle without a dialog; `NOASKTOOL` prompts raise
+    /// a dialog with no in-flight `ask_user` tool call, which must stay headless.
+    private func writeMockNeedsYouPiRPCScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-pi-needsyou-rpc.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, threading, time
+
+        args = sys.argv[1:]
+        session_dir = ""
+        for i, a in enumerate(args):
+            if a == "--session-dir" and i + 1 < len(args):
+                session_dir = args[i + 1]
+        TAG = os.path.basename(session_dir.rstrip("/")) or "main"
+        LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cmds-" + TAG + ".log")
+        lock = threading.Lock()
+        pending = {}
+
+        def emit(obj):
+            with lock:
+                sys.stdout.write(json.dumps(obj) + "\\n")
+                sys.stdout.flush()
+
+        def log_cmd(raw):
+            with lock:
+                with open(LOG, "a") as fh:
+                    fh.write(raw + "\\n")
+
+        def marker_of(msg):
+            for m in ("TURN_A", "TURN_B", "TURN_C"):
+                if m in msg:
+                    return m
+            return "UNKNOWN"
+
+        def settle(marker, text):
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": text}})
+            emit({"type": "agent_settled"})
+
+        def handle_prompt(cmd):
+            cid = cmd.get("id")
+            msg = cmd.get("message", "")
+            marker = marker_of(msg)
+            emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+            if "NOASKTOOL" in msg:
+                emit({"type": "extension_ui_request", "id": "ext-headless", "method": "select", "title": "Q_" + marker, "options": ["YES"]})
+                time.sleep(0.2)
+                settle(marker, "REPLY_" + marker)
+                return
+            if "NOASK" in msg:
+                emit({"type": "tool_execution_start", "toolCallId": "tc-" + marker, "toolName": "lookup_stock_quote", "args": {"query": marker}})
+                emit({"type": "tool_execution_end", "toolCallId": "tc-" + marker, "toolName": "lookup_stock_quote", "isError": False, "result": "RESULT_" + marker})
+                settle(marker, "REPLY_" + marker)
+                return
+            emit({"type": "tool_execution_start", "toolCallId": "tc-" + marker, "toolName": "ask_user", "args": {"question": "Q_" + marker}})
+            entry = {"event": threading.Event(), "value": "NONE"}
+            with lock:
+                pending["ext-1"] = entry
+            emit({"type": "extension_ui_request", "id": "ext-1", "method": "select", "title": "Q_" + marker, "options": ["YES_" + marker, "NO_" + marker]})
+            entry["event"].wait(timeout=25)
+            answer = entry["value"]
+            emit({"type": "tool_execution_end", "toolCallId": "tc-" + marker, "toolName": "ask_user", "isError": False, "result": "ANSWERED_" + marker})
+            settle(marker, "REPLY_" + marker + "_" + str(answer))
+
+        def handle(cmd):
+            ctype = cmd.get("type")
+            if ctype == "prompt":
+                threading.Thread(target=handle_prompt, args=(cmd,), daemon=True).start()
+                return
+            if ctype == "extension_ui_response":
+                with lock:
+                    entry = pending.get(cmd.get("id"))
+                if entry is not None:
+                    entry["value"] = "CANCELLED" if cmd.get("cancelled") else str(cmd.get("value", ""))
+                    entry["event"].set()
+                return
+            emit({"type": "response", "id": cmd.get("id"), "command": ctype, "success": True})
+
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            log_cmd(raw)
+            try:
+                cmd = json.loads(raw)
+            except Exception:
+                continue
+            handle(cmd)
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
+    
+    
+    @Test func piDaemonKeyQualifiesNeedsYouIdsPerSlotOnly() {
+        // The main daemon keeps Pi's raw request id byte-identical; a slot gets a slot-qualified host id.
+        #expect(PiDaemonKey.main(.butler).needsYouRequestID("ext-1") == "ext-1")
+        #expect(PiDaemonKey(channel: .butler, slot: 1).needsYouRequestID("ext-1") == "ext-1#slot1")
+        #expect(PiDaemonKey(channel: .butler, slot: 2).needsYouRequestID("ext-1") == "ext-1#slot2")
+        #expect(PiDaemonKey(channel: .butler, slot: 1).needsYouRequestID("ext-1")
+            != PiDaemonKey(channel: .butler, slot: 2).needsYouRequestID("ext-1"))
+    }
+    
+    
+    @Test func piRPCRuntimeEscalatesSlotAskUserIntoTheSharedNeedsYouQueue() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockNeedsYouPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        let runtime = self.makeNeedsYouRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+        
+        let recorder = NeedsYouEventRecorder()
+        let turn = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_A ASK", sessionKey: "sess-a", slot: 1
+                )
+            ) { event in recorder.record(event) }
+        }
+        
+        let question = try await self.waitForQuestion(recorder)
+        #expect(question?.id == "ext-1#slot1")
+        #expect(question?.channel == .butler)
+        #expect(question?.method == "select")
+        #expect(question?.question == "Q_TURN_A")
+        #expect(question?.options == ["YES_TURN_A", "NO_TURN_A"])
+        // The channel's main daemon was never spawned, so this question can only belong to the slot.
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler)))
+        #expect(await runtime.hasWarmDaemon(channel: .butler, slot: 1))
+        
+        let delivered = await runtime.respondToExtensionUI(requestID: "ext-1#slot1", value: "YES_TURN_A")
+        #expect(delivered)
+        let result = try await turn.value
+        #expect(result.text == "REPLY_TURN_A_YES_TURN_A")
+        
+        // The answer went back to the slot's own daemon under the id that daemon assigned.
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s1")
+        #expect(log.contains("\"type\":\"extension_ui_response\""))
+        #expect(log.contains("\"id\":\"ext-1\""))
+        #expect(log.contains("\"value\":\"YES_TURN_A\""))
+    }
+    
+    
+    @Test func piRPCRuntimeRoutesSlotAnswersToTheirOwnDaemon() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockNeedsYouPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        let runtime = self.makeNeedsYouRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+        
+        let recorderA = NeedsYouEventRecorder()
+        let recorderB = NeedsYouEventRecorder()
+        let turnA = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_A ASK", sessionKey: "sess-a", slot: 1
+                )
+            ) { event in recorderA.record(event) }
+        }
+        let turnB = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_B ASK", sessionKey: "sess-b", slot: 2
+                )
+            ) { event in recorderB.record(event) }
+        }
+        
+        let questionA = try await self.waitForQuestion(recorderA)
+        let questionB = try await self.waitForQuestion(recorderB)
+        // Both daemons assigned the same raw id: the host queue must keep them apart by daemon key.
+        #expect(questionA?.id == "ext-1#slot1")
+        #expect(questionB?.id == "ext-1#slot2")
+        #expect(questionA?.id != questionB?.id)
+        
+        // Answer out of order: slot 2 first, while slot 1 stays blocked and answerable.
+        let deliveredB = await runtime.respondToExtensionUI(requestID: "ext-1#slot2", value: "YES_TURN_B")
+        #expect(deliveredB)
+        let resultB = try await turnB.value
+        #expect(resultB.text == "REPLY_TURN_B_YES_TURN_B")
+        #expect(recorderA.closedIDs.isEmpty)
+        
+        let deliveredA = await runtime.respondToExtensionUI(requestID: "ext-1#slot1", value: "YES_TURN_A")
+        #expect(deliveredA)
+        let resultA = try await turnA.value
+        #expect(resultA.text == "REPLY_TURN_A_YES_TURN_A")
+        
+        // Each daemon received only its own answer.
+        let logA = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s1")
+        let logB = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s2")
+        #expect(logA.contains("\"value\":\"YES_TURN_A\""))
+        #expect(!logA.contains("\"value\":\"YES_TURN_B\""))
+        #expect(logB.contains("\"value\":\"YES_TURN_B\""))
+        #expect(!logB.contains("\"value\":\"YES_TURN_A\""))
+    }
+    
+    
+    @Test func piRPCRuntimeAbortOfOneSlotClosesOnlyItsOwnQuestion() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockNeedsYouPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        let runtime = self.makeNeedsYouRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+        
+        let recorderMain = NeedsYouEventRecorder()
+        let recorderA = NeedsYouEventRecorder()
+        let recorderB = NeedsYouEventRecorder()
+        let mainTurn = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_C ASK", sessionKey: "sess-main", slot: nil
+                )
+            ) { event in recorderMain.record(event) }
+        }
+        let turnA = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_A ASK", sessionKey: "sess-a", slot: 1
+                )
+            ) { event in recorderA.record(event) }
+        }
+        let turnB = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_B ASK", sessionKey: "sess-b", slot: 2
+                )
+            ) { event in recorderB.record(event) }
+        }
+        
+        let questionMain = try await self.waitForQuestion(recorderMain)
+        let questionA = try await self.waitForQuestion(recorderA)
+        let questionB = try await self.waitForQuestion(recorderB)
+        #expect(questionMain?.id == "ext-1")
+        #expect(questionA?.id == "ext-1#slot1")
+        #expect(questionB?.id == "ext-1#slot2")
+        
+        await runtime.abort(channel: .butler, slot: 1)
+        
+        let closedA = try await self.waitForClosedID(recorderA)
+        #expect(closedA == "ext-1#slot1")
+        // The sibling slot and the main daemon keep their own questions.
+        #expect(recorderB.closedIDs.isEmpty)
+        #expect(recorderMain.closedIDs.isEmpty)
+        // A released dialog can no longer be answered, so the host can mark it expired.
+        let staleA = await runtime.respondToExtensionUI(requestID: "ext-1#slot1", value: "YES_TURN_A")
+        #expect(!staleA)
+        
+        // Only slot 1's daemon was told to cancel its dialog.
+        let logA = try await self.waitForCommandLog(in: tempDir, daemonTag: "rpc-butler-s1", containing: "\"cancelled\":true")
+        #expect(logA.contains("\"cancelled\":true"))
+        
+        let deliveredB = await runtime.respondToExtensionUI(requestID: "ext-1#slot2", value: "YES_TURN_B")
+        let deliveredMain = await runtime.respondToExtensionUI(requestID: "ext-1", value: "YES_TURN_C")
+        #expect(deliveredB)
+        #expect(deliveredMain)
+        #expect(try await turnB.value.text == "REPLY_TURN_B_YES_TURN_B")
+        #expect(try await mainTurn.value.text == "REPLY_TURN_C_YES_TURN_C")
+        
+        // Both surviving questions were answered on their own daemons and neither was ever cancelled.
+        let logB = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s2")
+        let logMain = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(logB.contains("\"value\":\"YES_TURN_B\""))
+        #expect(!logB.contains("\"cancelled\":true"))
+        #expect(logMain.contains("\"value\":\"YES_TURN_C\""))
+        #expect(!logMain.contains("\"cancelled\":true"))
+        
+        do {
+            _ = try await turnA.value
+            Issue.record("Expected the aborted slot turn to be cancelled")
+        } catch is CancellationError {
+            // Expected: only slot 1 was aborted.
+        }
+    }
+    
+    
+    @Test func piRPCRuntimeReclaimingOneSlotKeepsAnotherSlotsQuestion() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockNeedsYouPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        let runtime = self.makeNeedsYouRuntime(idleReclaimSeconds: 0.4)
+        defer { Task { await runtime.shutdownAll() } }
+        
+        let recorderA = NeedsYouEventRecorder()
+        let turnA = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_A ASK", sessionKey: "sess-a", slot: 1
+                )
+            ) { event in recorderA.record(event) }
+        }
+        let questionA = try await self.waitForQuestion(recorderA)
+        #expect(questionA?.id == "ext-1#slot1")
+        
+        // Slot 2 runs a plain turn and goes quiet past the reclaim threshold while slot 1 still blocks on its question.
+        let quiet = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_B NOASK", sessionKey: "sess-b", slot: 2
+            )
+        ) { _ in }
+        #expect(quiet.text == "REPLY_TURN_B")
+        
+        try await Task.sleep(for: .seconds(1.2))
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler, slot: 2)))
+        // Reclaiming slot 2 released nothing of slot 1: its daemon, its question, and its answer route are intact.
+        #expect(await runtime.hasWarmDaemon(channel: .butler, slot: 1))
+        #expect(recorderA.closedIDs.isEmpty)
+        
+        let delivered = await runtime.respondToExtensionUI(requestID: "ext-1#slot1", value: "YES_TURN_A")
+        #expect(delivered)
+        #expect(try await turnA.value.text == "REPLY_TURN_A_YES_TURN_A")
+    }
+    
+    
+    @Test func piRPCRuntimeKeepsMainDaemonNeedsYouIdsAndHeadlessCancelsOtherDialogs() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let mockPi = try self.writeMockNeedsYouPiRPCScript(in: tempDir)
+        let piDir = try self.makeConcurrentPiDirectory(in: tempDir)
+        let runtime = self.makeNeedsYouRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+        
+        // Default path (no slot): the host id is Pi's raw request id, exactly as before this cut.
+        let recorder = NeedsYouEventRecorder()
+        let mainTurn = Task {
+            try await runtime.runTurn(
+                self.makeConcurrentTurnRequest(
+                    mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                    userPrompt: "TURN_A ASK", sessionKey: "sess-main-1", slot: nil
+                )
+            ) { event in recorder.record(event) }
+        }
+        let question = try await self.waitForQuestion(recorder)
+        #expect(question?.id == "ext-1")
+        let delivered = await runtime.respondToExtensionUI(requestID: "ext-1", value: "YES_TURN_A")
+        #expect(delivered)
+        #expect(try await mainTurn.value.text == "REPLY_TURN_A_YES_TURN_A")
+        
+        // A dialog with no in-flight `ask_user` tool call stays headless on the main daemon...
+        let headlessMain = NeedsYouEventRecorder()
+        let second = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_C NOASKTOOL", sessionKey: "sess-main-2", slot: nil
+            )
+        ) { event in headlessMain.record(event) }
+        #expect(second.text == "REPLY_TURN_C")
+        #expect(headlessMain.questions.isEmpty)
+        let mainLog = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(mainLog.contains("\"id\":\"ext-headless\""))
+        #expect(mainLog.contains("\"cancelled\":true"))
+        
+        // ...and on a slot daemon, under the same escalation rule.
+        let headlessSlot = NeedsYouEventRecorder()
+        let third = try await runtime.runTurn(
+            self.makeConcurrentTurnRequest(
+                mockPi: mockPi, piDir: piDir, tempDir: tempDir,
+                userPrompt: "TURN_C NOASKTOOL", sessionKey: "sess-slot-1", slot: 1
+            )
+        ) { event in headlessSlot.record(event) }
+        #expect(third.text == "REPLY_TURN_C")
+        #expect(headlessSlot.questions.isEmpty)
+        let slotLog = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s1")
+        #expect(slotLog.contains("\"id\":\"ext-headless\""))
+        #expect(slotLog.contains("\"cancelled\":true"))
+    }
 }

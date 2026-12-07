@@ -353,6 +353,24 @@ M1 期间修掉的两个实现缺陷：
 | 未验证 | 真实 `pi` / `omp` 二进制未跑并发回归（并发测试用 mock daemon）；omp 槽位的 `prompt_result` 收口只走了代码路径未实测；300s 默认回收阈值未实测 |
 | 已知后续项 | ① slot daemon 上的提问（`extension_ui_request` / Needs-you）本刀**不做**，直接 headless cancel，后续要把 `pendingExtensionUI` 也 key 化；② 子 agent / 审批（omp `--approval-mode`）在 slot 上未接；③ slot 目前是调用方给的稳定整数，M4(b) 接入时由会议 / 群聊按 bot 分配；④ `AgentHarnessSession` protocol 抽象仍未做（现在仍是 `PiRPCRuntime` + 调用点分流）；⑤ `PiRPCSession.swift` 继续变长，SwiftLint `file_length` warning 仍在（不卡门禁） |
 
+### 4.11 M4(b) 第二刀结果（2026-12-07，槽位 daemon 的提问进同一个 Needs-you 队列）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `PiRPCSession.swift`、`Round35AIBackendAndDashboardHeroTests.swift`（追加 5 个测试 + 1 个提问 mock）、`ProactiveDispatchTests.swift`（追加 1 个测试）、`plan.md`；无新增源文件；`CotButlerManager` / WebUI / M4 并行 / M5 一行未动 |
+| 状态 key 化 | `pendingExtensionUI` 从 `[String: (channel, daemonID)]` 改成 `[String: PendingExtensionUIEntry]`（`key` / `daemonID` / `daemonRequestID` / `onEvent`）：每条挂起提问归属唯一 daemon key，字典键是宿主侧 request id |
+| 升级规则 | `handleExtensionUIDialog(key:daemon:requestID:method:json:)` 主 daemon 与槽位 daemon 共用同一套：仍是 `.butler` 通道 + 有在飞 `ask_user`（`turn.inFlightAskUser`）才升级成宿主提问；其余（无在飞 `ask_user` / 非 butler / daemon id 不匹配）照旧无头 cancel。`handleSlotFrame` 不再自己 cancel，改走同一个 handler |
+| 宿主 id | `PiDaemonKey.needsYouRequestID(_:)`：slot 0 原样返回 Pi 的 raw id（主路径字节不变），slot ≥ 1 返回 `<raw>#slot<slot>`。两个 daemon 分配同一个 raw id 也不会在同一个队列里撞车 |
+| 答复路由 | `respondToExtensionUI(requestID:)` 按宿主 id 取条目 → `daemon(for: entry.key)` + `daemon.id == entry.daemonID` + 进程在跑 → 用 `entry.daemonRequestID` 写回 `extension_ui_response`；条目不存在 / daemon 已换 / 已退出 → 返回 `false`，宿主把卡片标 expired |
+| 取消路径 | `abort(key:)` / `resetSession(key:)` / `terminateDaemon(key:)` / `handleDaemonEOF(key:)` 一律 `cancelPendingExtensionUI(for: key)`：只释放本 key 的提问（写回本 daemon 的 cancel + 发 `.needsYouClosed`），兄弟槽位与主 daemon 的提问不受影响；`shutdownAll()` 按 key 遍历，同样只关各自的 |
+| 空闲回收 | 快照 `hasPendingExtensionUI` 改成按 key 判定（去掉 `key.isMain &&`）：有挂起提问的 key 不会被回收；回收一个 key 只释放它自己的提问。`PiDaemonIdleReclaim` 纯判定未改 |
+| 队列侧 | `CotButlerManager` 无需改动：`needsYouStates` / `recordNeedsYouRequest` / `answerNeedsYou` 本来就按 request id，槽位限定 id 天然跨槽位唯一，答复把 id 交给 runtime 后按「键 + request id」回到对应 daemon；投递失败仍标 expired |
+| 行为差异（需确认） | ① `resetSession(key:)` 现在会释放本 key 的挂起提问（原来 reset 不释放提问，主 daemon 复位后卡片可能一直挂着）；② 取消时的 `.needsYouClosed` 改用条目里保存的 `onEvent`，turn 已不在也能通知（原来 turn 不在就不发）。两者都朝「卡片不挂死」方向，主 daemon 提问的升级规则 / id / 答复路由不变 |
+| 测试 | 追加 6 个：宿主 id 映射（主 daemon 原样 / 两个槽位互不相同）；槽位 `ask_user` 升级进队列且答复回到自己的 daemon（主 daemon 未被拉起）；两个槽位同时挂起、同一 raw id、答复不串线（各自 daemon 的命令日志只含自己的答案）；一个槽位 abort 只关自己的提问（兄弟槽位与主 daemon 的提问仍在、仍可答复、其 daemon 未收到 cancel）；回收安静的槽位不影响另一槽位的挂起提问；默认路径 id 仍为 raw id，且无在飞 `ask_user` 的对话框在主 daemon 与槽位上都仍是无头 cancel。队列侧：槽位限定 id 与主 daemon 提问同进一个队列、互不覆盖、投递失败 expired |
+| 门禁 | `./Scripts/verify.sh --tests ProactiveDispatchTests --tests Round36ButlerWorkspaceAndMemoryTests --tests MeetingRoomQualityTests --tests Round43VimMaterialProactiveDashboardTests --tests Round35AIBackendAndDashboardHeroTests --tests Round34BeautifulAgentAndPiTests` 退出 0：形式验证自测 27/27、`mode=diff files=3 errors=0 warnings=0 (clean)`、全文 0 处 `[ERROR]`；111 个测试（7 个 suite）通过，`** TEST SUCCEEDED **` |
+| 未验证 | 真实 `pi` / `omp` 二进制未跑（提问测试用 mock daemon）；`concurrentSlot` 目前仍只有测试在设置，生产侧（群聊 / 会议）尚未接线，因此「群聊 / 会议里的 bot 提问」还没有真实链路；300s 默认回收阈值未实测 |
+| 后续项 | ① 会议 / 群聊按 bot 分配槽位并接线（`ButlerMeetingRoomManager+Execution` 本刀未动）；② 卡片上区分「哪个 bot / 槽位在问」需要 `ButlerNeedsYouPayload` + WebUI 改动，本刀不做（宿主 id 已足够路由）；③ omp 的 `ask_user` 往返仍未接；④ `AgentHarnessSession` protocol 抽象仍未做；⑤ `PiRPCSession.swift` 继续变长，SwiftLint `file_length` warning 仍在（不卡门禁） |
+
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
 - bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。

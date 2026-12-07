@@ -533,6 +533,64 @@ struct ProactiveDispatchTests {
     }
 
 
+    @Test func slotQualifiedNeedsYouQuestionJoinsTheSameQueueAndExpiresWhenUndeliverable() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotNeedsYouSlot-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "needsyou-slot.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        butler.startNewSession()
+        let sessionID = butler.activeSessionID
+        #expect(!sessionID.isEmpty)
+
+        // Two daemons may assign the same raw dialog id; the slot-qualified host id keeps them apart in one queue.
+        let mainRequest = PiExtensionUIRequest(
+            id: "ext-1",
+            channel: .butler,
+            method: "select",
+            question: "主内核的提问？",
+            options: ["A", "B"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_000_000
+        )
+        let slotRequest = PiExtensionUIRequest(
+            id: "ext-1#slot2",
+            channel: .butler,
+            method: "select",
+            question: "槽位内核的提问？",
+            options: ["C", "D"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_001_000
+        )
+        butler.recordNeedsYouRequest(mainRequest, sessionID: sessionID)
+        butler.recordNeedsYouRequest(slotRequest, sessionID: sessionID)
+
+        #expect(butler.needsYouState(for: "ext-1")?.status == "pending")
+        #expect(butler.needsYouState(for: "ext-1#slot2")?.status == "pending")
+        #expect(Set(butler.pendingNeedsYouPayloads().map(\.requestID)) == ["ext-1", "ext-1#slot2"])
+
+        // Both cards are persisted into the same session, each under its own request id.
+        let messages = db.fetchButlerMessages(sessionID: sessionID)
+        let ids = messages.compactMap { CotButlerManager.decodeMetadata(from: $0.actionsJSON ?? "").needsYou?.requestID }
+        #expect(ids.contains("ext-1"))
+        #expect(ids.contains("ext-1#slot2"))
+
+        // Answering the slot question resolves only that card; an undeliverable answer expires it instead of hanging.
+        await butler.answerNeedsYou(requestID: "ext-1#slot2", value: "C", cancelled: false)
+        #expect(butler.needsYouState(for: "ext-1#slot2")?.status == "expired")
+        #expect(butler.needsYouState(for: "ext-1")?.status == "pending")
+        #expect(butler.pendingNeedsYouPayloads().map(\.requestID) == ["ext-1"])
+
+        await butler.answerNeedsYou(requestID: "ext-1", value: "A", cancelled: false)
+        #expect(butler.needsYouState(for: "ext-1")?.status == "expired")
+        #expect(butler.pendingNeedsYouPayloads().isEmpty)
+    }
+
+
     @Test func webUIBundleShipsNeedsYouCardAndButlerHome() {
         let webHTML = BeautifulAgentUIBundle.htmlDocument()
         #expect(webHTML.contains("needsYouAnswer"))
