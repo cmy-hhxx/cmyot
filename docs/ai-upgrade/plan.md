@@ -16,7 +16,7 @@
 | IM 列表滚动 / 卡片动效 | 未测（需运行 App） | 120fps 不掉帧 |
 | 群聊 N 个 bot 的墙钟时间 | 严格串行（`ButlerMeetingRoomManager+Execution.swift:307-325`） | ≈ 最慢单个 bot（并行） |
 | WebUI bundle | 424,818 B / gzip 120,620 B | gzip 增量 ≤ 60 KB |
-| harness daemon | 每通道常驻，最多 2 个（`PiRPCSession.swift:198-217`） | 空闲 5 分钟回收 |
+| harness daemon | 每通道常驻，最多 2 个（`PiRPCSession.swift:198-217`）；一轮结束且空闲满 300s 由一次性计时器回收 | 空闲 5 分钟回收（已实现，M2 第二刀） |
 
 帧率基线必须运行 App 才能测，M0 记为「无法测量」，M1 起在真机测。测不到的数字写「无法测量」，不编造。
 
@@ -311,9 +311,23 @@ M1 期间修掉的两个实现缺陷：
 - omp 审批（`--approval-mode` / `--auto-approve`）、子 agent、会话命令（`open_session` / `resume` / `branch` / `navigate_tree`）。
 - omp 的提问（`ask_user` / `extension_ui_request`）往返。
 - `rpc_chunk` 重组（`ready` 报 `maxFrameBytes` 1 MiB，超大帧暂不重组）。
-- daemon 空闲回收。
 - `discoverPiBinary` / `discoverOmpBinary` 现在是两份同形状实现，第一刀不合并以保证 pi 路径不动。
 - omp 侧 provider / model 映射：App 合成的 `cot-gw-*` provider id 会让 omp 直接退出，omp 只传 `--model`，模型需在 omp 自己的配置里存在。
+
+### 4.9 M2 第二刀结果（2026-12-07，daemon 空闲回收）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `PiRPCSession.swift`（纯判定 + 一次性计时器 + 挂点）、`Round35AIBackendAndDashboardHeroTests.swift`（追加 2 个测试）、`plan.md`；无新增源文件 |
+| 纯判定 | `nonisolated enum PiDaemonIdleReclaim`：`defaultIdleThresholdSeconds = 300`、`minimumRecheckSeconds = 0.5`、`Snapshot`（空闲时长 / daemon 是否在跑 / 是否有在飞 turn / 是否有挂起提问 / 是否有待处理响应）与 `shouldReclaim(_:idleThresholdSeconds:)`，无定时器、无进程、无 actor 状态 |
+| 不回收条件 | daemon 已退出；有在飞 turn（`activeTurns` 有条目或 `daemon.isRunningTurn`）；有挂起的 `extension_ui_request`（提问会阻塞 agent）；有待处理的命令响应；空闲未达阈值 |
+| 调度 | 每通道一个一次性 `Task` + `Task.sleep`，无常驻轮询：新一轮 `runTurn` 入口 / 每次 `sendCommand` 标忙并取消旧计时器；`runTurn` 离开、turn 收口（`completeTurnNormally` / `finishTurn` / `cancelActiveTurn`）、`sendCommand` 返回时标闲并重新武装；回收走既有 `terminateDaemon`（pending 响应、挂起提问、stdout/stderr 任务一并收尾）；计时器到点时若通道安静但未达阈值，只补等剩余窗口 |
+| 阈值 | `TimeoutPolicy.idleReclaimSeconds`，默认取 `PiDaemonIdleReclaim.defaultIdleThresholdSeconds`（300s），不在别处写魔法数 |
+| pi 不变 | argv、握手、事件解码、`handleIncomingJSON`、同通道取消上一轮的语义一行未改；daemon 被回收后下一轮 `ensureDaemon` 照旧自动拉起 |
+| 测试 | 纯判定 5 类（空闲达标回收 / 在飞 turn / 挂起提问 / 待处理响应 / daemon 已退出不重复回收）+ 阈值边界；端到端：0.4s 阈值下一轮结束后 daemon 被回收，下一轮自动重新拉起并跑通 |
+| 门禁 | 形式验证自测 27/27、`mode=diff files=3 errors=0 warnings=0 (clean)`；99 个测试（7 个 suite）通过，`** TEST SUCCEEDED **`，exit 0 |
+| 未验证 | 真实 App 里 300s 默认阈值的实际回收时刻未跑（只跑过 0.4s 阈值的端到端）；`pi` / `omp` 真实二进制未回归 |
+| 已知警告 | `PiRPCSession.swift` 涨到约 2109 行，触发 SwiftLint `file_length` warning（阈值 2000），不卡门禁；「不新增源文件」约束下 M2 还会继续往这个文件加内容，留到 protocol 抽象时一起处理（不动 `.swiftlint.yml` 阈值） |
 
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。

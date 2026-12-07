@@ -121,6 +121,47 @@ nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
 }
 
 
+/// Idle-reclaim rule for warm harness daemons.
+///
+/// Pure decision surface: no timers, no child processes, no actor state — the whole rule is unit-testable.
+nonisolated enum PiDaemonIdleReclaim {
+
+    /// Seconds a channel must stay completely quiet before its daemon is reclaimed.
+    static let defaultIdleThresholdSeconds: Double = 300.0
+
+    /// Floor for a re-armed wait so a quiet channel never spins on a sub-millisecond remainder.
+    static let minimumRecheckSeconds: Double = 0.5
+
+    /// Everything the rule needs to know about one channel at one instant.
+    struct Snapshot: Sendable, Equatable {
+        /// Monotonic seconds since the channel last did anything.
+        var idleSeconds: Double
+        /// The channel still owns a live child process.
+        var isDaemonRunning: Bool
+        /// A turn is registered, or the daemon still reports a running turn (a blocked tool call included).
+        var hasInFlightTurn: Bool
+        /// A blocking `extension_ui_request` is waiting for the host to answer.
+        var hasPendingExtensionUI: Bool
+        /// A command response has not arrived yet.
+        var hasPendingResponses: Bool
+
+        /// Any work that must keep the daemon alive.
+        var hasInFlightWork: Bool {
+            self.hasInFlightTurn || self.hasPendingExtensionUI || self.hasPendingResponses
+        }
+    }
+
+    /// Reclaims only a still-running daemon that has been quiet for at least `idleThresholdSeconds`.
+    static func shouldReclaim(
+        _ snapshot: Snapshot,
+        idleThresholdSeconds: Double = PiDaemonIdleReclaim.defaultIdleThresholdSeconds
+    ) -> Bool {
+        guard snapshot.isDaemonRunning, !snapshot.hasInFlightWork else { return false }
+        return snapshot.idleSeconds >= max(0, idleThresholdSeconds)
+    }
+}
+
+
 /// Fine-grained event emitted while a warm Pi RPC turn is streaming.
 nonisolated enum PiAgentStreamEvent: Sendable {
     case status(String)
@@ -287,7 +328,9 @@ actor PiRPCRuntime {
         var idleTurnTimeoutSeconds: Double = 55.0
         var maxTurnDurationSeconds: Double = 180.0
         var abortGraceMilliseconds: Int = 600
-        
+        /// Quiet window a warm daemon may stay alive before the idle reaper reclaims it.
+        var idleReclaimSeconds: Double = PiDaemonIdleReclaim.defaultIdleThresholdSeconds
+
         static let `default` = TimeoutPolicy()
     }
     
@@ -419,6 +462,10 @@ actor PiRPCRuntime {
     private var activeTurns: [PiAgentChannel: ActiveTurn] = [:]
     /// Blocking extension-UI dialogs awaiting a host answer, keyed by the request id Pi assigned.
     private var pendingExtensionUI: [String: (channel: PiAgentChannel, daemonID: UUID)] = [:]
+    /// Monotonic "last activity" stamp per channel feeding the pure idle-reclaim rule.
+    private var lastChannelActivityUptime: [PiAgentChannel: TimeInterval] = [:]
+    /// The single armed one-shot reclaim timer per channel (never a resident poll).
+    private var idleReclaimTasks: [PiAgentChannel: Task<Void, Never>] = [:]
     private var nextCommandSeq: Int = 1
     
     
@@ -434,7 +481,12 @@ actor PiRPCRuntime {
         onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
     ) async throws -> PiAgentRunResult {
         try Task.checkCancellation()
-        
+
+        // A new turn is in-flight work: stop the idle reaper and re-arm it whenever this turn leaves, so a
+        // warm daemon can never be reclaimed while the channel is busy.
+        self.markChannelBusy(request.channel)
+        defer { self.markChannelQuiet(request.channel) }
+
         // 1. Force-clear any previous stuck or in-flight turn on this channel without leaking its continuation
         if let priorTurn = self.activeTurns[request.channel] {
             self.cancelActiveTurn(channel: request.channel, turnID: priorTurn.id, sendAbort: true)
@@ -739,6 +791,7 @@ actor PiRPCRuntime {
                 }
             }
             removed.continuation.resume(throwing: CancellationError())
+            self.markChannelQuiet(channel)
         }
     }
     
@@ -1001,6 +1054,8 @@ actor PiRPCRuntime {
             return
         }
         if let daemon = self.daemons.removeValue(forKey: channel) {
+            self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
+            self.lastChannelActivityUptime.removeValue(forKey: channel)
             daemon.finishStreams?()
             daemon.finishStreams = nil
             daemon.stdoutTask?.cancel()
@@ -1045,6 +1100,8 @@ actor PiRPCRuntime {
         let stderrText = daemon.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
         self.cancelPendingExtensionUI(for: channel)
         self.daemons.removeValue(forKey: channel)
+        self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
+        self.lastChannelActivityUptime.removeValue(forKey: channel)
         let message = stderrText.isEmpty
             ? AppLanguage.text("Pi 内核进程意外退出", en: "Pi RPC process exited unexpectedly")
             : "Pi 内核退出：\(String(stderrText.prefix(240)))"
@@ -1082,6 +1139,71 @@ actor PiRPCRuntime {
     }
     
     
+    // MARK: - Idle Reclaim
+    
+    /// Whether a channel currently keeps a live warm daemon (diagnostic surface for the idle reaper).
+    func hasWarmDaemon(channel: PiAgentChannel) -> Bool {
+        self.daemons[channel]?.process.isRunning == true
+    }
+    
+    
+    /// Stamps the channel busy and cancels its armed reclaim timer: a new turn, an in-flight command, or a
+    /// blocking question all mean the daemon must stay alive.
+    private func markChannelBusy(_ channel: PiAgentChannel) {
+        self.lastChannelActivityUptime[channel] = ProcessInfo.processInfo.systemUptime
+        self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
+    }
+    
+    
+    /// Stamps the channel quiet and arms its single one-shot reclaim timer.
+    private func markChannelQuiet(_ channel: PiAgentChannel) {
+        self.lastChannelActivityUptime[channel] = ProcessInfo.processInfo.systemUptime
+        self.armIdleReclaimTimer(for: channel, delaySeconds: self.timeoutPolicy.idleReclaimSeconds)
+    }
+    
+    
+    /// Arms (replacing any previous) the one-shot reclaim timer of a channel. One `Task.sleep`, no resident poll.
+    private func armIdleReclaimTimer(for channel: PiAgentChannel, delaySeconds: Double) {
+        self.idleReclaimTasks.removeValue(forKey: channel)?.cancel()
+        guard let daemonID = self.daemons[channel]?.id else { return }
+        self.idleReclaimTasks[channel] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, delaySeconds)))
+            guard !Task.isCancelled else { return }
+            await self?.reclaimIdleDaemonIfEligible(channel: channel, daemonID: daemonID)
+        }
+    }
+    
+    
+    /// Fires once per armed timer: evaluates the pure rule against the live channel state and either reclaims
+    /// through `terminateDaemon` or re-arms only the remaining quiet window.
+    private func reclaimIdleDaemonIfEligible(channel: PiAgentChannel, daemonID: UUID) {
+        guard let daemon = self.daemons[channel], daemon.id == daemonID else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let snapshot = PiDaemonIdleReclaim.Snapshot(
+            idleSeconds: max(0, now - (self.lastChannelActivityUptime[channel] ?? now)),
+            isDaemonRunning: daemon.process.isRunning,
+            hasInFlightTurn: self.activeTurns[channel] != nil || daemon.isRunningTurn,
+            hasPendingExtensionUI: self.pendingExtensionUI.values.contains { $0.channel == channel },
+            hasPendingResponses: self.pendingResponses.values.contains { $0.channel == channel }
+        )
+        if PiDaemonIdleReclaim.shouldReclaim(snapshot, idleThresholdSeconds: self.timeoutPolicy.idleReclaimSeconds) {
+            self.terminateDaemon(
+                channel: channel,
+                expectedDaemonID: daemonID,
+                reason: AppLanguage.text("内核空闲超时，已回收", en: "Reclaimed idle Pi daemon")
+            )
+            return
+        }
+        // In-flight work re-arms at its own end; a quiet channel only waits out the remaining window.
+        guard snapshot.isDaemonRunning, !snapshot.hasInFlightWork else { return }
+        let remaining = self.timeoutPolicy.idleReclaimSeconds - snapshot.idleSeconds
+        self.armIdleReclaimTimer(
+            for: channel,
+            delaySeconds: max(PiDaemonIdleReclaim.minimumRecheckSeconds, remaining)
+        )
+    }
+    
+    
     // MARK: - JSONL Command / Response Framing
     
     private func makeCommandID(prefix: String) -> String {
@@ -1103,13 +1225,16 @@ actor PiRPCRuntime {
         payload: [String: Any],
         timeoutSec: Double
     ) async throws -> [String: Any] {
+        let channel = daemon.channel
+        self.markChannelBusy(channel)
+        defer { self.markChannelQuiet(channel) }
+
         if daemon.dialect.requiresReadyHandshake {
             try await self.awaitHarnessReady(daemon: daemon)
         }
         let id = self.makeCommandID(prefix: "cmd")
         var full = payload
         full["id"] = id
-        let channel = daemon.channel
         let daemonID = daemon.id
         
         return try await withTaskCancellationHandler {
@@ -1762,6 +1887,8 @@ actor PiRPCRuntime {
         if let daemon = self.daemons[channel], daemon.id == turn.daemonID {
             daemon.isRunningTurn = false
         }
+        // The round is over: the idle window starts counting from here, not from the last in-turn activity.
+        self.markChannelQuiet(channel)
         
         let now = Date()
         let streamedText = turn.textBlocks.keys.sorted().compactMap { turn.textBlocks[$0] }.joined()
@@ -1821,6 +1948,7 @@ actor PiRPCRuntime {
         if let daemon = self.daemons[channel], daemon.id == turn.daemonID {
             daemon.isRunningTurn = false
         }
+        self.markChannelQuiet(channel)
         turn.continuation.resume(throwing: error)
     }
     

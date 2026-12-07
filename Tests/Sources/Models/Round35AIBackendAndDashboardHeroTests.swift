@@ -963,4 +963,103 @@ struct Round35AIBackendAndDashboardHeroTests {
             #expect("\(error)".contains("omp mock failure"))
         }
     }
+
+
+    // MARK: 12. Idle Daemon Reclaim Rule (Pure) & One-Shot Reclaim Scheduling
+
+    @Test func piDaemonIdleReclaimRuleReclaimsOnlyQuietRunningDaemons() {
+        let threshold = PiDaemonIdleReclaim.defaultIdleThresholdSeconds
+        #expect(threshold == 300.0)
+
+        func snapshot(
+            idleSeconds: Double = threshold + 1,
+            isDaemonRunning: Bool = true,
+            hasInFlightTurn: Bool = false,
+            hasPendingExtensionUI: Bool = false,
+            hasPendingResponses: Bool = false
+        ) -> PiDaemonIdleReclaim.Snapshot {
+            PiDaemonIdleReclaim.Snapshot(
+                idleSeconds: idleSeconds,
+                isDaemonRunning: isDaemonRunning,
+                hasInFlightTurn: hasInFlightTurn,
+                hasPendingExtensionUI: hasPendingExtensionUI,
+                hasPendingResponses: hasPendingResponses
+            )
+        }
+
+        // Quiet past the threshold → reclaim (boundary included)
+        #expect(PiDaemonIdleReclaim.shouldReclaim(snapshot()))
+        #expect(PiDaemonIdleReclaim.shouldReclaim(snapshot(idleSeconds: threshold)))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(idleSeconds: threshold - 0.5)))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(idleSeconds: 0)))
+
+        // Any in-flight work keeps the daemon alive
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(hasInFlightTurn: true)))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(hasPendingExtensionUI: true)))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(hasPendingResponses: true)))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(
+            hasInFlightTurn: true,
+            hasPendingExtensionUI: true,
+            hasPendingResponses: true
+        )))
+
+        // An already-exited daemon is never reclaimed twice
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(isDaemonRunning: false)))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(isDaemonRunning: false, hasInFlightTurn: true)))
+
+        // Custom threshold is honored
+        #expect(PiDaemonIdleReclaim.shouldReclaim(snapshot(idleSeconds: 1), idleThresholdSeconds: 0.5))
+        #expect(!PiDaemonIdleReclaim.shouldReclaim(snapshot(idleSeconds: 1), idleThresholdSeconds: 5))
+    }
+
+
+    @Test func piRPCRuntimeReclaimsIdleDaemonAndRespawnsOnNextTurn() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockPi = try self.writeMockPiRPCScript(in: tempDir)
+        let piDir = tempDir.appending(path: "PiKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: piDir.appending(path: "extensions", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("// noop".utf8).write(to: piDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 15,
+            abortGraceMilliseconds: 120,
+            idleReclaimSeconds: 0.4
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+
+        let request = PiRPCTurnRequest(
+            channel: .butler,
+            binaryPath: mockPi.path(percentEncoded: false),
+            agentDirectoryURL: piDir,
+            databasePath: tempDir.appending(path: "cot.sqlite3").path(percentEncoded: false),
+            workspaceConfigStamp: "s1",
+            workingDirectoryURL: nil,
+            logicalSessionKey: "idle-sess",
+            providerID: "mock-provider",
+            modelID: "mock-model",
+            thinkingLevel: nil,
+            systemPrompt: "sys",
+            userPrompt: "NORMAL_IDLE_TURN",
+            priorHistoryContext: nil
+        )
+
+        let first = try await runtime.runTurn(request) { _ in }
+        #expect(first.text == "OK_RECOVERY_REPLY")
+        #expect(await runtime.hasWarmDaemon(channel: .butler))
+
+        // Quiet past the threshold → the armed one-shot timer reclaims the daemon.
+        try await Task.sleep(for: .seconds(1.2))
+        #expect(!(await runtime.hasWarmDaemon(channel: .butler)))
+
+        // The next turn must respawn a fresh daemon on its own.
+        let second = try await runtime.runTurn(request) { _ in }
+        #expect(second.text == "OK_RECOVERY_REPLY")
+        #expect(await runtime.hasWarmDaemon(channel: .butler))
+    }
 }
