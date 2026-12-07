@@ -539,258 +539,17 @@ private struct GatewaySubscriptionCardView: View, Equatable {
             self.rowDivider
             
             if self.slot.profile.endpoint.requiresAPIKey {
-                HStack(spacing: 12) {
-                    Text("API Key")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: self.labelColumnWidth, alignment: .leading)
-                    
-                    HStack(spacing: 8) {
-                        Group {
-                            if self.isRevealingKey {
-                                TextField(
-                                    provider.apiKeyPlaceholder,
-                                    text: Binding(
-                                        get: { self.slot.apiKey },
-                                        set: { self.onChangeKey($0) }
-                                    )
-                                )
-                                .font(.system(size: 12, design: .monospaced))
-                            } else {
-                                SecureField(
-                                    provider.apiKeyPlaceholder,
-                                    text: Binding(
-                                        get: { self.slot.apiKey },
-                                        set: { self.onChangeKey($0) }
-                                    )
-                                )
-                                .font(.system(size: 12))
-                            }
-                        }
-                        .textFieldStyle(.plain)
-                        .onSubmit {
-                            if isReady {
-                                self.onTest()
-                            }
-                        }
-                        
-                        if self.slot.trimmedKey.isEmpty {
-                            Button(AppLanguage.text("粘贴", en: "Paste")) {
-                                if let pasted = NSPasteboard.general.string(forType: .string)?
-                                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                                   !pasted.isEmpty
-                                {
-                                    self.onChangeKey(pasted)
-                                }
-                            }
-                            .controlSize(.mini)
-                        } else {
-                            Button(self.isRevealingKey ? AppLanguage.text("隐藏", en: "Hide") : AppLanguage.text("显示", en: "Show")) {
-                                self.onToggleRevealKey()
-                            }
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .buttonStyle(.plain)
-                            .pointerStyle(.link)
-                            
-                            Button(AppLanguage.text("清除", en: "Clear")) {
-                                self.onChangeKey("")
-                            }
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .buttonStyle(.plain)
-                            .pointerStyle(.link)
-                        }
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5.5)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.85))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                self.apiKeyRow(provider: provider, isReady: isReady)
                 
                 self.rowDivider
             }
             
-            // Model Row
-            HStack(spacing: 12) {
-                Text(AppLanguage.text("默认模型", en: "Model"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: self.labelColumnWidth, alignment: .leading)
-                
-                HStack(spacing: 8) {
-                    if provider == .custom || provider == .ollama {
-                        TextField(
-                            provider == .ollama ? "qwen2.5:7b" : "model-id",
-                            text: Binding(
-                                get: { self.slot.profile.model },
-                                set: { self.onChangeModel($0) }
-                            )
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12, design: .monospaced))
-                        .padding(.horizontal, 9)
-                        .frame(minHeight: 28)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.85))
-                    }
-                    
-                    let models = self.selectableModels
-                    if provider != .custom || !models.isEmpty {
-                        Menu {
-                            if provider == .openCodeGo {
-                                ForEach(AIProvider.openCodeGoModelGroups) { group in
-                                    Section(group.title) {
-                                        ForEach(group.models, id: \.self) { modelID in
-                                            Button(self.slot.profile.model == modelID ? "✓  \(modelID)" : modelID) {
-                                                self.onSelectModelPreset(modelID)
-                                            }
-                                        }
-                                    }
-                                }
-                                let curatedSet = Set(AIProvider.openCodeGo.recommendedModels)
-                                let extras = self.remoteModelIDs.filter { !curatedSet.contains($0) }
-                                if !extras.isEmpty {
-                                    Section(AppLanguage.text("接口返回模型", en: "Fetched Models")) {
-                                        ForEach(extras.prefix(24), id: \.self) { modelID in
-                                            Button(self.slot.profile.model == modelID ? "✓  \(modelID)" : modelID) {
-                                                self.onSelectModelPreset(modelID)
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                ForEach(models, id: \.self) { modelID in
-                                    Button(self.slot.profile.model == modelID ? "✓  \(modelID)" : modelID) {
-                                        self.onSelectModelPreset(modelID)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(provider == .custom || provider == .ollama
-                                     ? AppLanguage.text("预设", en: "Presets")
-                                     : self.currentModelText)
-                                    .font(.system(size: 12, weight: .medium, design: provider == .custom || provider == .ollama ? .default : .monospaced))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                if provider != .custom && provider != .ollama {
-                                    Spacer(minLength: 4)
-                                }
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 28)
-                            .frame(maxWidth: (provider == .custom || provider == .ollama) ? nil : .infinity, alignment: .leading)
-                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.85))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize(horizontal: provider == .custom || provider == .ollama, vertical: false)
-                        .pointerStyle(.link)
-                    }
-                    
-                    if isReady {
-                        Button(action: self.onRefreshModels) {
-                            HStack(spacing: 4) {
-                                if self.isFetchingModels {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .scaleEffect(0.68)
-                                        .frame(width: 12, height: 12)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                }
-                                Text(self.isFetchingModels
-                                     ? AppLanguage.text("获取中", en: "Fetching")
-                                     : AppLanguage.text("刷新", en: "Refresh"))
-                                    .font(.system(size: 11))
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(self.isFetchingModels)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            self.modelRow(provider: provider, isReady: isReady)
             
             self.rowDivider
             
             // Endpoint URL Row
-            HStack(alignment: .top, spacing: 12) {
-                Text(AppLanguage.text("接口地址", en: "Endpoint"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: self.labelColumnWidth, alignment: .leading)
-                    .padding(.top, 5)
-                
-                VStack(alignment: .leading, spacing: 7) {
-                    let defURL = self.standardURL
-                    let isModified = !defURL.isEmpty && self.slot.profile.resolvedBaseURL != defURL
-                    
-                    HStack(spacing: 8) {
-                        TextField(
-                            defURL.isEmpty ? self.slot.profile.endpoint.defaultBaseURL : defURL,
-                            text: Binding(
-                                get: { self.slot.profile.baseURL },
-                                set: { self.onChangeBaseURL($0) }
-                            )
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5.5)
-                        .background(
-                            Color.primary.opacity(self.isDark ? 0.05 : 0.03),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.75))
-                        
-                        if isModified {
-                            Button(AppLanguage.text("恢复默认", en: "Reset")) {
-                                self.onChangeBaseURL(defURL)
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                    
-                    if provider == .openCodeGo || provider == .custom {
-                        let protocols: [AIEndpoint] = provider == .openCodeGo
-                            ? AIEndpoint.subscriptionProtocols
-                            : AIEndpoint.allCases
-                        HStack(spacing: 6) {
-                            ForEach(protocols, id: \.self) { proto in
-                                let picked = (self.slot.profile.endpoint == proto)
-                                Button {
-                                    self.onSwitchProtocol(proto)
-                                } label: {
-                                    Text(proto.shortProtocolBadge)
-                                        .font(.system(size: 11, weight: picked ? .semibold : .medium))
-                                        .foregroundStyle(picked ? Color.white : Color.secondary)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 4)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(picked ? accent : Color.primary.opacity(self.isDark ? 0.07 : 0.045))
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .pointerStyle(.link)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            self.endpointRow(provider: provider, accent: accent)
             
             if let probe = self.probe {
                 self.rowDivider
@@ -799,6 +558,265 @@ private struct GatewaySubscriptionCardView: View, Equatable {
                     .padding(.vertical, 9)
             }
         }
+    }
+    
+    /// API key editor row for providers that require a key.
+    @ViewBuilder
+    private func apiKeyRow(provider: AIProvider, isReady: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text("API Key")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: self.labelColumnWidth, alignment: .leading)
+
+            HStack(spacing: 8) {
+                Group {
+                    if self.isRevealingKey {
+                        TextField(
+                            provider.apiKeyPlaceholder,
+                            text: Binding(
+                                get: { self.slot.apiKey },
+                                set: { self.onChangeKey($0) }
+                            )
+                        )
+                        .font(.system(size: 12, design: .monospaced))
+                    } else {
+                        SecureField(
+                            provider.apiKeyPlaceholder,
+                            text: Binding(
+                                get: { self.slot.apiKey },
+                                set: { self.onChangeKey($0) }
+                            )
+                        )
+                        .font(.system(size: 12))
+                    }
+                }
+                .textFieldStyle(.plain)
+                .onSubmit {
+                    if isReady {
+                        self.onTest()
+                    }
+                }
+
+                if self.slot.trimmedKey.isEmpty {
+                    Button(AppLanguage.text("粘贴", en: "Paste")) {
+                        if let pasted = NSPasteboard.general.string(forType: .string)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                           !pasted.isEmpty
+                        {
+                            self.onChangeKey(pasted)
+                        }
+                    }
+                    .controlSize(.mini)
+                } else {
+                    Button(self.isRevealingKey ? AppLanguage.text("隐藏", en: "Hide") : AppLanguage.text("显示", en: "Show")) {
+                        self.onToggleRevealKey()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+
+                    Button(AppLanguage.text("清除", en: "Clear")) {
+                        self.onChangeKey("")
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.85))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+    
+    /// Default-model row with preset menu and remote refresh.
+    @ViewBuilder
+    private func modelRow(provider: AIProvider, isReady: Bool) -> some View {
+        // Model Row
+        HStack(spacing: 12) {
+            Text(AppLanguage.text("默认模型", en: "Model"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: self.labelColumnWidth, alignment: .leading)
+
+            HStack(spacing: 8) {
+                if provider == .custom || provider == .ollama {
+                    TextField(
+                        provider == .ollama ? "qwen2.5:7b" : "model-id",
+                        text: Binding(
+                            get: { self.slot.profile.model },
+                            set: { self.onChangeModel($0) }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 28)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.85))
+                }
+
+                let models = self.selectableModels
+                if provider != .custom || !models.isEmpty {
+                    Menu {
+                        if provider == .openCodeGo {
+                            ForEach(AIProvider.openCodeGoModelGroups) { group in
+                                Section(group.title) {
+                                    ForEach(group.models, id: \.self) { modelID in
+                                        Button(self.slot.profile.model == modelID ? "✓  \(modelID)" : modelID) {
+                                            self.onSelectModelPreset(modelID)
+                                        }
+                                    }
+                                }
+                            }
+                            let curatedSet = Set(AIProvider.openCodeGo.recommendedModels)
+                            let extras = self.remoteModelIDs.filter { !curatedSet.contains($0) }
+                            if !extras.isEmpty {
+                                Section(AppLanguage.text("接口返回模型", en: "Fetched Models")) {
+                                    ForEach(extras.prefix(24), id: \.self) { modelID in
+                                        Button(self.slot.profile.model == modelID ? "✓  \(modelID)" : modelID) {
+                                            self.onSelectModelPreset(modelID)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            ForEach(models, id: \.self) { modelID in
+                                Button(self.slot.profile.model == modelID ? "✓  \(modelID)" : modelID) {
+                                    self.onSelectModelPreset(modelID)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(provider == .custom || provider == .ollama
+                                 ? AppLanguage.text("预设", en: "Presets")
+                                 : self.currentModelText)
+                                .font(.system(size: 12, weight: .medium, design: provider == .custom || provider == .ollama ? .default : .monospaced))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if provider != .custom && provider != .ollama {
+                                Spacer(minLength: 4)
+                            }
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .frame(maxWidth: (provider == .custom || provider == .ollama) ? nil : .infinity, alignment: .leading)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.85))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize(horizontal: provider == .custom || provider == .ollama, vertical: false)
+                    .pointerStyle(.link)
+                }
+
+                if isReady {
+                    Button(action: self.onRefreshModels) {
+                        HStack(spacing: 4) {
+                            if self.isFetchingModels {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .scaleEffect(0.68)
+                                    .frame(width: 12, height: 12)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            Text(self.isFetchingModels
+                                 ? AppLanguage.text("获取中", en: "Fetching")
+                                 : AppLanguage.text("刷新", en: "Refresh"))
+                                .font(.system(size: 11))
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(self.isFetchingModels)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+    
+    /// Endpoint URL row with protocol switcher.
+    @ViewBuilder
+    private func endpointRow(provider: AIProvider, accent: Color) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(AppLanguage.text("接口地址", en: "Endpoint"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: self.labelColumnWidth, alignment: .leading)
+                .padding(.top, 5)
+
+            VStack(alignment: .leading, spacing: 7) {
+                let defURL = self.standardURL
+                let isModified = !defURL.isEmpty && self.slot.profile.resolvedBaseURL != defURL
+
+                HStack(spacing: 8) {
+                    TextField(
+                        defURL.isEmpty ? self.slot.profile.endpoint.defaultBaseURL : defURL,
+                        text: Binding(
+                            get: { self.slot.profile.baseURL },
+                            set: { self.onChangeBaseURL($0) }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        Color.primary.opacity(self.isDark ? 0.05 : 0.03),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 0.75))
+
+                    if isModified {
+                        Button(AppLanguage.text("恢复默认", en: "Reset")) {
+                            self.onChangeBaseURL(defURL)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if provider == .openCodeGo || provider == .custom {
+                    let protocols: [AIEndpoint] = provider == .openCodeGo
+                        ? AIEndpoint.subscriptionProtocols
+                        : AIEndpoint.allCases
+                    HStack(spacing: 6) {
+                        ForEach(protocols, id: \.self) { proto in
+                            let picked = (self.slot.profile.endpoint == proto)
+                            Button {
+                                self.onSwitchProtocol(proto)
+                            } label: {
+                                Text(proto.shortProtocolBadge)
+                                    .font(.system(size: 11, weight: picked ? .semibold : .medium))
+                                    .foregroundStyle(picked ? Color.white : Color.secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(picked ? accent : Color.primary.opacity(self.isDark ? 0.07 : 0.045))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .pointerStyle(.link)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
     
     @ViewBuilder
@@ -1084,7 +1102,7 @@ struct AIModelsSettingsView: View {
                     Text(AppLanguage.text("添加订阅 / 官方 API", en: "Add Subscription / API"))
                         .font(.system(size: 12, weight: .medium))
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
                 .foregroundStyle(.secondary)

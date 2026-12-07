@@ -42,6 +42,9 @@ actor CotMarketDataClient {
     
     static let shared = CotMarketDataClient()
     
+    /// Pre-compiled US suffix pattern so the smartbox resolver never allocates a regex per lookup.
+    private nonisolated(unsafe) static let usTencentSuffixRegex = try? NSRegularExpression(pattern: #"us~([A-Za-z0-9\.\-]+)~"#, options: [.caseInsensitive])
+    
     private let session: URLSession
     private let searchToken = "D43BF722C8E33DA55D5C6812C6C46"
     private var usTencentSuffixCache: [String: String] = [:]
@@ -598,8 +601,7 @@ actor CotMarketDataClient {
            let data = try? await self.request(url, referer: "https://gu.qq.com/"),
            let body = String(data: data, encoding: .utf8)
         {
-            let pattern = #"us~([A-Za-z0-9\.\-]+)~"#
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+            if let regex = Self.usTencentSuffixRegex,
                let match = regex.firstMatch(in: body, range: NSRange(location: 0, length: (body as NSString).length)),
                match.numberOfRanges >= 2
             {

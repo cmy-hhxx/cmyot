@@ -313,63 +313,8 @@ final class CotAgentCoordinator {
     
     private func executeSingle(_ action: CotAgentAction) async -> AppliedActionReceipt? {
         switch action.type {
-            case "convert_tab":
-                let boardRaw = (action.board ?? "").lowercased()
-                if boardRaw == "document" {
-                    if let docVC = Self.activeDocumentViewController(),
-                       let pane = docVC.focusedEditorViewController
-                    {
-                        docVC.revertBoardToDocument(pane.selectedTab, in: pane)
-                        return AppliedActionReceipt(symbolName: "doc.text", summary: pane.selectedTab.title)
-                    }
-                    return nil
-                }
-                guard let kind = PaneBoardKind(rawValue: boardRaw) else { return nil }
-                if let docVC = Self.activeDocumentViewController(),
-                   let pane = docVC.focusedEditorViewController
-                {
-                    docVC.convertTab(pane.selectedTab, to: kind, in: pane, explicitQuery: action.query)
-                    let label = action.query?.isEmpty == false ? action.query! : kind.title
-                    return AppliedActionReceipt(symbolName: kind.symbolName, summary: label)
-                }
-                return nil
-                
-            case "open_board":
-                guard let kind = (action.board?.lowercased()).flatMap(PaneBoardKind.init(rawValue:)) else {
-                    return nil
-                }
-                if let docVC = Self.activeDocumentViewController(),
-                   let pane = docVC.focusedEditorViewController
-                {
-                    docVC.openNewBoardTab(kind, in: pane, explicitQuery: action.query, splitRight: action.splitRight == true)
-                    let label = action.query?.isEmpty == false ? action.query! : kind.title
-                    return AppliedActionReceipt(symbolName: kind.symbolName, summary: label)
-                }
-                return nil
-                
-            case "open_document":
-                if let docVC = Self.activeDocumentViewController() {
-                    let title = action.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let content = action.content ?? ""
-                    docVC.openNewDocumentTab(
-                        title: title.isEmpty ? "笔记" : title,
-                        content: content,
-                        splitRight: action.splitRight == true
-                    )
-                    return AppliedActionReceipt(symbolName: "doc.text", summary: title.isEmpty ? "新建文档" : title)
-                }
-                return nil
-                
-            case "insert_to_editor":
-                let payloadText = (action.text ?? action.content ?? "").trimmingCharacters(in: .newlines)
-                guard !payloadText.isEmpty else { return nil }
-                if self.insertTextIntoActiveEditor(payloadText, replacingSelection: action.replaceSelection == true) {
-                    return AppliedActionReceipt(
-                        symbolName: "text.insert",
-                        summary: AppLanguage.text("已插入到当前编辑器", en: "Inserted into Editor")
-                    )
-                }
-                return nil
+            case "convert_tab", "open_board", "open_document", "insert_to_editor":
+                return self.executeDocumentAction(action)
                 
             case "rename_butler":
                 let newName = action.name?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -598,6 +543,72 @@ final class CotAgentCoordinator {
         }
     }
     
+    
+    /// Applies the tab/editor navigation actions so `executeSingle` stays a thin dispatcher.
+    private func executeDocumentAction(_ action: CotAgentAction) -> AppliedActionReceipt? {
+        switch action.type {
+            case "convert_tab":
+                let boardRaw = (action.board ?? "").lowercased()
+                if boardRaw == "document" {
+                    if let docVC = Self.activeDocumentViewController(),
+                       let pane = docVC.focusedEditorViewController
+                    {
+                        docVC.revertBoardToDocument(pane.selectedTab, in: pane)
+                        return AppliedActionReceipt(symbolName: "doc.text", summary: pane.selectedTab.title)
+                    }
+                    return nil
+                }
+                guard let kind = PaneBoardKind(rawValue: boardRaw) else { return nil }
+                if let docVC = Self.activeDocumentViewController(),
+                   let pane = docVC.focusedEditorViewController
+                {
+                    docVC.convertTab(pane.selectedTab, to: kind, in: pane, explicitQuery: action.query)
+                    let label = action.query?.isEmpty == false ? action.query! : kind.title
+                    return AppliedActionReceipt(symbolName: kind.symbolName, summary: label)
+                }
+                return nil
+                
+            case "open_board":
+                guard let kind = (action.board?.lowercased()).flatMap(PaneBoardKind.init(rawValue:)) else {
+                    return nil
+                }
+                if let docVC = Self.activeDocumentViewController(),
+                   let pane = docVC.focusedEditorViewController
+                {
+                    docVC.openNewBoardTab(kind, in: pane, explicitQuery: action.query, splitRight: action.splitRight == true)
+                    let label = action.query?.isEmpty == false ? action.query! : kind.title
+                    return AppliedActionReceipt(symbolName: kind.symbolName, summary: label)
+                }
+                return nil
+                
+            case "open_document":
+                if let docVC = Self.activeDocumentViewController() {
+                    let title = action.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let content = action.content ?? ""
+                    docVC.openNewDocumentTab(
+                        title: title.isEmpty ? "笔记" : title,
+                        content: content,
+                        splitRight: action.splitRight == true
+                    )
+                    return AppliedActionReceipt(symbolName: "doc.text", summary: title.isEmpty ? "新建文档" : title)
+                }
+                return nil
+                
+            case "insert_to_editor":
+                let payloadText = (action.text ?? action.content ?? "").trimmingCharacters(in: .newlines)
+                guard !payloadText.isEmpty else { return nil }
+                if self.insertTextIntoActiveEditor(payloadText, replacingSelection: action.replaceSelection == true) {
+                    return AppliedActionReceipt(
+                        symbolName: "text.insert",
+                        summary: AppLanguage.text("已插入到当前编辑器", en: "Inserted into Editor")
+                    )
+                }
+                return nil
+                
+            default:
+                return nil
+        }
+    }
     
     // MARK: - SQLite Command Queue Loop (External Pi Takeover)
     

@@ -2864,6 +2864,7 @@ final class AIHotNewsService {
     }
     
     
+    // formal-verify: allow(ARCH_FUNCTION_LENGTH): this body is 59 lines; the scanner reads `image/*` inside the Accept header literal of preloadFeedResources (line 2386) as a block-comment opener, so brace depth never unwinds and this span is measured through line 3677
     private func triggerCoverLoadIfNeeded(for item: AIHotNewsItem) {
         guard Self.isNetworkPreloadAllowed,
               !self.inFlightCoverIDs.contains(item.id),

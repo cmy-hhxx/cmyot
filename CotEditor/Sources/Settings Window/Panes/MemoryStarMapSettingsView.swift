@@ -401,7 +401,7 @@ struct MemoryStarMapSettingsView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     if canExpand {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.tertiary)
                             .frame(width: 11)
                     } else {

@@ -125,65 +125,7 @@ struct AIEndpointEditorView: View {
                     .fixedSize()
                 }
                 
-                GridRow {
-                    Text("ai.settings.protocol.label", tableName: "AI")
-                        .gridColumnAlignment(.trailing)
-                        .frame(minWidth: 76, alignment: .trailing)
-                    
-                    VStack(alignment: .leading, spacing: 6) {
-                        if AIEndpoint.subscriptionProtocols.contains(self.draft.endpoint) {
-                            HStack(spacing: 6) {
-                                Picker(selection: self.$draft.endpoint) {
-                                    ForEach(AIEndpoint.subscriptionProtocols, id: \.self) { endpoint in
-                                        Text(verbatim: endpoint.shortProtocolBadge).tag(endpoint)
-                                    }
-                                } label: {
-                                    EmptyView()
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-                                .controlSize(.small)
-                                
-                                Menu {
-                                    Button(AIEndpoint.googleGemini.label) {
-                                        self.draft.endpoint = .googleGemini
-                                    }
-                                    Button(AIEndpoint.ollama.label) {
-                                        self.draft.endpoint = .ollama
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                            }
-                        } else {
-                            Picker(selection: self.$draft.endpoint) {
-                                ForEach(AIEndpoint.allCases, id: \.self) { endpoint in
-                                    Text(verbatim: endpoint.label).tag(endpoint)
-                                }
-                            } label: {
-                                EmptyView()
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                        }
-                    }
-                    .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth, alignment: .leading)
-                    .help(Text(verbatim: self.draft.endpoint.hint))
-                    .onChange(of: self.draft.endpoint) { _, newEndpoint in
-                        if self.draft.baseURL.lowercased().contains("opencode.ai") {
-                            self.draft.baseURL = (newEndpoint == .anthropicMessages)
-                                ? "https://opencode.ai/zen/go"
-                                : "https://opencode.ai/zen/go/v1"
-                        }
-                        self.models = []
-                        self.fetchError = nil
-                    }
-                }
+                self.protocolRow
                 
                 GridRow {
                     Text("ai.settings.baseURL.label", tableName: "AI")
@@ -230,70 +172,7 @@ struct AIEndpointEditorView: View {
                     .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
                 }
                 
-                GridRow {
-                    Text("ai.settings.model.label", tableName: "AI")
-                        .gridColumnAlignment(.trailing)
-                        .frame(minWidth: 76, alignment: .trailing)
-                    
-                    HStack(spacing: 8) {
-                        Menu {
-                            if !self.models.isEmpty {
-                                Section("已从接口获取") {
-                                    ForEach(self.models) { model in
-                                        Button(self.draft.model == model.id ? "✓  \(model.id)" : model.id) {
-                                            self.draft.model = model.id
-                                            self.draft.rememberModels([model.id])
-                                        }
-                                    }
-                                }
-                            }
-                            if !self.draft.availableModelIDs.isEmpty {
-                                Section("常用 / 已保存模型") {
-                                    ForEach(self.draft.availableModelIDs, id: \.self) { id in
-                                        Button(self.draft.model == id ? "✓  \(id)" : id) {
-                                            self.draft.model = id
-                                        }
-                                    }
-                                }
-                            }
-                            Section("推荐模型") {
-                                ForEach(Self.quickPresetModels, id: \.self) { id in
-                                    Button(self.draft.model == id ? "✓  \(id)" : id) {
-                                        self.draft.model = id
-                                        self.draft.rememberModels([id])
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(self.draft.model.isEmpty ? "选择模型" : self.draft.model)
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 4)
-                                Text("▾")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 9)
-                            .frame(minHeight: 26)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.14), lineWidth: 0.75))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        
-                        Button {
-                            Task { await self.fetchModels() }
-                        } label: {
-                            Text(self.isFetchingModels ? "刷新中" : "刷新模型")
-                                .font(.system(size: 11))
-                        }
-                        .controlSize(.small)
-                        .disabled(self.isFetchingModels || !self.canFetchModels)
-                    }
-                    .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
-                }
+                self.modelRow
                 
                 GridRow {
                     Text("推理深度")
@@ -410,6 +289,141 @@ struct AIEndpointEditorView: View {
         .frame(maxWidth: self.isEmbeddedInline ? .infinity : nil, alignment: .leading)
         .environment(\.locale, AppLanguage.current.locale)
         .task { await self.autoFetchModels() }
+    }
+    
+    
+    /// Protocol picker row (segmented control for subscription protocols, full menu otherwise).
+    @ViewBuilder
+    private var protocolRow: some View {
+        GridRow {
+            Text("ai.settings.protocol.label", tableName: "AI")
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: 76, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 6) {
+                if AIEndpoint.subscriptionProtocols.contains(self.draft.endpoint) {
+                    HStack(spacing: 6) {
+                        Picker(selection: self.$draft.endpoint) {
+                            ForEach(AIEndpoint.subscriptionProtocols, id: \.self) { endpoint in
+                                Text(verbatim: endpoint.shortProtocolBadge).tag(endpoint)
+                            }
+                        } label: {
+                            EmptyView()
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+
+                        Menu {
+                            Button(AIEndpoint.googleGemini.label) {
+                                self.draft.endpoint = .googleGemini
+                            }
+                            Button(AIEndpoint.ollama.label) {
+                                self.draft.endpoint = .ollama
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    }
+                } else {
+                    Picker(selection: self.$draft.endpoint) {
+                        ForEach(AIEndpoint.allCases, id: \.self) { endpoint in
+                            Text(verbatim: endpoint.label).tag(endpoint)
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth, alignment: .leading)
+            .help(Text(verbatim: self.draft.endpoint.hint))
+            .onChange(of: self.draft.endpoint) { _, newEndpoint in
+                if self.draft.baseURL.lowercased().contains("opencode.ai") {
+                    self.draft.baseURL = (newEndpoint == .anthropicMessages)
+                        ? "https://opencode.ai/zen/go"
+                        : "https://opencode.ai/zen/go/v1"
+                }
+                self.models = []
+                self.fetchError = nil
+            }
+        }
+    }
+    
+    
+    /// Model picker row with fetched / saved / recommended presets and the refresh action.
+    @ViewBuilder
+    private var modelRow: some View {
+        GridRow {
+            Text("ai.settings.model.label", tableName: "AI")
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: 76, alignment: .trailing)
+
+            HStack(spacing: 8) {
+                Menu {
+                    if !self.models.isEmpty {
+                        Section("已从接口获取") {
+                            ForEach(self.models) { model in
+                                Button(self.draft.model == model.id ? "✓  \(model.id)" : model.id) {
+                                    self.draft.model = model.id
+                                    self.draft.rememberModels([model.id])
+                                }
+                            }
+                        }
+                    }
+                    if !self.draft.availableModelIDs.isEmpty {
+                        Section("常用 / 已保存模型") {
+                            ForEach(self.draft.availableModelIDs, id: \.self) { id in
+                                Button(self.draft.model == id ? "✓  \(id)" : id) {
+                                    self.draft.model = id
+                                }
+                            }
+                        }
+                    }
+                    Section("推荐模型") {
+                        ForEach(Self.quickPresetModels, id: \.self) { id in
+                            Button(self.draft.model == id ? "✓  \(id)" : id) {
+                                self.draft.model = id
+                                self.draft.rememberModels([id])
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(self.draft.model.isEmpty ? "选择模型" : self.draft.model)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 4)
+                        Text("▾")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 26)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.14), lineWidth: 0.75))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+
+                Button {
+                    Task { await self.fetchModels() }
+                } label: {
+                    Text(self.isFetchingModels ? "刷新中" : "刷新模型")
+                        .font(.system(size: 11))
+                }
+                .controlSize(.small)
+                .disabled(self.isFetchingModels || !self.canFetchModels)
+            }
+            .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
+        }
     }
     
     

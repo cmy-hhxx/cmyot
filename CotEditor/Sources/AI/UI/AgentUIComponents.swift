@@ -1788,7 +1788,7 @@ struct BeautifulUIPromptBar: View {
                             .fixedSize(horizontal: true, vertical: false)
                         
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(self.tokens.ink3)
                     }
                     .padding(.horizontal, 8)

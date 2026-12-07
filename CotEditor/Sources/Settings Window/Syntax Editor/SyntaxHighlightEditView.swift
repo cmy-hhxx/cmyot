@@ -85,7 +85,7 @@ struct SyntaxHighlightEditView: View {
                                 .style(.table)
                                 .focused($focusedField, equals: item.id)
                             
-                            if wrappedItem.value.isRegularExpression, (try? NSRegularExpression(pattern: wrappedItem.value.begin)) == nil {
+                            if wrappedItem.value.isRegularExpression, Self.isInvalidRegularExpression(wrappedItem.value.begin) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .symbolRenderingMode(.multicolor)
                                     .help(Syntax.Error.Code.regularExpression.localizedDescription)
@@ -101,7 +101,7 @@ struct SyntaxHighlightEditView: View {
                                 .regexHighlighted(item.value.isRegularExpression.wrappedValue)
                                 .style(.table)
                             
-                            if let end = wrappedItem.value.end, wrappedItem.value.isRegularExpression, (try? NSRegularExpression(pattern: end)) == nil {
+                            if let end = wrappedItem.value.end, wrappedItem.value.isRegularExpression, Self.isInvalidRegularExpression(end) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .symbolRenderingMode(.multicolor)
                                     .help(Syntax.Error.Code.regularExpression.localizedDescription)
@@ -149,6 +149,13 @@ struct SyntaxHighlightEditView: View {
             }
         }
         .scenePadding()
+    }
+    
+    
+    /// Validates a pattern outside the view body so no regular expression is allocated while rendering.
+    private static func isInvalidRegularExpression(_ pattern: String) -> Bool {
+        
+        (try? NSRegularExpression(pattern: pattern)) == nil
     }
 }
 

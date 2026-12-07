@@ -337,153 +337,9 @@ final class VimEngine {
         let state = VimState.shared
         guard let textView = self.textView else { return false }
         
-        // Resolve a pending `r<char>` single-character replacement (in normal or visual mode).
-        if self.pendingReplaceChar {
-            self.pendingReplaceChar = false
-            if state.mode == .visual {
-                self.replaceVisualSelection(with: character)
-            } else {
-                let count = self.takeCount()
-                self.replaceCharactersUnderCursor(with: character, count: count)
-                self.lastReplaceChar = (character, count)
-                self.lastChange = nil
-            }
-            self.updateStatus()
-            return true
-        }
+        if let consumed = self.resolvePendingOperation(character: character, textView: textView) { return consumed }
         
-        // Resolve a pending mark operation (`ma`, `'a`, `` `a ``).
-        if let markAction = self.pendingMarkAction {
-            self.pendingMarkAction = nil
-            if markAction == "m" {
-                self.marks[character] = self.currentCursorLocation()
-            } else if let target = self.marks[character] {
-                if markAction == "'" {
-                    let nsString = textView.string as NSString
-                    let lineLoc = self.firstNonBlank(in: self.lineRange(at: target), string: nsString)
-                    self.moveCursorOrExtendVisual(to: lineLoc)
-                } else {
-                    self.moveCursorOrExtendVisual(to: target)
-                }
-            }
-            self.updateStatus()
-            return true
-        }
-        
-        // Digit prefixes build up the count ("0" alone is a motion).
-        if let digit = character.wholeNumberValue, digit >= 0, digit <= 9,
-           character != "0" || self.count != nil
-        {
-            let now = self.effectiveEventTimestamp()
-            self.expireStaleCountIfNeeded(now: now)
-            self.count = min(Self.maxNumericCount, (self.count ?? 0) * 10 + digit)
-            self.countUpdatedTimestamp = now
-            self.updateStatus()
-            return true
-        }
-        
-        // Resolve a pending f / t with the next character.
-        if let findKind = self.pendingFindKind {
-            self.pendingFindKind = nil
-            self.lastFind = (character, findKind)
-            self.performFind(findKind, character: character)
-            self.updateStatus()
-            return true
-        }
-        
-        // Resolve a pending text object (iw, a", i( …).
-        if let textObject = self.pendingTextObject {
-            self.pendingTextObject = nil
-            if let range = self.textObjectRange(inner: textObject.inner, character: character) {
-                self.apply(textObject.operator, range: range)
-            }
-            self.count = nil
-            self.countUpdatedTimestamp = 0
-            self.updateStatus()
-            return true
-        }
-        
-        // Resolve a pending operator with the next motion.
-        if let op = self.pendingOperator {
-            if op != .yank && !self.guardEditable() {
-                self.updateStatus()
-                return true
-            }
-            if character == "i" || character == "a" {
-                self.pendingTextObject = (op, character == "i")
-                self.updateStatus()
-                return true
-            }
-            if let doubled = self.operatorKey(character), doubled == op {
-                self.pendingOperator = nil
-                self.applyLinewiseOperator(op)
-                self.updateStatus()
-                return true
-            }
-            if let motion = self.motion(for: character) {
-                self.pendingOperator = nil
-                self.apply(op, motion: motion)
-                self.updateStatus()
-                return true
-            }
-            self.resetPending()
-            return true
-        }
-        
-        // Resolve the `g` prefix (`gg`, `ge`, `gE`, `g_`, `gi`).
-        if self.pendingPrefix == "g" {
-            self.pendingPrefix = nil
-            switch character {
-                case "g": self.move(.documentStart)
-                case "e": self.moveBackwardWordEnd(big: false)
-                case "E": self.moveBackwardWordEnd(big: true)
-                case "_": self.moveLastNonBlankOfLine()
-                case "i":
-                    if self.guardEditable() { self.enter(mode: .insert) }
-                default: break
-            }
-            self.count = nil
-            self.countUpdatedTimestamp = 0
-            self.updateStatus()
-            return true
-        }
-        
-        // Resolve `z` prefix (`zz`, `zt`, `zb`) and `Z` prefix (`ZZ`, `ZQ`).
-        if self.pendingPrefix == "z" {
-            self.pendingPrefix = nil
-            self.scrollCursorLine(mode: character)
-            self.count = nil
-            self.countUpdatedTimestamp = 0
-            self.updateStatus()
-            return true
-        }
-        if self.pendingPrefix == "Z" {
-            self.pendingPrefix = nil
-            if character == "Z" {
-                if self.guardEditable() {
-                    self.saveDocument()
-                    self.textView?.window?.performClose(nil)
-                }
-            } else if character == "Q" {
-                self.textView?.window?.performClose(nil)
-            }
-            self.count = nil
-            self.countUpdatedTimestamp = 0
-            self.updateStatus()
-            return true
-        }
-        
-        // Resolve `>>` / `<<`.
-        if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
-            self.pendingPrefix = nil
-            if character == prefix, self.guardEditable() {
-                self.indentLines(outdent: prefix == "<")
-            }
-            self.count = nil
-            self.countUpdatedTimestamp = 0
-            self.updateStatus()
-            return true
-        }
+        if let consumed = self.resolvePendingPrefix(character: character) { return consumed }
         
         if state.mode == .visual {
             guard state.visualOwnerID == ObjectIdentifier(textView), self.visualAnchor != nil else {
@@ -691,6 +547,169 @@ final class VimEngine {
         }
         self.updateStatus()
         return true
+    }
+    
+    
+    /// Resolves pending replace / mark / count / find / text-object / operator state.
+    /// Returns `nil` when no pending state consumed the character.
+    private func resolvePendingOperation(character: Character, textView: NSTextView) -> Bool? {
+        
+        let state = VimState.shared
+// Resolve a pending `r<char>` single-character replacement (in normal or visual mode).
+if self.pendingReplaceChar {
+    self.pendingReplaceChar = false
+    if state.mode == .visual {
+        self.replaceVisualSelection(with: character)
+    } else {
+        let count = self.takeCount()
+        self.replaceCharactersUnderCursor(with: character, count: count)
+        self.lastReplaceChar = (character, count)
+        self.lastChange = nil
+    }
+    self.updateStatus()
+    return true
+}
+
+// Resolve a pending mark operation (`ma`, `'a`, `` `a ``).
+if let markAction = self.pendingMarkAction {
+    self.pendingMarkAction = nil
+    if markAction == "m" {
+        self.marks[character] = self.currentCursorLocation()
+    } else if let target = self.marks[character] {
+        if markAction == "'" {
+            let nsString = textView.string as NSString
+            let lineLoc = self.firstNonBlank(in: self.lineRange(at: target), string: nsString)
+            self.moveCursorOrExtendVisual(to: lineLoc)
+        } else {
+            self.moveCursorOrExtendVisual(to: target)
+        }
+    }
+    self.updateStatus()
+    return true
+}
+
+// Digit prefixes build up the count ("0" alone is a motion).
+if let digit = character.wholeNumberValue, digit >= 0, digit <= 9,
+   character != "0" || self.count != nil
+{
+    let now = self.effectiveEventTimestamp()
+    self.expireStaleCountIfNeeded(now: now)
+    self.count = min(Self.maxNumericCount, (self.count ?? 0) * 10 + digit)
+    self.countUpdatedTimestamp = now
+    self.updateStatus()
+    return true
+}
+
+// Resolve a pending f / t with the next character.
+if let findKind = self.pendingFindKind {
+    self.pendingFindKind = nil
+    self.lastFind = (character, findKind)
+    self.performFind(findKind, character: character)
+    self.updateStatus()
+    return true
+}
+
+// Resolve a pending text object (iw, a", i( …).
+if let textObject = self.pendingTextObject {
+    self.pendingTextObject = nil
+    if let range = self.textObjectRange(inner: textObject.inner, character: character) {
+        self.apply(textObject.operator, range: range)
+    }
+    self.count = nil
+    self.countUpdatedTimestamp = 0
+    self.updateStatus()
+    return true
+}
+
+// Resolve a pending operator with the next motion.
+if let op = self.pendingOperator {
+    if op != .yank && !self.guardEditable() {
+        self.updateStatus()
+        return true
+    }
+    if character == "i" || character == "a" {
+        self.pendingTextObject = (op, character == "i")
+        self.updateStatus()
+        return true
+    }
+    if let doubled = self.operatorKey(character), doubled == op {
+        self.pendingOperator = nil
+        self.applyLinewiseOperator(op)
+        self.updateStatus()
+        return true
+    }
+    if let motion = self.motion(for: character) {
+        self.pendingOperator = nil
+        self.apply(op, motion: motion)
+        self.updateStatus()
+        return true
+    }
+    self.resetPending()
+    return true
+}
+        return nil
+    }
+    
+    
+    /// Resolves the pending `g` / `z` / `Z` / `>` / `<` prefixes.
+    /// Returns `nil` when no pending prefix consumed the character.
+    private func resolvePendingPrefix(character: Character) -> Bool? {
+        
+// Resolve the `g` prefix (`gg`, `ge`, `gE`, `g_`, `gi`).
+if self.pendingPrefix == "g" {
+    self.pendingPrefix = nil
+    switch character {
+        case "g": self.move(.documentStart)
+        case "e": self.moveBackwardWordEnd(big: false)
+        case "E": self.moveBackwardWordEnd(big: true)
+        case "_": self.moveLastNonBlankOfLine()
+        case "i":
+            if self.guardEditable() { self.enter(mode: .insert) }
+        default: break
+    }
+    self.count = nil
+    self.countUpdatedTimestamp = 0
+    self.updateStatus()
+    return true
+}
+
+// Resolve `z` prefix (`zz`, `zt`, `zb`) and `Z` prefix (`ZZ`, `ZQ`).
+if self.pendingPrefix == "z" {
+    self.pendingPrefix = nil
+    self.scrollCursorLine(mode: character)
+    self.count = nil
+    self.countUpdatedTimestamp = 0
+    self.updateStatus()
+    return true
+}
+if self.pendingPrefix == "Z" {
+    self.pendingPrefix = nil
+    if character == "Z" {
+        if self.guardEditable() {
+            self.saveDocument()
+            self.textView?.window?.performClose(nil)
+        }
+    } else if character == "Q" {
+        self.textView?.window?.performClose(nil)
+    }
+    self.count = nil
+    self.countUpdatedTimestamp = 0
+    self.updateStatus()
+    return true
+}
+
+// Resolve `>>` / `<<`.
+if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
+    self.pendingPrefix = nil
+    if character == prefix, self.guardEditable() {
+        self.indentLines(outdent: prefix == "<")
+    }
+    self.count = nil
+    self.countUpdatedTimestamp = 0
+    self.updateStatus()
+    return true
+}
+        return nil
     }
     
     

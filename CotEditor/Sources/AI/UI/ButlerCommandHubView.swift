@@ -1046,66 +1046,7 @@ struct ButlerCommandHubView: View {
         let avatarDataURL = self.butler.resolvedAvatarDataURL(pointSize: 128)
         _ = self.database.documentsRevision
         
-        var payloadMessages: [BeautifulAgentMessagePayload] = self.butler.messages.map { msg in
-            let meta = CotButlerManager.decodeMetadata(from: msg.actionsJSON)
-            var chips: [BeautifulAgentToolReceipt] = meta.receipts.map {
-                BeautifulAgentToolReceipt(id: $0.id, label: $0.summary, detail: nil, status: "done")
-            }
-            for chipLabel in meta.toolChips where !chips.contains(where: { $0.label == chipLabel }) {
-                chips.append(BeautifulAgentToolReceipt(id: "tool-\(msg.id)-\(chipLabel)", label: chipLabel, detail: nil, status: "done"))
-            }
-            let resolvedStickerURL: String? = if let url = meta.stickerURL, !url.isEmpty {
-                url
-            } else if let sid = meta.stickerID, !sid.isEmpty {
-                CotMediaSchemeHandler.stickerURLString(id: sid)
-            } else {
-                nil
-            }
-            return BeautifulAgentMessagePayload(
-                id: msg.id,
-                role: msg.role == "user" ? "user" : "assistant",
-                text: msg.content,
-                thinking: meta.thinking,
-                thinkingDurationMs: meta.thinkingDurationMs,
-                steps: meta.steps.isEmpty ? nil : meta.steps,
-                toolChips: chips.isEmpty ? nil : chips,
-                followUps: meta.followUps.isEmpty ? nil : meta.followUps,
-                isStreaming: false,
-                isError: meta.errorMessage != nil,
-                quoteContext: meta.quoteContext,
-                createdAt: msg.createdAt.timeIntervalSince1970 * 1000,
-                attachedDocuments: meta.attachedDocuments.isEmpty ? nil : meta.attachedDocuments,
-                delegatedBotID: meta.delegatedBotID,
-                delegatedBotName: meta.delegatedBotName,
-                delegatedModel: meta.delegatedModel,
-                stickerID: meta.stickerID,
-                stickerURL: resolvedStickerURL,
-                stickerCaption: meta.stickerCaption,
-                workReport: meta.workReport,
-                briefing: self.resolvedBriefing(meta.briefing),
-                needsYou: self.resolvedNeedsYou(meta.needsYou)
-            )
-        }
-        
-        let isActiveSessionStreaming = self.butler.isStreaming
-            && self.butler.streamingSessionID == self.butler.activeSessionID
-        if isActiveSessionStreaming, let streamID = self.butler.streamingMessageID {
-            let startedAtMs = (self.butler.streamingStartedAt ?? Date()).timeIntervalSince1970 * 1000
-            payloadMessages.append(BeautifulAgentMessagePayload(
-                id: streamID,
-                role: "assistant",
-                text: self.butler.streamingDraft,
-                thinking: self.butler.streamingThinking.isEmpty ? nil : self.butler.streamingThinking,
-                thinkingDurationMs: nil,
-                steps: self.butler.streamingSteps.isEmpty ? nil : self.butler.streamingSteps,
-                toolChips: nil,
-                followUps: nil,
-                isStreaming: true,
-                isError: false,
-                quoteContext: nil,
-                createdAt: startedAtMs
-            ))
-        }
+        let (payloadMessages, isActiveSessionStreaming) = self.buildMessagePayloads()
         
         let sessions = self.butler.sessions.map {
             BeautifulAgentSessionPayload(
@@ -1346,6 +1287,72 @@ struct ButlerCommandHubView: View {
             botActivities: botActivities,
             boardTimeline: boardTimeline
         )
+    }
+    
+    
+    /// Maps persisted butler messages plus the live streaming draft into host message payloads.
+    private func buildMessagePayloads() -> (messages: [BeautifulAgentMessagePayload], isActiveSessionStreaming: Bool) {
+        var payloadMessages: [BeautifulAgentMessagePayload] = self.butler.messages.map { msg in
+            let meta = CotButlerManager.decodeMetadata(from: msg.actionsJSON)
+            var chips: [BeautifulAgentToolReceipt] = meta.receipts.map {
+                BeautifulAgentToolReceipt(id: $0.id, label: $0.summary, detail: nil, status: "done")
+            }
+            for chipLabel in meta.toolChips where !chips.contains(where: { $0.label == chipLabel }) {
+                chips.append(BeautifulAgentToolReceipt(id: "tool-\(msg.id)-\(chipLabel)", label: chipLabel, detail: nil, status: "done"))
+            }
+            let resolvedStickerURL: String? = if let url = meta.stickerURL, !url.isEmpty {
+                url
+            } else if let sid = meta.stickerID, !sid.isEmpty {
+                CotMediaSchemeHandler.stickerURLString(id: sid)
+            } else {
+                nil
+            }
+            return BeautifulAgentMessagePayload(
+                id: msg.id,
+                role: msg.role == "user" ? "user" : "assistant",
+                text: msg.content,
+                thinking: meta.thinking,
+                thinkingDurationMs: meta.thinkingDurationMs,
+                steps: meta.steps.isEmpty ? nil : meta.steps,
+                toolChips: chips.isEmpty ? nil : chips,
+                followUps: meta.followUps.isEmpty ? nil : meta.followUps,
+                isStreaming: false,
+                isError: meta.errorMessage != nil,
+                quoteContext: meta.quoteContext,
+                createdAt: msg.createdAt.timeIntervalSince1970 * 1000,
+                attachedDocuments: meta.attachedDocuments.isEmpty ? nil : meta.attachedDocuments,
+                delegatedBotID: meta.delegatedBotID,
+                delegatedBotName: meta.delegatedBotName,
+                delegatedModel: meta.delegatedModel,
+                stickerID: meta.stickerID,
+                stickerURL: resolvedStickerURL,
+                stickerCaption: meta.stickerCaption,
+                workReport: meta.workReport,
+                briefing: self.resolvedBriefing(meta.briefing),
+                needsYou: self.resolvedNeedsYou(meta.needsYou)
+            )
+        }
+        
+        let isActiveSessionStreaming = self.butler.isStreaming
+            && self.butler.streamingSessionID == self.butler.activeSessionID
+        if isActiveSessionStreaming, let streamID = self.butler.streamingMessageID {
+            let startedAtMs = (self.butler.streamingStartedAt ?? Date()).timeIntervalSince1970 * 1000
+            payloadMessages.append(BeautifulAgentMessagePayload(
+                id: streamID,
+                role: "assistant",
+                text: self.butler.streamingDraft,
+                thinking: self.butler.streamingThinking.isEmpty ? nil : self.butler.streamingThinking,
+                thinkingDurationMs: nil,
+                steps: self.butler.streamingSteps.isEmpty ? nil : self.butler.streamingSteps,
+                toolChips: nil,
+                followUps: nil,
+                isStreaming: true,
+                isError: false,
+                quoteContext: nil,
+                createdAt: startedAtMs
+            ))
+        }
+        return (payloadMessages, isActiveSessionStreaming)
     }
     
     
@@ -1695,61 +1702,7 @@ struct ButlerCommandHubView: View {
         // Keep the shared send handler outside `cb` so `cb.onSend` does not capture
         // the mutable `cb` struct by reference box (which creates a retain cycle and
         // causes infinite recursion in SwiftUI's AG::LayoutDescriptor::compare_heap_objects).
-        let handleSendRichWithSticker: (String, String, [ButlerDocumentAttachment], String?, String?) -> Void = { prompt, quote, attachedDocs, delegatedBotID, stickerID in
-            let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed == "/new" {
-                self.meetingRoom.setActive(false)
-                self.butler.startNewSession(workspaceID: self.butler.activeWorkspaceID, workspacePath: self.butler.activeWorkspacePath)
-                return
-            }
-            if MeetingRoomRouter.isMeetingTriggerInButlerChat(trimmed) {
-                let agenda = trimmed.hasPrefix("/meeting")
-                    ? String(trimmed.dropFirst("/meeting".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    : trimmed
-                self.meetingRoom.setActive(true)
-                let finalAgenda = agenda.isEmpty ? AppLanguage.text("汇总一下今天的信息", en: "Summarize today's updates") : agenda
-                Task {
-                    await self.meetingRoom.submitPrompt(finalAgenda, stickerID: stickerID, explicitBotID: delegatedBotID)
-                }
-                return
-            }
-            let effectiveQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? self.quotedExcerpt
-                : quote
-            self.quotedExcerpt = nil
-            
-            var contextSources: [String] = []
-            if trimmed.contains("@当前文档") || trimmed.contains("@Active Doc") { contextSources.append("doc") }
-            if trimmed.contains("@选区") || trimmed.contains("@Selection") { contextSources.append("selection") }
-            if trimmed.contains("@自选股") || trimmed.contains("@Watchlist") { contextSources.append("watchlist") }
-            if trimmed.contains("@资讯") || trimmed.contains("@NEWS") { contextSources.append("news") }
-            
-            var resolvedPrompt = trimmed
-            if resolvedPrompt.hasPrefix("/market ") {
-                let target = String(resolvedPrompt.dropFirst("/market ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                resolvedPrompt = "帮我查询 \(target) 的实时行情、涨跌幅和近期K线走势，并给出简明分析。"
-            } else if resolvedPrompt.hasPrefix("/news ") {
-                let topic = String(resolvedPrompt.dropFirst("/news ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                resolvedPrompt = "帮我检索并总结关于「\(topic)」的最新资讯热点。"
-            } else if resolvedPrompt.hasPrefix("/note ") {
-                let topic = String(resolvedPrompt.dropFirst("/note ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                resolvedPrompt = "请帮我把「\(topic)」整理成结构清晰的 Markdown 笔记，并用 open_document 在编辑器新建文档。"
-            } else if resolvedPrompt.hasPrefix("/memory ") {
-                let mem = String(resolvedPrompt.dropFirst("/memory ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                resolvedPrompt = "请帮我记住这件事并存入我的长期记忆：\(mem)"
-            }
-            
-            Task {
-                await self.butler.sendMessage(
-                    resolvedPrompt,
-                    quote: effectiveQuote,
-                    contextSources: contextSources,
-                    attachedDocuments: attachedDocs,
-                    delegatedBotID: delegatedBotID,
-                    stickerID: stickerID
-                )
-            }
-        }
+        let handleSendRichWithSticker = self.makeSendHandler()
         cb.onSendRichWithSticker = handleSendRichWithSticker
         cb.onSendRich = { prompt, quote, attachedDocs, delegatedBotID in
             handleSendRichWithSticker(prompt, quote, attachedDocs, delegatedBotID, nil)
@@ -1892,93 +1845,8 @@ struct ButlerCommandHubView: View {
         cb.onDismissWorker = { id in
             self.proactiveEngine.dismissWorker(id: id)
         }
-        cb.onToggleMeetingRoom = { active in
-            self.meetingRoom.setActive(active)
-        }
-        cb.onSendMeetingPrompt = { prompt, botID in
-            self.meetingRoom.setActive(true)
-            Task {
-                await self.meetingRoom.submitPrompt(prompt, explicitBotID: botID)
-            }
-        }
-        cb.onSendMeetingPromptRich = { prompt, stickerID, botID in
-            self.meetingRoom.setActive(true)
-            Task {
-                await self.meetingRoom.submitPrompt(prompt, stickerID: stickerID, explicitBotID: botID)
-            }
-        }
-        cb.onClearMeetingRoom = {
-            self.meetingRoom.clearMeeting()
-        }
-        cb.onAbortMeetingRoom = {
-            self.meetingRoom.abortMeeting()
-        }
-        cb.onNewMeetingSession = {
-            _ = self.meetingRoom.createSession()
-        }
-        cb.onSelectMeetingSession = { id in
-            self.meetingRoom.selectSession(id)
-        }
-        cb.onRenameMeetingSession = { id, title in
-            self.meetingRoom.renameSession(id, title: title)
-        }
-        cb.onDeleteMeetingSession = { id in
-            self.meetingRoom.deleteSession(id)
-        }
-        cb.onTogglePinMeetingSession = { id in
-            self.meetingRoom.togglePinSession(id)
-        }
-        cb.onToggleMeetingParticipant = { botID in
-            self.meetingRoom.toggleParticipant(botID)
-        }
-        cb.onUploadSticker = {
-            self.onSetSuppressDismiss?(true)
-            let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.image, .png, .jpeg, .gif, .webP, .heic]
-            panel.allowsMultipleSelection = true
-            panel.canChooseDirectories = false
-            let response = panel.runModal()
-            self.onSetSuppressDismiss?(false)
-            if response == .OK, !panel.urls.isEmpty {
-                let urls = panel.urls
-                Task { @MainActor in
-                    _ = await CotStickerLibraryStore.shared.importFiles(urls, defaultCategory: "custom")
-                }
-            }
-        }
-        cb.onToggleFavoriteSticker = { id in
-            CotStickerLibraryStore.shared.toggleFavorite(id: id)
-        }
-        cb.onSearchOnlineStickers = { query in
-            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !q.isEmpty else { return }
-            Task {
-                let results = await OnlineStickerSearchService.search(query: q, limitPerSource: 3)
-                for candidate in results.prefix(3) {
-                    _ = await OnlineStickerSearchService.downloadAndImport(candidate: candidate)
-                }
-            }
-        }
-        cb.onOpenCreateBotSheet = {
-            if !self.isDockedPane {
-                self.onDismiss()
-            }
-            (NSApp.delegate as? AppDelegate)?.openCreateCustomBotSettings()
-        }
-        cb.onOpenBotConfig = { targetID in
-            if !self.isDockedPane {
-                self.onDismiss()
-            }
-            if targetID == "user" {
-                (NSApp.delegate as? AppDelegate)?.openUserProfileSettings()
-            } else {
-                (NSApp.delegate as? AppDelegate)?.openBotConfig(idString: targetID)
-            }
-        }
-        cb.onRefreshStickers = {
-            self.stickerStore.syncWithDiskAndDatabase()
-            self.webController.syncState(self.buildHostState(), force: true)
-        }
+        self.installMeetingRoomCallbacks(into: &cb)
+        self.installStickerAndBotCallbacks(into: &cb)
         cb.onOpenDirectChat = { botID in
             self.meetingRoom.setActive(false)
             _ = self.butler.openDirectChat(botID: botID)
@@ -2033,6 +1901,163 @@ struct ButlerCommandHubView: View {
     }
 
 
+    /// Builds the shared rich-send handler so `buildCallbacks` never captures the mutable callback struct.
+    private func makeSendHandler() -> (String, String, [ButlerDocumentAttachment], String?, String?) -> Void {
+        return { prompt, quote, attachedDocs, delegatedBotID, stickerID in
+            let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "/new" {
+                self.meetingRoom.setActive(false)
+                self.butler.startNewSession(workspaceID: self.butler.activeWorkspaceID, workspacePath: self.butler.activeWorkspacePath)
+                return
+            }
+            if MeetingRoomRouter.isMeetingTriggerInButlerChat(trimmed) {
+                let agenda = trimmed.hasPrefix("/meeting")
+                    ? String(trimmed.dropFirst("/meeting".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    : trimmed
+                self.meetingRoom.setActive(true)
+                let finalAgenda = agenda.isEmpty ? AppLanguage.text("汇总一下今天的信息", en: "Summarize today's updates") : agenda
+                Task {
+                    await self.meetingRoom.submitPrompt(finalAgenda, stickerID: stickerID, explicitBotID: delegatedBotID)
+                }
+                return
+            }
+            let effectiveQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? self.quotedExcerpt
+                : quote
+            self.quotedExcerpt = nil
+            
+            var contextSources: [String] = []
+            if trimmed.contains("@当前文档") || trimmed.contains("@Active Doc") { contextSources.append("doc") }
+            if trimmed.contains("@选区") || trimmed.contains("@Selection") { contextSources.append("selection") }
+            if trimmed.contains("@自选股") || trimmed.contains("@Watchlist") { contextSources.append("watchlist") }
+            if trimmed.contains("@资讯") || trimmed.contains("@NEWS") { contextSources.append("news") }
+            
+            var resolvedPrompt = trimmed
+            if resolvedPrompt.hasPrefix("/market ") {
+                let target = String(resolvedPrompt.dropFirst("/market ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedPrompt = "帮我查询 \(target) 的实时行情、涨跌幅和近期K线走势，并给出简明分析。"
+            } else if resolvedPrompt.hasPrefix("/news ") {
+                let topic = String(resolvedPrompt.dropFirst("/news ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedPrompt = "帮我检索并总结关于「\(topic)」的最新资讯热点。"
+            } else if resolvedPrompt.hasPrefix("/note ") {
+                let topic = String(resolvedPrompt.dropFirst("/note ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedPrompt = "请帮我把「\(topic)」整理成结构清晰的 Markdown 笔记，并用 open_document 在编辑器新建文档。"
+            } else if resolvedPrompt.hasPrefix("/memory ") {
+                let mem = String(resolvedPrompt.dropFirst("/memory ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedPrompt = "请帮我记住这件事并存入我的长期记忆：\(mem)"
+            }
+            
+            Task {
+                await self.butler.sendMessage(
+                    resolvedPrompt,
+                    quote: effectiveQuote,
+                    contextSources: contextSources,
+                    attachedDocuments: attachedDocs,
+                    delegatedBotID: delegatedBotID,
+                    stickerID: stickerID
+                )
+            }
+        }
+    }
+    
+    
+    /// Installs the Meeting Room callbacks on the shared callback struct.
+    private func installMeetingRoomCallbacks(into cb: inout BeautifulAgentWebActionCallbacks) {
+        cb.onToggleMeetingRoom = { active in
+            self.meetingRoom.setActive(active)
+        }
+        cb.onSendMeetingPrompt = { prompt, botID in
+            self.meetingRoom.setActive(true)
+            Task {
+                await self.meetingRoom.submitPrompt(prompt, explicitBotID: botID)
+            }
+        }
+        cb.onSendMeetingPromptRich = { prompt, stickerID, botID in
+            self.meetingRoom.setActive(true)
+            Task {
+                await self.meetingRoom.submitPrompt(prompt, stickerID: stickerID, explicitBotID: botID)
+            }
+        }
+        cb.onClearMeetingRoom = {
+            self.meetingRoom.clearMeeting()
+        }
+        cb.onAbortMeetingRoom = {
+            self.meetingRoom.abortMeeting()
+        }
+        cb.onNewMeetingSession = {
+            _ = self.meetingRoom.createSession()
+        }
+        cb.onSelectMeetingSession = { id in
+            self.meetingRoom.selectSession(id)
+        }
+        cb.onRenameMeetingSession = { id, title in
+            self.meetingRoom.renameSession(id, title: title)
+        }
+        cb.onDeleteMeetingSession = { id in
+            self.meetingRoom.deleteSession(id)
+        }
+        cb.onTogglePinMeetingSession = { id in
+            self.meetingRoom.togglePinSession(id)
+        }
+        cb.onToggleMeetingParticipant = { botID in
+            self.meetingRoom.toggleParticipant(botID)
+        }
+    }
+    
+    
+    /// Installs the sticker library and bot-settings callbacks on the shared callback struct.
+    private func installStickerAndBotCallbacks(into cb: inout BeautifulAgentWebActionCallbacks) {
+        cb.onUploadSticker = {
+            self.onSetSuppressDismiss?(true)
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.image, .png, .jpeg, .gif, .webP, .heic]
+            panel.allowsMultipleSelection = true
+            panel.canChooseDirectories = false
+            let response = panel.runModal()
+            self.onSetSuppressDismiss?(false)
+            if response == .OK, !panel.urls.isEmpty {
+                let urls = panel.urls
+                Task { @MainActor in
+                    _ = await CotStickerLibraryStore.shared.importFiles(urls, defaultCategory: "custom")
+                }
+            }
+        }
+        cb.onToggleFavoriteSticker = { id in
+            CotStickerLibraryStore.shared.toggleFavorite(id: id)
+        }
+        cb.onSearchOnlineStickers = { query in
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else { return }
+            Task {
+                let results = await OnlineStickerSearchService.search(query: q, limitPerSource: 3)
+                for candidate in results.prefix(3) {
+                    _ = await OnlineStickerSearchService.downloadAndImport(candidate: candidate)
+                }
+            }
+        }
+        cb.onOpenCreateBotSheet = {
+            if !self.isDockedPane {
+                self.onDismiss()
+            }
+            (NSApp.delegate as? AppDelegate)?.openCreateCustomBotSettings()
+        }
+        cb.onOpenBotConfig = { targetID in
+            if !self.isDockedPane {
+                self.onDismiss()
+            }
+            if targetID == "user" {
+                (NSApp.delegate as? AppDelegate)?.openUserProfileSettings()
+            } else {
+                (NSApp.delegate as? AppDelegate)?.openBotConfig(idString: targetID)
+            }
+        }
+        cb.onRefreshStickers = {
+            self.stickerStore.syncWithDiskAndDatabase()
+            self.webController.syncState(self.buildHostState(), force: true)
+        }
+    }
+    
+    
     /// Executes one briefing card action: triage is persisted in the journal ledger, navigation reuses existing coordinators.
     private func handleBriefingAction(_ action: BeautifulAgentBriefingActionPayload) {
         let journal = ProactiveDailyJournalService.shared

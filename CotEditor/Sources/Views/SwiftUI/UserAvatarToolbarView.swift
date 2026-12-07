@@ -102,10 +102,8 @@ private struct UserAvatarToolbarBadgeLabel: View {
                     lineWidth: 1.5
                 )
                 .frame(width: 28, height: 28)
-                .scaleEffect(self.isHovered ? 1.08 : 0.94)
             
             UserAvatarCircleView(profile: self.manager.activeProfile, size: 24)
-                .scaleEffect(self.isHovered ? 1.07 : 1.0)
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.72), value: self.isHovered)
         .onHover { self.isHovered = $0 }
@@ -1566,7 +1564,7 @@ private struct ToolbarCapsuleTodoDropdownView: View {
                     self.analytics.unpinReminder(id: item.id)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 20, height: 20)
                         .background(self.subtleFill, in: Circle())
@@ -1817,103 +1815,7 @@ struct UserProfilePopoverView: View {
                     }
                 }
                 
-                // Centered Identity Footer (Pure Nickname, Zero Right Label)
-                if self.isEditingName {
-                    HStack(spacing: 6) {
-                        TextField(AppLanguage.text("昵称", en: "Name"), text: self.$editingName)
-                            .textFieldStyle(.plain)
-                            .multilineTextAlignment(.center)
-                            .font(.system(size: 14, weight: .medium))
-                            .focused(self.$isNameFieldFocused)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(self.surfaceFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .frame(maxWidth: 168)
-                            .onSubmit { self.commitNameEdit() }
-                            .onExitCommand { self.cancelNameEdit() }
-                            .onAppear {
-                                DispatchQueue.main.async { self.isNameFieldFocused = true }
-                            }
-                            .onChange(of: self.isNameFieldFocused) { _, focused in
-                                if !focused && self.isEditingName {
-                                    self.commitNameEdit()
-                                }
-                            }
-                        
-                        Button(AppLanguage.text("完成", en: "Done")) {
-                            self.commitNameEdit()
-                        }
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(studioTokens.onAccentInk)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(studioTokens.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                    }
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                } else {
-                    ZStack {
-                        Button {
-                            self.triggerNameFunTap()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(active.displayName)
-                                    .font(.system(size: 15.5, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .rotationEffect(.degrees(self.nameWiggleAngle))
-                                
-                                if self.didJustSaveName {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(studioTokens.accentText)
-                                        .transition(.scale.combined(with: .opacity))
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .frame(height: 26)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(self.isNameHovered ? self.surfaceFill : Color.clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                        .contextMenu {
-                            Button(AppLanguage.text("修改昵称", en: "Edit Name")) {
-                                withAnimation(Self.spring) {
-                                    self.editingName = active.displayName
-                                    self.isEditingName = true
-                                }
-                            }
-                            Button(AppLanguage.text("更换头像", en: "Change Avatar")) { self.pickAvatarForActiveUser() }
-                        }
-                        .overlay(alignment: .trailing) {
-                            if self.isNameHovered {
-                                Button {
-                                    withAnimation(Self.spring) {
-                                        self.editingName = active.displayName
-                                        self.isEditingName = true
-                                    }
-                                } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 20, height: 20)
-                                        .background(self.surfaceFill, in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .pointerStyle(.link)
-                                .offset(x: 24)
-                                .transition(.opacity)
-                            }
-                        }
-                    }
-                    .onHover { hovering in
-                        withAnimation(Self.quick) { self.isNameHovered = hovering }
-                    }
-                }
+                self.identityFooter(active: active, studioTokens: studioTokens)
                 
                 // Expandable AI Insight Bubble when tapping any orbiting danmaku pill
                 if self.isDanmakuEnabled, let tag = self.selectedTag {
@@ -1957,88 +1859,7 @@ struct UserProfilePopoverView: View {
                 .frame(height: 0.5)
             
             // 2. Seamless 2-Tile Command Dock (数据看板 | 个人设置 / 通行证)
-            HStack(spacing: 0) {
-                Button {
-                    let targetWindow = self.hostWindow
-                    self.closePopover()
-                    AnalyticsDashboardWindowController.shared.showInWindow(preferredWindow: targetWindow)
-                } label: {
-                    HStack(spacing: 9) {
-                        MiniPopoverSparkMatrix(values: recent5, accent: studioTokens.accentText, emptyColor: self.surfaceFill)
-                            .equatable()
-                            .frame(width: 26, height: 18)
-                            .padding(5)
-                            .background(studioTokens.positivePillBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        
-                        Text(AppLanguage.text("数据看板", en: "Dashboard"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        
-                        Spacer(minLength: 2)
-                        
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(self.isDashboardHovered ? studioTokens.accentText : .secondary)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(self.isDashboardHovered ? self.surfaceFill : Color.clear)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .onHover { hovering in
-                    withAnimation(Self.quick) { self.isDashboardHovered = hovering }
-                }
-                
-                Rectangle()
-                    .fill(self.colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
-                    .frame(width: 0.5, height: 28)
-                
-                HStack(spacing: 4) {
-                    Button {
-                        self.closePopover()
-                        (NSApp.delegate as? AppDelegate)?.showSettingsItem(.general)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "gearshape.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text(AppLanguage.text("个人设置", en: "Settings"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                        }
-                        .padding(.leading, 14)
-                        .padding(.trailing, 4)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    
-                    Button {
-                        self.closePopover()
-                        (NSApp.delegate as? AppDelegate)?.showSettingsItem(.pass)
-                    } label: {
-                        Image(systemName: "lanyardcard.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(studioTokens.accentText)
-                            .frame(width: 26, height: 26)
-                            .background(studioTokens.positivePillBg, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .help(AppLanguage.text("打开手稿铭牌通行证", en: "Open Atelier Pass"))
-                    .padding(.trailing, 10)
-                }
-                .frame(height: 48)
-                .frame(maxWidth: .infinity)
-                .background(self.isSettingsHovered ? self.surfaceFill : Color.clear)
-                .onHover { hovering in
-                    withAnimation(Self.quick) { self.isSettingsHovered = hovering }
-                }
-            }
+            self.commandDock(recent5: recent5, studioTokens: studioTokens)
             
             // 3. Compact Horizontal Account Switcher Strip (if multiple local users exist)
             if self.manager.profiles.count > 1 {
@@ -2076,6 +1897,197 @@ struct UserProfilePopoverView: View {
     }
     
     
+    /// Centered identity footer: inline name editor or the tappable nickname row.
+    @ViewBuilder
+    private func identityFooter(active: UserProfile, studioTokens: StudioColorTokens) -> some View {
+        // Centered Identity Footer (Pure Nickname, Zero Right Label)
+        if self.isEditingName {
+            HStack(spacing: 6) {
+                TextField(AppLanguage.text("昵称", en: "Name"), text: self.$editingName)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.center)
+                    .font(.system(size: 14, weight: .medium))
+                    .focused(self.$isNameFieldFocused)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(self.surfaceFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(maxWidth: 168)
+                    .onSubmit { self.commitNameEdit() }
+                    .onExitCommand { self.cancelNameEdit() }
+                    .onAppear {
+                        DispatchQueue.main.async { self.isNameFieldFocused = true }
+                    }
+                    .onChange(of: self.isNameFieldFocused) { _, focused in
+                        if !focused && self.isEditingName {
+                            self.commitNameEdit()
+                        }
+                    }
+
+                Button(AppLanguage.text("完成", en: "Done")) {
+                    self.commitNameEdit()
+                }
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(studioTokens.onAccentInk)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(studioTokens.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        } else {
+            ZStack {
+                Button {
+                    self.triggerNameFunTap()
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(active.displayName)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .rotationEffect(.degrees(self.nameWiggleAngle))
+
+                        if self.didJustSaveName {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(studioTokens.accentText)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(self.isNameHovered ? self.surfaceFill : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .contextMenu {
+                    Button(AppLanguage.text("修改昵称", en: "Edit Name")) {
+                        withAnimation(Self.spring) {
+                            self.editingName = active.displayName
+                            self.isEditingName = true
+                        }
+                    }
+                    Button(AppLanguage.text("更换头像", en: "Change Avatar")) { self.pickAvatarForActiveUser() }
+                }
+                .overlay(alignment: .trailing) {
+                    if self.isNameHovered {
+                        Button {
+                            withAnimation(Self.spring) {
+                                self.editingName = active.displayName
+                                self.isEditingName = true
+                            }
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
+                                .background(self.surfaceFill, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .pointerStyle(.link)
+                        .offset(x: 24)
+                        .transition(.opacity)
+                    }
+                }
+            }
+            .onHover { hovering in
+                withAnimation(Self.quick) { self.isNameHovered = hovering }
+            }
+        }
+    }
+    
+    
+    /// Two-tile command dock (dashboard | settings + pass).
+    @ViewBuilder
+    private func commandDock(recent5: [Double], studioTokens: StudioColorTokens) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                let targetWindow = self.hostWindow
+                self.closePopover()
+                AnalyticsDashboardWindowController.shared.showInWindow(preferredWindow: targetWindow)
+            } label: {
+                HStack(spacing: 9) {
+                    MiniPopoverSparkMatrix(values: recent5, accent: studioTokens.accentText, emptyColor: self.surfaceFill)
+                        .equatable()
+                        .frame(width: 26, height: 18)
+                        .padding(5)
+                        .background(studioTokens.positivePillBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    Text(AppLanguage.text("数据看板", en: "Dashboard"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 2)
+
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(self.isDashboardHovered ? studioTokens.accentText : .secondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(self.isDashboardHovered ? self.surfaceFill : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .onHover { hovering in
+                withAnimation(Self.quick) { self.isDashboardHovered = hovering }
+            }
+
+            Rectangle()
+                .fill(self.colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+                .frame(width: 0.5, height: 28)
+
+            HStack(spacing: 4) {
+                Button {
+                    self.closePopover()
+                    (NSApp.delegate as? AppDelegate)?.showSettingsItem(.general)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(AppLanguage.text("个人设置", en: "Settings"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+
+                Button {
+                    self.closePopover()
+                    (NSApp.delegate as? AppDelegate)?.showSettingsItem(.pass)
+                } label: {
+                    Image(systemName: "lanyardcard.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(studioTokens.accentText)
+                        .frame(width: 26, height: 26)
+                        .background(studioTokens.positivePillBg, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(AppLanguage.text("打开手稿铭牌通行证", en: "Open Atelier Pass"))
+                .padding(.trailing, 10)
+            }
+            .frame(height: 48)
+            .frame(maxWidth: .infinity)
+            .background(self.isSettingsHovered ? self.surfaceFill : Color.clear)
+            .onHover { hovering in
+                withAnimation(Self.quick) { self.isSettingsHovered = hovering }
+            }
+        }
+    }
+    
+    
     @ViewBuilder
     private func profileSwitchPill(_ profile: UserProfile, isActive: Bool, accent: Color) -> some View {
         Button {
@@ -2092,7 +2104,7 @@ struct UserProfilePopoverView: View {
                     .lineLimit(1)
                 if isActive {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(accent)
                 }
             }

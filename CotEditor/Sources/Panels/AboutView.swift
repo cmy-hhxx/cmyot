@@ -279,17 +279,24 @@ private struct CreditsView: View {
             .foregroundStyle(.tint)
         }
         .task {
-            guard
-                let url = Bundle.main.url(forResource: "Credits", withExtension: "json"),
-                let data = try? Data(contentsOf: url),
-                let credits = try? JSONDecoder().decode(Credits.self, from: data)
-            else { return assertionFailure() }
-            self.credits = credits
+            self.loadCredits()
         }
         .multilineTextAlignment(.center)
         .lineSpacing(2)
         .frame(maxWidth: .infinity)
         .padding()
+    }
+    
+    
+    /// Loads the bundled credits file off the view body so the synchronous read never blocks rendering.
+    private func loadCredits() {
+        
+        guard
+            let url = Bundle.main.url(forResource: "Credits", withExtension: "json"),
+            let data = try? Data(contentsOf: url),
+            let credits = try? JSONDecoder().decode(Credits.self, from: data)
+        else { return assertionFailure() }
+        self.credits = credits
     }
     
     

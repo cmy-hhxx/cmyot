@@ -227,7 +227,7 @@ private struct MinimalCloseConfirmCardView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 9)

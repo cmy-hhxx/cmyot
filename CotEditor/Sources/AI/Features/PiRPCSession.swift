@@ -2693,6 +2693,12 @@ private final class TurnIDBox: @unchecked Sendable {
 @MainActor
 enum CotSwiftToolFallback {
     
+    /// Pre-compiled code/ticker patterns so candidate extraction never allocates a regex per call.
+    private nonisolated(unsafe) static let stockCandidateRegexes: [NSRegularExpression] = [
+        #"\b\d{5,6}\b"#,
+        #"\b[A-Z]{2,6}\b"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+    
     struct EnrichedContext {
         var injectedDataBlock: String
         var steps: [BeautifulAgentThinkingStep]
@@ -2774,17 +2780,11 @@ enum CotSwiftToolFallback {
         let ns = text as NSString
         
         // 1. 6-digit A-share / 5-digit HK codes or uppercase tickers (2-6 chars)
-        let patterns = [
-            #"\b\d{5,6}\b"#,
-            #"\b[A-Z]{2,6}\b"#,
-        ]
-        for pat in patterns {
-            if let regex = try? NSRegularExpression(pattern: pat) {
-                for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                    let token = ns.substring(with: match.range)
-                    if !["AI", "API", "NEWS", "RSS", "CEO", "CFO", "IPO", "ETF", "USD", "CNY", "HKD"].contains(token) {
-                        candidates.append(token)
-                    }
+        for regex in Self.stockCandidateRegexes {
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let token = ns.substring(with: match.range)
+                if !["AI", "API", "NEWS", "RSS", "CEO", "CFO", "IPO", "ETF", "USD", "CNY", "HKD"].contains(token) {
+                    candidates.append(token)
                 }
             }
         }

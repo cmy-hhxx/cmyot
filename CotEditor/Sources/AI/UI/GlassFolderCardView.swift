@@ -468,7 +468,7 @@ struct GlassFolderCardView: View {
                                         .lineLimit(1)
                                 }
                                 Text(sheet.meta)
-                                    .font(.system(size: 8, design: .monospaced))
+                                    .font(.system(size: 9.5, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 Spacer(minLength: 0)

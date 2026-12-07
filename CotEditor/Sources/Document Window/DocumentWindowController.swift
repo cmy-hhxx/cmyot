@@ -953,218 +953,11 @@ extension DocumentWindowController: NSToolbarDelegate {
                 item.visibilityPriority = .high
                 return item
                 
-            case .analyticsDashboard:
-                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = AppLanguage.text("数据看板", en: "Dashboard")
-                item.toolTip = AppLanguage.text("打开 / 关闭数据看板", en: "Toggle Analytics Dashboard")
-                item.stateImages[.off] = WorkspaceCenterIcons.analyticsDashboardIcon(isActive: false)
-                item.stateImages[.on] = WorkspaceCenterIcons.analyticsDashboardIcon(isActive: true)
-                item.action = #selector(ContentViewController.toggleAnalyticsDashboard(_:))
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
+            case .analyticsDashboard, .butlerBot, .pinnedTodos, .userProfile, .appearanceMode, .weeklyReportCenter, .documentCenter, .settings, .terminal:
+                return self.workspaceCenterToolbarItem(for: itemIdentifier)
                 
-            case .butlerBot:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.label = AppLanguage.text("管家", en: "Butler")
-                item.toolTip = AppLanguage.text("总管家 Bot：全局记忆、资产与助手调优", en: "Chief Butler Bot")
-                item.view = ToolbarButlerBotButtonView()
-                item.isNavigational = false
-                item.visibilityPriority = .high
-                return item
-                
-            case .pinnedTodos:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.label = AppLanguage.text("待办", en: "Todos")
-                item.toolTip = AppLanguage.text("待办（优先显示快到期事项，点击展开全部）", en: "Todos")
-                item.view = ToolbarCapsuleTodoButtonView()
-                item.isNavigational = false
-                item.visibilityPriority = .high
-                return item
-                
-            case .userProfile:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.label = AppLanguage.text("用户", en: "Profile")
-                item.toolTip = AppLanguage.text("用户资料与环绕弹幕", en: "User Profile")
-                item.view = UserAvatarToolbarButtonView()
-                item.isNavigational = false
-                item.visibilityPriority = .high
-                return item
-                
-            case .appearanceMode:
-                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = AppLanguage.text("外观", en: "Appearance")
-                item.toolTip = AppLanguage.text("切换深色 / 浅色外观", en: "Toggle Light / Dark Mode")
-                item.stateImages[.off] = WorkspaceCenterIcons.appearanceModeIcon(isDark: false)
-                item.stateImages[.on] = WorkspaceCenterIcons.appearanceModeIcon(isDark: true)
-                item.action = #selector(DocumentViewController.toggleAppearanceMode(_:))
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
-                
-            case .weeklyReportCenter:
-                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = AppLanguage.text("周报中心", en: "Weekly Reports")
-                item.toolTip = AppLanguage.text("在当前窗口打开 / 关闭周报中心", en: "Toggle Weekly Report Center")
-                item.stateImages[.off] = WorkspaceCenterIcons.weeklyReportIcon(isActive: false)
-                item.stateImages[.on] = WorkspaceCenterIcons.weeklyReportIcon(isActive: true)
-                item.action = #selector(ContentViewController.toggleWeeklyReportCenter(_:))
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
-                
-            case .documentCenter:
-                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = AppLanguage.text("文档中心", en: "Documents")
-                item.toolTip = AppLanguage.text("在当前窗口管理与浏览所有文档", en: "Toggle Document Center")
-                item.stateImages[.off] = WorkspaceCenterIcons.documentCenterIcon(isActive: false)
-                item.stateImages[.on] = WorkspaceCenterIcons.documentCenterIcon(isActive: true)
-                item.action = #selector(ContentViewController.toggleDocumentCenter(_:))
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
-                
-            case .settings:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = AppLanguage.text("设置", en: "Settings")
-                item.toolTip = AppLanguage.text("打开个人设置", en: "Open Settings")
-                item.image = WorkspaceCenterIcons.settingsIcon()
-                item.target = NSApp.delegate
-                item.action = #selector(AppDelegate.showSettingsWindow(_:))
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
-                
-            case .terminal:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = AppLanguage.text("终端", en: "Terminal")
-                item.toolTip = AppLanguage.text("显示或隐藏底部内置终端", en: "Show or hide terminal")
-                item.image = WorkspaceCenterIcons.terminalIcon()
-                item.action = #selector(ContentViewController.toggleTerminal(_:))
-                // keep it next to the other leading controls, and out of the overflow menu
-                item.isNavigational = true
-                item.visibilityPriority = .high
-                return item
-                
-            case .textSize:
-                let smallerItem = NSToolbarItem(itemIdentifier: .smaller)
-                smallerItem.label = String(localized: "Toolbar.textSize.smaller.label",
-                                           defaultValue: "Smaller", table: "Document")
-                smallerItem.toolTip = String(localized: "Toolbar.textSize.smaller.tooltip",
-                                             defaultValue: "Decrease text size", table: "Document")
-                smallerItem.image = NSImage(systemSymbolName: "textformat.size.smaller", accessibilityDescription: smallerItem.label)!
-                smallerItem.action = #selector(EditorTextView.smallerFont)
-                
-                let biggerItem = NSToolbarItem(itemIdentifier: .bigger)
-                biggerItem.label = String(localized: "Toolbar.textSize.bigger.label",
-                                          defaultValue: "Bigger", table: "Document")
-                biggerItem.toolTip = String(localized: "Toolbar.textSize.small.tooltip",
-                                            defaultValue: "Increase text size", table: "Document")
-                biggerItem.image = NSImage(systemSymbolName: "textformat.size.larger", accessibilityDescription: biggerItem.label)!
-                biggerItem.action = #selector(EditorTextView.biggerFont)
-                
-                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.controlRepresentation = .expanded
-                item.selectionMode = .momentary
-                item.label = String(localized: "Toolbar.textSize.label",
-                                    defaultValue: "Text Size", table: "Document")
-                item.toolTip = String(localized: "Toolbar.textSize.tooltip",
-                                      defaultValue: "Change text size", table: "Document")
-                item.subitems = [smallerItem, biggerItem]
-                return item
-                
-            case .writingDirection:
-                let ltrItem = NSToolbarItem(itemIdentifier: .leftToRight)
-                ltrItem.label = String(localized: "Toolbar.writingDirection.leftToRight.label",
-                                       defaultValue: "Left to Right", table: "Document")
-                ltrItem.toolTip = String(localized: "Toolbar.writingDirection.leftToRight.tooltip",
-                                         defaultValue: "Left to right", table: "Document")
-                ltrItem.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: ltrItem.label)
-                ltrItem.action = #selector(DocumentViewController.makeWritingDirectionLeftToRight)
-                
-                let rtlItem = NSToolbarItem(itemIdentifier: .rightToLeft)
-                rtlItem.label = String(localized: "Toolbar.writingDirection.rightToLeft.label",
-                                       defaultValue: "Right to Left", table: "Document")
-                rtlItem.toolTip = String(localized: "Toolbar.writingDirection.rightToLeft.tooltip",
-                                         defaultValue: "Right to left", table: "Document")
-                rtlItem.image = NSImage(systemSymbolName: "text.alignright", accessibilityDescription: rtlItem.label)
-                rtlItem.action = #selector(DocumentViewController.makeWritingDirectionRightToLeft)
-                
-                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.controlRepresentation = .expanded
-                item.selectionMode = .selectOne
-                item.label = String(localized: "Toolbar.writingDirection.label",
-                                    defaultValue: "Writing Direction", table: "Document")
-                item.toolTip = String(localized: "Toolbar.writingDirection.tooltip",
-                                      defaultValue: "Change writing direction", table: "Document")
-                item.action = #selector(DocumentViewController.changeWritingDirection)
-                item.subitems = [ltrItem, rtlItem]
-                return item
-                
-            case .textOrientation:
-                let horizontalItem = NSToolbarItem(itemIdentifier: .horizontalText)
-                horizontalItem.label = String(localized: "Toolbar.textOrientation.horizontalText.label",
-                                              defaultValue: "Horizontal", table: "Document")
-                horizontalItem.toolTip = String(localized: "Toolbar.textOrientation.horizontalText.tooltip",
-                                                defaultValue: "Horizontal", table: "Document")
-                horizontalItem.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: horizontalItem.label)
-                horizontalItem.action = #selector(DocumentViewController.makeLayoutOrientationHorizontal)
-                
-                let verticalItem = NSToolbarItem(itemIdentifier: .verticalText)
-                verticalItem.label = String(localized: "Toolbar.textOrientation.verticalText.label",
-                                            defaultValue: "Vertical", table: "Document")
-                verticalItem.toolTip = String(localized: "Toolbar.textOrientation.verticalText.tooltip",
-                                              defaultValue: "Vertical", table: "Document")
-                verticalItem.image = NSImage(resource: .textVertical)
-                verticalItem.action = #selector(DocumentViewController.makeLayoutOrientationVertical)
-                
-                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.controlRepresentation = .expanded
-                item.selectionMode = .selectOne
-                item.label = String(localized: "Toolbar.textOrientation.label",
-                                    defaultValue: "Text Orientation", table: "Document")
-                item.toolTip = String(localized: "Toolbar.textOrientation.tooltip",
-                                      defaultValue: "Switch text orientation", table: "Document")
-                item.action = #selector(DocumentViewController.changeOrientation)
-                item.subitems = [horizontalItem, verticalItem]
-                return item
-                
-            case .indent:
-                let leftItem = NSToolbarItem(itemIdentifier: .shiftLeft)
-                leftItem.label = String(localized: "Toolbar.indent.shiftLeft.label",
-                                        defaultValue: "Shift Left", table: "Document")
-                leftItem.toolTip = String(localized: "Toolbar.indent.shiftLeft.tooltip",
-                                          defaultValue: "Shift lines to the left", table: "Document")
-                leftItem.image = NSImage(systemSymbolName: "decrease.indent", accessibilityDescription: leftItem.label)
-                leftItem.action = #selector(EditorTextView.shiftLeft)
-                
-                let rightItem = NSToolbarItem(itemIdentifier: .shiftRight)
-                rightItem.label = String(localized: "Toolbar.indent.shiftRight.label",
-                                         defaultValue: "Shift Right", table: "Document")
-                rightItem.toolTip = String(localized: "Toolbar.indent.shiftRight.tooltip",
-                                           defaultValue: "Shift lines to the right", table: "Document")
-                rightItem.image = NSImage(systemSymbolName: "increase.indent", accessibilityDescription: rightItem.label)
-                rightItem.action = #selector(EditorTextView.shiftRight)
-                
-                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.controlRepresentation = .expanded
-                item.selectionMode = .momentary
-                item.label = String(localized: "Toolbar.indent.label",
-                                    defaultValue: "Indent", table: "Document")
-                item.toolTip = String(localized: "Toolbar.indent.tooltip",
-                                      defaultValue: "Indent selection", table: "Document")
-                item.subitems = (self.window?.windowTitlebarLayoutDirection == .rightToLeft) ? [rightItem, leftItem] : [leftItem, rightItem]
-                return item
+            case .textSize, .writingDirection, .textOrientation, .indent:
+                return self.textFormatGroupToolbarItem(for: itemIdentifier)
                 
             case .comment:
                 let item = NSToolbarItem(itemIdentifier: itemIdentifier)
@@ -1352,6 +1145,239 @@ extension DocumentWindowController: NSToolbarDelegate {
                 
             default:
                 return NSToolbarItem(itemIdentifier: itemIdentifier)
+        }
+    }
+    
+    
+    /// Builds the workspace-center toolbar items (dashboard, butler, todos, profile, appearance, reports, documents, settings, terminal).
+    private func workspaceCenterToolbarItem(for itemIdentifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
+        
+        switch itemIdentifier {
+            case .analyticsDashboard:
+                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("数据看板", en: "Dashboard")
+                item.toolTip = AppLanguage.text("打开 / 关闭数据看板", en: "Toggle Analytics Dashboard")
+                item.stateImages[.off] = WorkspaceCenterIcons.analyticsDashboardIcon(isActive: false)
+                item.stateImages[.on] = WorkspaceCenterIcons.analyticsDashboardIcon(isActive: true)
+                item.action = #selector(ContentViewController.toggleAnalyticsDashboard(_:))
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
+            case .butlerBot:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.label = AppLanguage.text("管家", en: "Butler")
+                item.toolTip = AppLanguage.text("总管家 Bot：全局记忆、资产与助手调优", en: "Chief Butler Bot")
+                item.view = ToolbarButlerBotButtonView()
+                item.isNavigational = false
+                item.visibilityPriority = .high
+                return item
+                
+            case .pinnedTodos:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.label = AppLanguage.text("待办", en: "Todos")
+                item.toolTip = AppLanguage.text("待办（优先显示快到期事项，点击展开全部）", en: "Todos")
+                item.view = ToolbarCapsuleTodoButtonView()
+                item.isNavigational = false
+                item.visibilityPriority = .high
+                return item
+                
+            case .userProfile:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.label = AppLanguage.text("用户", en: "Profile")
+                item.toolTip = AppLanguage.text("用户资料与环绕弹幕", en: "User Profile")
+                item.view = UserAvatarToolbarButtonView()
+                item.isNavigational = false
+                item.visibilityPriority = .high
+                return item
+                
+            case .appearanceMode:
+                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("外观", en: "Appearance")
+                item.toolTip = AppLanguage.text("切换深色 / 浅色外观", en: "Toggle Light / Dark Mode")
+                item.stateImages[.off] = WorkspaceCenterIcons.appearanceModeIcon(isDark: false)
+                item.stateImages[.on] = WorkspaceCenterIcons.appearanceModeIcon(isDark: true)
+                item.action = #selector(DocumentViewController.toggleAppearanceMode(_:))
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
+            case .weeklyReportCenter:
+                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("周报中心", en: "Weekly Reports")
+                item.toolTip = AppLanguage.text("在当前窗口打开 / 关闭周报中心", en: "Toggle Weekly Report Center")
+                item.stateImages[.off] = WorkspaceCenterIcons.weeklyReportIcon(isActive: false)
+                item.stateImages[.on] = WorkspaceCenterIcons.weeklyReportIcon(isActive: true)
+                item.action = #selector(ContentViewController.toggleWeeklyReportCenter(_:))
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
+            case .documentCenter:
+                let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("文档中心", en: "Documents")
+                item.toolTip = AppLanguage.text("在当前窗口管理与浏览所有文档", en: "Toggle Document Center")
+                item.stateImages[.off] = WorkspaceCenterIcons.documentCenterIcon(isActive: false)
+                item.stateImages[.on] = WorkspaceCenterIcons.documentCenterIcon(isActive: true)
+                item.action = #selector(ContentViewController.toggleDocumentCenter(_:))
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
+            case .settings:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("设置", en: "Settings")
+                item.toolTip = AppLanguage.text("打开个人设置", en: "Open Settings")
+                item.image = WorkspaceCenterIcons.settingsIcon()
+                item.target = NSApp.delegate
+                item.action = #selector(AppDelegate.showSettingsWindow(_:))
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
+            case .terminal:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("终端", en: "Terminal")
+                item.toolTip = AppLanguage.text("显示或隐藏底部内置终端", en: "Show or hide terminal")
+                item.image = WorkspaceCenterIcons.terminalIcon()
+                item.action = #selector(ContentViewController.toggleTerminal(_:))
+                // keep it next to the other leading controls, and out of the overflow menu
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
+            default:
+                return nil
+        }
+    }
+    
+    
+    /// Builds the grouped text-format toolbar items (text size, writing direction, text orientation, indent).
+    private func textFormatGroupToolbarItem(for itemIdentifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
+        
+        switch itemIdentifier {
+            case .textSize:
+                let smallerItem = NSToolbarItem(itemIdentifier: .smaller)
+                smallerItem.label = String(localized: "Toolbar.textSize.smaller.label",
+                                           defaultValue: "Smaller", table: "Document")
+                smallerItem.toolTip = String(localized: "Toolbar.textSize.smaller.tooltip",
+                                             defaultValue: "Decrease text size", table: "Document")
+                smallerItem.image = NSImage(systemSymbolName: "textformat.size.smaller", accessibilityDescription: smallerItem.label)!
+                smallerItem.action = #selector(EditorTextView.smallerFont)
+                
+                let biggerItem = NSToolbarItem(itemIdentifier: .bigger)
+                biggerItem.label = String(localized: "Toolbar.textSize.bigger.label",
+                                          defaultValue: "Bigger", table: "Document")
+                biggerItem.toolTip = String(localized: "Toolbar.textSize.small.tooltip",
+                                            defaultValue: "Increase text size", table: "Document")
+                biggerItem.image = NSImage(systemSymbolName: "textformat.size.larger", accessibilityDescription: biggerItem.label)!
+                biggerItem.action = #selector(EditorTextView.biggerFont)
+                
+                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.controlRepresentation = .expanded
+                item.selectionMode = .momentary
+                item.label = String(localized: "Toolbar.textSize.label",
+                                    defaultValue: "Text Size", table: "Document")
+                item.toolTip = String(localized: "Toolbar.textSize.tooltip",
+                                      defaultValue: "Change text size", table: "Document")
+                item.subitems = [smallerItem, biggerItem]
+                return item
+                
+            case .writingDirection:
+                let ltrItem = NSToolbarItem(itemIdentifier: .leftToRight)
+                ltrItem.label = String(localized: "Toolbar.writingDirection.leftToRight.label",
+                                       defaultValue: "Left to Right", table: "Document")
+                ltrItem.toolTip = String(localized: "Toolbar.writingDirection.leftToRight.tooltip",
+                                         defaultValue: "Left to right", table: "Document")
+                ltrItem.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: ltrItem.label)
+                ltrItem.action = #selector(DocumentViewController.makeWritingDirectionLeftToRight)
+                
+                let rtlItem = NSToolbarItem(itemIdentifier: .rightToLeft)
+                rtlItem.label = String(localized: "Toolbar.writingDirection.rightToLeft.label",
+                                       defaultValue: "Right to Left", table: "Document")
+                rtlItem.toolTip = String(localized: "Toolbar.writingDirection.rightToLeft.tooltip",
+                                         defaultValue: "Right to left", table: "Document")
+                rtlItem.image = NSImage(systemSymbolName: "text.alignright", accessibilityDescription: rtlItem.label)
+                rtlItem.action = #selector(DocumentViewController.makeWritingDirectionRightToLeft)
+                
+                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.controlRepresentation = .expanded
+                item.selectionMode = .selectOne
+                item.label = String(localized: "Toolbar.writingDirection.label",
+                                    defaultValue: "Writing Direction", table: "Document")
+                item.toolTip = String(localized: "Toolbar.writingDirection.tooltip",
+                                      defaultValue: "Change writing direction", table: "Document")
+                item.action = #selector(DocumentViewController.changeWritingDirection)
+                item.subitems = [ltrItem, rtlItem]
+                return item
+                
+            case .textOrientation:
+                let horizontalItem = NSToolbarItem(itemIdentifier: .horizontalText)
+                horizontalItem.label = String(localized: "Toolbar.textOrientation.horizontalText.label",
+                                              defaultValue: "Horizontal", table: "Document")
+                horizontalItem.toolTip = String(localized: "Toolbar.textOrientation.horizontalText.tooltip",
+                                                defaultValue: "Horizontal", table: "Document")
+                horizontalItem.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: horizontalItem.label)
+                horizontalItem.action = #selector(DocumentViewController.makeLayoutOrientationHorizontal)
+                
+                let verticalItem = NSToolbarItem(itemIdentifier: .verticalText)
+                verticalItem.label = String(localized: "Toolbar.textOrientation.verticalText.label",
+                                            defaultValue: "Vertical", table: "Document")
+                verticalItem.toolTip = String(localized: "Toolbar.textOrientation.verticalText.tooltip",
+                                              defaultValue: "Vertical", table: "Document")
+                verticalItem.image = NSImage(resource: .textVertical)
+                verticalItem.action = #selector(DocumentViewController.makeLayoutOrientationVertical)
+                
+                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.controlRepresentation = .expanded
+                item.selectionMode = .selectOne
+                item.label = String(localized: "Toolbar.textOrientation.label",
+                                    defaultValue: "Text Orientation", table: "Document")
+                item.toolTip = String(localized: "Toolbar.textOrientation.tooltip",
+                                      defaultValue: "Switch text orientation", table: "Document")
+                item.action = #selector(DocumentViewController.changeOrientation)
+                item.subitems = [horizontalItem, verticalItem]
+                return item
+                
+            case .indent:
+                let leftItem = NSToolbarItem(itemIdentifier: .shiftLeft)
+                leftItem.label = String(localized: "Toolbar.indent.shiftLeft.label",
+                                        defaultValue: "Shift Left", table: "Document")
+                leftItem.toolTip = String(localized: "Toolbar.indent.shiftLeft.tooltip",
+                                          defaultValue: "Shift lines to the left", table: "Document")
+                leftItem.image = NSImage(systemSymbolName: "decrease.indent", accessibilityDescription: leftItem.label)
+                leftItem.action = #selector(EditorTextView.shiftLeft)
+                
+                let rightItem = NSToolbarItem(itemIdentifier: .shiftRight)
+                rightItem.label = String(localized: "Toolbar.indent.shiftRight.label",
+                                         defaultValue: "Shift Right", table: "Document")
+                rightItem.toolTip = String(localized: "Toolbar.indent.shiftRight.tooltip",
+                                           defaultValue: "Shift lines to the right", table: "Document")
+                rightItem.image = NSImage(systemSymbolName: "increase.indent", accessibilityDescription: rightItem.label)
+                rightItem.action = #selector(EditorTextView.shiftRight)
+                
+                let item = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.controlRepresentation = .expanded
+                item.selectionMode = .momentary
+                item.label = String(localized: "Toolbar.indent.label",
+                                    defaultValue: "Indent", table: "Document")
+                item.toolTip = String(localized: "Toolbar.indent.tooltip",
+                                      defaultValue: "Indent selection", table: "Document")
+                item.subitems = (self.window?.windowTitlebarLayoutDirection == .rightToLeft) ? [rightItem, leftItem] : [leftItem, rightItem]
+                return item
+                
+            default:
+                return nil
         }
     }
 }

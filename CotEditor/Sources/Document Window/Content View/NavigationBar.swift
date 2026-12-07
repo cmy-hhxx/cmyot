@@ -295,7 +295,7 @@ private struct ClosePaneAnimatedButton: View {
     var body: some View {
         Button(action: self.action) {
             Image(systemName: "xmark")
-                .font(.system(size: 8.5, weight: .medium))
+                .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(self.isHovered ? Color.red : (self.chromePalette.map { Color(nsColor: $0.inactiveTabText) } ?? Color.secondary))
                 .rotationEffect(.degrees(self.isHovered ? 90 : 0))
                 .frame(width: 18, height: 18, alignment: .center)

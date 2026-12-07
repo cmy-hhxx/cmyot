@@ -852,104 +852,8 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                         self.callbacks.onSelectEffort(effort)
                     }
                     
-                case "newSession":
-                    let wsID = (dict["workspaceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let wsPath = (dict["workspacePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let cleanID = (wsID?.isEmpty == false) ? wsID : nil
-                    let cleanPath = (wsPath?.isEmpty == false) ? wsPath : nil
-                    if let onTarget = self.callbacks.onNewSessionInWorkspaceTarget {
-                        onTarget(cleanID, cleanPath)
-                    } else if let onNewInWorkspace = self.callbacks.onNewSessionInWorkspace {
-                        onNewInWorkspace(cleanPath)
-                    } else {
-                        self.callbacks.onNewSession()
-                    }
-                    
-                case "setSessionWorkspace":
-                    let sessionID = (dict["sessionId"] as? String) ?? ""
-                    let wsID = (dict["workspaceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let wsPath = (dict["workspacePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let cleanID = (wsID?.isEmpty == false) ? wsID : nil
-                    let cleanPath = (wsPath?.isEmpty == false) ? wsPath : nil
-                    if let onTarget = self.callbacks.onSetSessionWorkspaceTarget {
-                        onTarget(sessionID, cleanID, cleanPath)
-                    } else {
-                        self.callbacks.onSetSessionWorkspace(sessionID, cleanPath)
-                    }
-                    
-                case "chooseWorkspaceFolder":
-                    let sessionID = (dict["sessionId"] as? String) ?? ""
-                    let createNew = (dict["createNew"] as? Bool) == true
-                    self.callbacks.onChooseWorkspaceFolder(sessionID, createNew)
-                    
-                case "createWorkspace":
-                    let name = ((dict["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let folderRaw = (dict["folderPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let startSession = (dict["startSession"] as? Bool) ?? true
-                    let assignSessionID = (dict["assignSessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !name.isEmpty {
-                        self.callbacks.onCreateWorkspace?(
-                            name,
-                            (folderRaw?.isEmpty == false) ? folderRaw : nil,
-                            startSession,
-                            (assignSessionID?.isEmpty == false) ? assignSessionID : nil
-                        )
-                    }
-                    
-                case "renameWorkspace":
-                    if let id = dict["id"] as? String, let name = dict["name"] as? String {
-                        self.callbacks.onRenameWorkspace?(id, name)
-                    }
-                    
-                case "deleteWorkspace":
-                    if let id = dict["id"] as? String {
-                        self.callbacks.onDeleteWorkspace?(id)
-                    }
-                    
-                case "updateWorkspaceFolder":
-                    if let id = dict["id"] as? String {
-                        let folderRaw = (dict["folderPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        self.callbacks.onUpdateWorkspaceFolder?(id, (folderRaw?.isEmpty == false) ? folderRaw : nil)
-                    }
-                    
-                case "chooseWorkspaceFolderForWorkspace":
-                    if let wsID = dict["workspaceId"] as? String, !wsID.isEmpty {
-                        self.callbacks.onChooseWorkspaceFolderForWorkspace?(wsID)
-                    }
-                    
-                case "reorderWorkspaces":
-                    if let orderedIDs = dict["orderedIds"] as? [String] {
-                        self.callbacks.onReorderWorkspaces?(orderedIDs)
-                    }
-                    
-                case "moveSession":
-                    if let sessionID = dict["sessionId"] as? String, !sessionID.isEmpty {
-                        let targetRaw = (dict["targetWorkspaceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let targetWS = (targetRaw?.isEmpty == false) ? targetRaw : nil
-                        let orderedIDs = (dict["orderedSessionIds"] as? [String]) ?? []
-                        let isPinned = dict["isPinned"] as? Bool
-                        self.callbacks.onMoveSession?(sessionID, targetWS, orderedIDs, isPinned)
-                    }
-                    
-                case "selectSession":
-                    if let id = dict["id"] as? String {
-                        self.callbacks.onSelectSession(id)
-                    }
-                    
-                case "deleteSession":
-                    if let id = dict["id"] as? String {
-                        self.callbacks.onDeleteSession(id)
-                    }
-                    
-                case "renameSession":
-                    if let id = dict["id"] as? String, let title = dict["title"] as? String {
-                        self.callbacks.onRenameSession(id, title)
-                    }
-                    
-                case "togglePinSession":
-                    if let id = dict["id"] as? String {
-                        self.callbacks.onTogglePinSession(id)
-                    }
+                case "newSession", "setSessionWorkspace", "chooseWorkspaceFolder", "createWorkspace", "renameWorkspace", "deleteWorkspace", "updateWorkspaceFolder", "chooseWorkspaceFolderForWorkspace", "reorderWorkspaces", "moveSession", "selectSession", "deleteSession", "renameSession", "togglePinSession":
+                    self.handleWorkspaceAndSessionMessage(type: type, dict: dict)
                     
                 case "copyText":
                     if let text = dict["text"] as? String {
@@ -1135,6 +1039,113 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                         self.callbacks.onBriefingAction?(decoded)
                     }
 
+                default:
+                    break
+            }
+        }
+        
+        
+        /// Handles the workspace- and session-scoped bridge messages.
+        private func handleWorkspaceAndSessionMessage(type: String, dict: [String: Any]) {
+            switch type {
+                case "newSession":
+                    let wsID = (dict["workspaceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let wsPath = (dict["workspacePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanID = (wsID?.isEmpty == false) ? wsID : nil
+                    let cleanPath = (wsPath?.isEmpty == false) ? wsPath : nil
+                    if let onTarget = self.callbacks.onNewSessionInWorkspaceTarget {
+                        onTarget(cleanID, cleanPath)
+                    } else if let onNewInWorkspace = self.callbacks.onNewSessionInWorkspace {
+                        onNewInWorkspace(cleanPath)
+                    } else {
+                        self.callbacks.onNewSession()
+                    }
+                    
+                case "setSessionWorkspace":
+                    let sessionID = (dict["sessionId"] as? String) ?? ""
+                    let wsID = (dict["workspaceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let wsPath = (dict["workspacePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanID = (wsID?.isEmpty == false) ? wsID : nil
+                    let cleanPath = (wsPath?.isEmpty == false) ? wsPath : nil
+                    if let onTarget = self.callbacks.onSetSessionWorkspaceTarget {
+                        onTarget(sessionID, cleanID, cleanPath)
+                    } else {
+                        self.callbacks.onSetSessionWorkspace(sessionID, cleanPath)
+                    }
+                    
+                case "chooseWorkspaceFolder":
+                    let sessionID = (dict["sessionId"] as? String) ?? ""
+                    let createNew = (dict["createNew"] as? Bool) == true
+                    self.callbacks.onChooseWorkspaceFolder(sessionID, createNew)
+                    
+                case "createWorkspace":
+                    let name = ((dict["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let folderRaw = (dict["folderPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let startSession = (dict["startSession"] as? Bool) ?? true
+                    let assignSessionID = (dict["assignSessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty {
+                        self.callbacks.onCreateWorkspace?(
+                            name,
+                            (folderRaw?.isEmpty == false) ? folderRaw : nil,
+                            startSession,
+                            (assignSessionID?.isEmpty == false) ? assignSessionID : nil
+                        )
+                    }
+                    
+                case "renameWorkspace":
+                    if let id = dict["id"] as? String, let name = dict["name"] as? String {
+                        self.callbacks.onRenameWorkspace?(id, name)
+                    }
+                    
+                case "deleteWorkspace":
+                    if let id = dict["id"] as? String {
+                        self.callbacks.onDeleteWorkspace?(id)
+                    }
+                    
+                case "updateWorkspaceFolder":
+                    if let id = dict["id"] as? String {
+                        let folderRaw = (dict["folderPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.callbacks.onUpdateWorkspaceFolder?(id, (folderRaw?.isEmpty == false) ? folderRaw : nil)
+                    }
+                    
+                case "chooseWorkspaceFolderForWorkspace":
+                    if let wsID = dict["workspaceId"] as? String, !wsID.isEmpty {
+                        self.callbacks.onChooseWorkspaceFolderForWorkspace?(wsID)
+                    }
+                    
+                case "reorderWorkspaces":
+                    if let orderedIDs = dict["orderedIds"] as? [String] {
+                        self.callbacks.onReorderWorkspaces?(orderedIDs)
+                    }
+                    
+                case "moveSession":
+                    if let sessionID = dict["sessionId"] as? String, !sessionID.isEmpty {
+                        let targetRaw = (dict["targetWorkspaceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let targetWS = (targetRaw?.isEmpty == false) ? targetRaw : nil
+                        let orderedIDs = (dict["orderedSessionIds"] as? [String]) ?? []
+                        let isPinned = dict["isPinned"] as? Bool
+                        self.callbacks.onMoveSession?(sessionID, targetWS, orderedIDs, isPinned)
+                    }
+                    
+                case "selectSession":
+                    if let id = dict["id"] as? String {
+                        self.callbacks.onSelectSession(id)
+                    }
+                    
+                case "deleteSession":
+                    if let id = dict["id"] as? String {
+                        self.callbacks.onDeleteSession(id)
+                    }
+                    
+                case "renameSession":
+                    if let id = dict["id"] as? String, let title = dict["title"] as? String {
+                        self.callbacks.onRenameSession(id, title)
+                    }
+                    
+                case "togglePinSession":
+                    if let id = dict["id"] as? String {
+                        self.callbacks.onTogglePinSession(id)
+                    }
                 default:
                     break
             }
