@@ -42,6 +42,59 @@ nonisolated enum ButlerDailyReportComposer {
         }.joined(separator: "；")
         return "今天各位都跟我碰过头了，重点帮你捋一下：\(highlights)。明天按自己节奏接着推就行，有事随时叫我。"
     }
+
+
+    /// Structured card for the evening digest: done items come from bot reports, open items from pending action predictions.
+    static func briefing(
+        digest: String,
+        botReports: [(name: String, text: String)],
+        pendingActions: [DocumentActionPrediction],
+        now: Date,
+        dayKey: String
+    ) -> ButlerBriefingPayload {
+        let lead = Self.splitLeadSentence(digest.trimmingCharacters(in: .whitespacesAndNewlines))
+        let done: [ButlerBriefingCheckItem] = botReports
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .prefix(5)
+            .map { item in
+                let snippet = item.text
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return ButlerBriefingCheckItem(text: "\(item.name)：\(String(snippet.prefix(34)))", isDone: true)
+            }
+        let open: [ButlerBriefingCheckItem] = pendingActions
+            .filter { !$0.action.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .prefix(3)
+            .map { ButlerBriefingCheckItem(text: ProactiveJournalComposer.sanitizePlainText($0.action), isDone: false) }
+        let checklist = done + open
+        return ButlerBriefingPayload(
+            category: "今日汇报",
+            headline: lead.headline,
+            body: lead.body,
+            urgency: "normal",
+            checklist: checklist,
+            progress: checklist.isEmpty ? nil : ButlerBriefingProgress(done: done.count, total: checklist.count),
+            actions: [
+                ButlerBriefingAction(id: "report", title: "打开随记", kind: "report", payload: nil),
+                ButlerBriefingAction(id: "note", title: "存为笔记", kind: "note", payload: nil),
+            ],
+            createdAtMs: Int(now.timeIntervalSince1970 * 1000),
+            dedupKey: "daily-report:\(dayKey)"
+        )
+    }
+
+
+    /// Splits the digest into a card title (first sentence) and the remaining prose.
+    private static func splitLeadSentence(_ digest: String) -> (headline: String, body: String) {
+        guard !digest.isEmpty else { return ("今日汇报", "") }
+        let terminators: Set<Character> = ["。", "！", "？", "!", "?", "\n"]
+        if let idx = digest.firstIndex(where: { terminators.contains($0) }) {
+            let headline = String(digest[digest.startIndex...idx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rest = String(digest[digest.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (String(headline.prefix(44)), String(rest.prefix(160)))
+        }
+        return (String(digest.prefix(44)), "")
+    }
 }
 
 
@@ -143,8 +196,15 @@ final class ButlerDailyReportService {
             allowRemoteAI: allowRemoteAI,
             botStore: botStore
         )
-        CotButlerManager.shared.postDailyReport(text: digest)
-        
+        let briefing = ButlerDailyReportComposer.briefing(
+            digest: digest,
+            botReports: collectedReports,
+            pendingActions: AnalyticsManager.shared.actionPredictions,
+            now: now,
+            dayKey: dayKey
+        )
+        CotButlerManager.shared.postDailyReport(text: digest, briefing: briefing)
+
         let tip = ProactiveTipItem(
             id: UUID().uuidString,
             dedupKey: "daily-report:\(dayKey)",
@@ -152,7 +212,8 @@ final class ButlerDailyReportService {
             headline: "\(butlerName) · 今日工作汇报",
             body: String(digest.prefix(48)),
             entryText: digest,
-            createdAt: now
+            createdAt: now,
+            briefing: briefing
         )
         ProactiveDailyJournalService.shared.publishExternalTip(tip)
     }

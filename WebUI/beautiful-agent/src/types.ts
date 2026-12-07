@@ -40,6 +40,59 @@ export type AutonomousWorkReport = {
   completedAtMs: number;
 };
 
+export type BriefingQuote = {
+  name: string;
+  symbol: string;
+  price: string;
+  change: string;
+  isUp: boolean;
+};
+
+export type BriefingCheckItem = {
+  text: string;
+  isDone: boolean;
+};
+
+export type BriefingProgress = {
+  done: number;
+  total: number;
+};
+
+export type BriefingAction = {
+  id: string;
+  title: string;
+  kind: string;
+  payload?: string | null;
+};
+
+export type ButlerBriefing = {
+  category: string;
+  headline: string;
+  body: string;
+  urgency?: string | null;
+  sourceTitle?: string | null;
+  sourceDocumentID?: string | null;
+  quotes?: BriefingQuote[];
+  checklist?: BriefingCheckItem[];
+  progress?: BriefingProgress | null;
+  actions?: BriefingAction[];
+  createdAtMs?: number;
+  dedupKey?: string | null;
+  resolution?: string | null;
+};
+
+export type NeedsYouPayload = {
+  requestID: string;
+  question: string;
+  options?: string[];
+  method?: string;
+  placeholder?: string | null;
+  message?: string | null;
+  createdAtMs?: number;
+  status?: "pending" | "answered" | "cancelled" | "expired" | string | null;
+  answer?: string | null;
+};
+
 export type AgentMessage = {
   id: string;
   role: "user" | "assistant";
@@ -61,6 +114,8 @@ export type AgentMessage = {
   stickerURL?: string | null;
   stickerCaption?: string | null;
   workReport?: AutonomousWorkReport | null;
+  briefing?: ButlerBriefing | null;
+  needsYou?: NeedsYouPayload | null;
 };
 
 export type SessionSummary = {
@@ -95,7 +150,14 @@ export type ContactSummary = {
   isPinned: boolean;
 };
 
-export type SidebarTab = "messages" | "contacts" | "board";
+export type HomeHistoryItem = {
+  id: string;
+  category: string;
+  headline: string;
+  createdAtMs: number;
+};
+
+export type SidebarTab = "messages" | "contacts" | "board" | "home";
 
 export type BoardFilter = "all" | "working" | "active" | "standby";
 
@@ -333,6 +395,8 @@ export type HostState = {
   activeBotID?: string;
   totalUnread?: number;
   botActivities?: BotActivityItem[];
+  homeNeedsYou?: NeedsYouPayload[];
+  homeHistory?: HomeHistoryItem[];
   boardTimeline?: BoardTimelineEvent[];
 };
 

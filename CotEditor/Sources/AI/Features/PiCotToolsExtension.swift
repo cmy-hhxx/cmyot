@@ -1258,6 +1258,47 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
+
+  // 12. Blocking Question For The User (Needs you)
+  pi.registerTool({
+    name: "ask_user",
+    label: "请你拍板",
+    description:
+      "把一个必须由用户决定的问题交给用户，并阻塞等待答复。只有在缺少用户决定就无法继续时才调用，一次只问一个最关键的问题；能自行判断的事情不要问。答复会作为工具结果返回给你。",
+    parameters: Type.Object({
+      question: Type.String({ description: "要用户拍板的问题，一句话，20 字以内" }),
+      options: Type.Optional(Type.Array(Type.String(), { description: "2-4 个建议选项；用户也可以自由输入" })),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const question = String(params.question || "").trim();
+      if (!question) {
+        return { content: [{ type: "text", text: "缺少问题内容。" }], details: {} };
+      }
+      if (!ctx || !ctx.hasUI || !ctx.ui) {
+        return {
+          content: [{ type: "text", text: "当前环境无法向用户提问，请直接给出你的建议并说明需要用户拍板。" }],
+          details: { asked: false },
+        };
+      }
+      const options = Array.isArray(params.options)
+        ? params.options.map((item) => String(item)).map((item) => item.trim()).filter((item) => item.length > 0).slice(0, 4)
+        : [];
+      // No agent-side deadline: the question stays pending until the user answers or skips it.
+      const raw = options.length > 0
+        ? await ctx.ui.select(question, options)
+        : await ctx.ui.input(question, "写一句你的决定");
+      const answer = raw === undefined ? "" : String(raw).trim();
+      return {
+        content: [{
+          type: "text",
+          text: answer.length > 0
+            ? `用户答复：${answer}`
+            : "用户没有答复（已跳过）。请按现有信息继续，并说明这里原本需要用户拍板。",
+        }],
+        details: { asked: true, answered: answer.length > 0, question, options },
+      };
+    },
+  });
 }
 """#
 }

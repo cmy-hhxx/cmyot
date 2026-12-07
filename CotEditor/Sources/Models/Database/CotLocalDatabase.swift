@@ -248,6 +248,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         static let proactiveDndStartHour = "proactive.dndStartHour"
         static let proactiveDndEndHour = "proactive.dndEndHour"
         static let proactiveCooldownStateJSON = "proactive.cooldownStateJSON"
+        static let proactiveTipTriageJSON = "proactive.tipTriageJSON"
     }
     
     static let weeklyReportsDidChangeNotification = Notification.Name("CotLocalDatabaseWeeklyReportsDidChange")

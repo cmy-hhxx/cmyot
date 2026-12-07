@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   forwardRef,
+  memo,
   type ReactNode,
 } from "react";
 import { createShader, playSweep, accentChain, ACCENTS } from "glimm";
@@ -1101,4 +1102,4 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
   );
 });
 
-export default PromptBar;
+export default memo(PromptBar);

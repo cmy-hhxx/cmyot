@@ -28,6 +28,9 @@ final class CotMarketService {
     
     static let shared = CotMarketService()
     
+    /// Posted after a background watchlist refresh commits fresh quotes.
+    static let watchlistQuotesDidRefreshNotification = Notification.Name("CotMarketServiceWatchlistQuotesDidRefresh")
+    
     private(set) var watchlist: [WatchlistStockRecord] = []
     private(set) var quotes: [String: MarketQuoteSnapshot] = [:]
     private(set) var loadingInstrumentIDs: Set<String> = []
@@ -244,6 +247,7 @@ final class CotMarketService {
             }
             self.memoryStore.reloadStocks()
             self.reloadFromDatabase()
+            NotificationCenter.default.post(name: Self.watchlistQuotesDidRefreshNotification, object: self)
         }
     }
 }

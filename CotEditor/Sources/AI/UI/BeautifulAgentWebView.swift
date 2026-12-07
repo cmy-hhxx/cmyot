@@ -76,6 +76,19 @@ nonisolated struct BeautifulAgentToolReceipt: Codable, Equatable, Identifiable, 
 }
 
 
+nonisolated struct BeautifulAgentBriefingActionPayload: Codable, Equatable, Sendable {
+    var messageId: String
+    var actionId: String
+    var kind: String
+    var payload: String? = nil
+    var dedupKey: String? = nil
+    var headline: String? = nil
+    var body: String? = nil
+    var sourceTitle: String? = nil
+    var sourceDocumentId: String? = nil
+}
+
+
 nonisolated struct BeautifulAgentMessagePayload: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var role: String // "user" | "assistant"
@@ -97,6 +110,8 @@ nonisolated struct BeautifulAgentMessagePayload: Codable, Equatable, Identifiabl
     var stickerURL: String? = nil
     var stickerCaption: String? = nil
     var workReport: AutonomousWorkReportPayload? = nil
+    var briefing: ButlerBriefingPayload? = nil
+    var needsYou: ButlerNeedsYouPayload? = nil
 }
 
 
@@ -283,6 +298,15 @@ nonisolated struct BeautifulAgentStickerPayload: Codable, Equatable, Identifiabl
 }
 
 
+/// One row of the Butler home history: a proactive tip recorded today.
+nonisolated struct BeautifulAgentHomeHistoryItem: Codable, Equatable, Sendable {
+    var id: String
+    var category: String
+    var headline: String
+    var createdAtMs: Int
+}
+
+
 nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable {
     var mode: String // "butler" | "news"
     var isDark: Bool
@@ -295,6 +319,8 @@ nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable 
     var isPinnedPanel: Bool?
     var isDockedPane: Bool?
     var showSidebar: Bool?
+    var homeNeedsYou: [ButlerNeedsYouPayload]? = nil
+    var homeHistory: [BeautifulAgentHomeHistoryItem]? = nil
     var sessions: [BeautifulAgentSessionPayload]
     var activeSessionID: String
     var messages: [BeautifulAgentMessagePayload]
@@ -412,6 +438,9 @@ struct BeautifulAgentWebActionCallbacks {
     var onOpenDeliverable: ((String, String, String) -> Void)? = nil
     var onRunAutonomousPatrol: (() -> Void)? = nil
     var onNewBotSession: ((String) -> Void)? = nil
+    var onBriefingAction: ((BeautifulAgentBriefingActionPayload) -> Void)? = nil
+    /// `(requestID, value, cancelled)`
+    var onNeedsYouAnswer: ((String, String?, Bool) -> Void)? = nil
 }
 
 
@@ -426,9 +455,19 @@ final class BeautifulAgentWebController {
     fileprivate var lastPushedState: BeautifulAgentHostStatePayload?
     fileprivate var pendingDraftInjection: (text: String, quote: String?)?
     fileprivate var pendingFocusComposer: Bool = false
+    fileprivate var pendingTabSelection: String?
+    /// Live Butler panels (weak). Native UI such as the proactive tip bubble switches their sidebar tab through these.
+    private static var butlerPanels: [WeakButlerPanel] = []
+    /// Tab requested while no Butler panel existed yet; consumed by the first panel that appears within the TTL.
+    private static var pendingButlerTab: (tab: String, requestedAt: Date)?
+    private static let pendingButlerTabTTL: TimeInterval = 5
     /// Held imperatively on the controller instead of as a stored property on `BeautifulAgentWebView`
     /// so SwiftUI's `AG::LayoutDescriptor::compare_heap_objects` never traverses closure capture graphs.
     fileprivate var callbacks = BeautifulAgentWebActionCallbacks()
+    
+    private struct WeakButlerPanel {
+        weak var controller: BeautifulAgentWebController?
+    }
     
     private static let encoder: JSONEncoder = {
         let enc = JSONEncoder()
@@ -481,6 +520,53 @@ final class BeautifulAgentWebController {
     }
     
     
+    /// Switches the WebUI sidebar tab; queued until the JS bridge reports ready.
+    func selectTab(_ tab: String) {
+        guard let json = Self.encodeJSON(tab) else { return }
+        if self.isBridgeReady, let webView = self.webView {
+            webView.evaluateJavaScript("window.CotAgentBridge && window.CotAgentBridge.selectTab(\(json));", completionHandler: nil)
+        } else {
+            self.pendingTabSelection = tab
+        }
+    }
+    
+    
+    /// Registers this controller as a live Butler panel and consumes a tab request made before it appeared.
+    func registerAsButlerPanel(now: Date = Date()) {
+        Self.butlerPanels.removeAll { $0.controller == nil || $0.controller === self }
+        Self.butlerPanels.append(WeakButlerPanel(controller: self))
+        guard let pending = Self.pendingButlerTab else { return }
+        Self.pendingButlerTab = nil
+        guard now.timeIntervalSince(pending.requestedAt) <= Self.pendingButlerTabTTL else { return }
+        self.selectTab(pending.tab)
+    }
+    
+    
+    /// Requests a sidebar tab switch on every live Butler panel, or queues it for the next panel to appear.
+    static func requestButlerTab(_ tab: String, now: Date = Date()) {
+        Self.butlerPanels.removeAll { $0.controller == nil }
+        let live = Self.butlerPanels.compactMap(\.controller)
+        guard live.isEmpty else {
+            for controller in live {
+                controller.selectTab(tab)
+            }
+            return
+        }
+        Self.pendingButlerTab = (tab, now)
+    }
+    
+    
+    /// Drops queued tab requests and panel registrations.
+    static func resetButlerTabRouting() {
+        Self.butlerPanels.removeAll()
+        Self.pendingButlerTab = nil
+    }
+    
+    
+    /// Tab queued until the JS bridge reports ready (nil once delivered).
+    var queuedTabSelection: String? { self.pendingTabSelection }
+    
+    
     fileprivate func markReady() {
         self.isBridgeReady = true
         if let pendingStateJSON {
@@ -502,6 +588,10 @@ final class BeautifulAgentWebController {
         if self.pendingFocusComposer {
             self.pendingFocusComposer = false
             self.focusComposer()
+        }
+        if let tab = self.pendingTabSelection {
+            self.pendingTabSelection = nil
+            self.selectTab(tab)
         }
     }
     
@@ -1014,7 +1104,22 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onNewBotSession?(botID)
                     }
-                    
+
+                case "needsYouAnswer":
+                    let requestID = (dict["requestId"] as? String) ?? ""
+                    let value = (dict["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cancelled = (dict["cancelled"] as? Bool) ?? false
+                    guard !requestID.isEmpty else { break }
+                    self.callbacks.onNeedsYouAnswer?(requestID, (value?.isEmpty == false) ? value : nil, cancelled)
+
+                case "briefingAction":
+                    if let actionObj = dict["action"],
+                       let data = try? JSONSerialization.data(withJSONObject: actionObj),
+                       let decoded = try? JSONDecoder().decode(BeautifulAgentBriefingActionPayload.self, from: data)
+                    {
+                        self.callbacks.onBriefingAction?(decoded)
+                    }
+
                 default:
                     break
             }

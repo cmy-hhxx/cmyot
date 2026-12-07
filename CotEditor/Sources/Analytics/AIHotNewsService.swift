@@ -1950,6 +1950,9 @@ final class AIHotNewsService {
                             self.chatErrorMessage = msg
                         case .settled:
                             break
+                        case .needsYou, .needsYouClosed:
+                            // NEWS chat has no Needs-you surface; the runtime cancels those dialogs for this channel.
+                            break
                     }
                     self.emitChatStreamPatch(
                         itemID: itemID,

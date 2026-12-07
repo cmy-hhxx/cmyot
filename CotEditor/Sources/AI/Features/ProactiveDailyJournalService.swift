@@ -27,7 +27,7 @@ import Observation
 
 /// A single lightweight tip emitted by the proactive agent and logged into today's plain-text daily journal.
 nonisolated struct ProactiveTipItem: Codable, Equatable, Identifiable, Sendable {
-    
+
     var id: String
     var dedupKey: String
     var category: String
@@ -36,6 +36,8 @@ nonisolated struct ProactiveTipItem: Codable, Equatable, Identifiable, Sendable 
     var entryText: String
     var createdAt: Date
     var isRead: Bool = false
+    /// Structured card payload delivered with the tip; `nil` for legacy persisted tips.
+    var briefing: ButlerBriefingPayload? = nil
 }
 
 
@@ -52,6 +54,17 @@ nonisolated struct ProactiveJournalSignals: Sendable {
     var recentNews: [AIHotNewsItem]
     var memories: [UserKYCMemoryRecord]
     var pendingActions: [DocumentActionPrediction]
+}
+
+
+/// Persisted triage outcome for one proactive tip, keyed by its `dedupKey`.
+nonisolated struct ProactiveTipTriage: Codable, Equatable, Sendable {
+
+    /// `"done" | "later" | "followed"`
+    var resolution: String
+    var resolvedAt: Date
+    /// Set for `"later"`; the tip is not proposed again before this moment.
+    var snoozedUntil: Date? = nil
 }
 
 
@@ -77,6 +90,16 @@ nonisolated enum ProactiveJournalComposer {
     
     private static let headingPrefixRegex = try! NSRegularExpression(pattern: #"(?m)^\s{0,3}#{1,6}\s+"#)
     private static let listBulletPrefixRegex = try! NSRegularExpression(pattern: #"(?m)^\s*[-*•]\s+"#)
+    
+    private static let priceFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = true
+        f.minimumFractionDigits = 2
+        f.maximumFractionDigits = 2
+        return f
+    }()
     
     
     static func dayKey(for date: Date, calendar: Calendar = .current) -> String {
@@ -172,9 +195,245 @@ nonisolated enum ProactiveJournalComposer {
     ) -> ProactiveTipItem? {
         let candidates = Self.buildCandidates(signals: signals, now: now)
         if let fresh = candidates.first(where: { !seenKeys.contains($0.dedupKey) }) {
-            return fresh
+            return Self.attachingBriefing(to: fresh, signals: signals, now: now)
         }
-        return Self.buildPeriodicCheckIn(signals: signals, seenCount: seenKeys.count, now: now)
+        return Self.attachingBriefing(
+            to: Self.buildPeriodicCheckIn(signals: signals, seenCount: seenKeys.count, now: now),
+            signals: signals,
+            now: now
+        )
+    }
+    
+    
+    // MARK: Signal Selection (shared by plain-text candidates and structured cards)
+    
+    private static func firstUnreadPodcast(_ signals: ProactiveJournalSignals) -> AgentPodcastRecommendation? {
+        signals.unreadPodcasts.first
+    }
+    
+    
+    private static func firstPendingAction(_ signals: ProactiveJournalSignals) -> DocumentActionPrediction? {
+        signals.pendingActions.first { !$0.action.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    
+    
+    private static func pickedWatchlist(_ signals: ProactiveJournalSignals) -> [WatchlistStockRecord] {
+        Array(signals.watchlist.prefix(3))
+    }
+    
+    
+    private static func firstNews(_ signals: ProactiveJournalSignals) -> AIHotNewsItem? {
+        signals.recentNews.first
+    }
+    
+    
+    private static func firstActiveMemory(_ signals: ProactiveJournalSignals) -> UserKYCMemoryRecord? {
+        signals.memories.first { !$0.isArchived }
+    }
+    
+    
+    // MARK: Structured Briefing Cards
+    
+    /// Attaches the structured card payload to a synthesized tip; plain-text fields stay untouched.
+    static func attachingBriefing(
+        to tip: ProactiveTipItem,
+        signals: ProactiveJournalSignals,
+        now: Date
+    ) -> ProactiveTipItem {
+        guard tip.briefing == nil else { return tip }
+        guard let payload = Self.briefing(for: tip, signals: signals, now: now) else { return tip }
+        var next = tip
+        next.briefing = payload
+        return next
+    }
+    
+    
+    /// Structured card payload for one synthesized tip, derived from the same signal selection as the plain text.
+    static func briefing(
+        for tip: ProactiveTipItem,
+        signals: ProactiveJournalSignals,
+        now: Date
+    ) -> ButlerBriefingPayload? {
+        let key = tip.dedupKey
+        let createdAtMs = Int(now.timeIntervalSince1970 * 1000)
+        
+        if key.hasPrefix("podcast:"), let podcast = Self.firstUnreadPodcast(signals) {
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: podcast.episodeTitle,
+                body: "已离线缓存，话题：\(podcast.topic)",
+                urgency: "normal",
+                sourceTitle: podcast.showName.isEmpty ? nil : podcast.showName,
+                actions: [
+                    Self.cardAction(id: "board", title: "打开播客", kind: "board", payload: "podcast"),
+                    Self.cardAction(id: "note", title: "存为笔记", kind: "note"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        if key.hasPrefix("action:"), let pending = Self.firstPendingAction(signals) {
+            let cleanTitle = Self.sanitizePlainText(pending.action)
+            let reason = Self.sentence(Self.sanitizePlainText(pending.reason))
+            let source = Self.sanitizePlainText(pending.sourceDocumentTitle)
+            let advice = "可以先用 15 分钟推进最关键的一小步。"
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: cleanTitle,
+                body: reason.isEmpty ? advice : reason + advice,
+                urgency: Self.normalizedUrgency(pending.urgency),
+                sourceTitle: source.isEmpty ? nil : source,
+                sourceDocumentID: pending.sourceDocumentID,
+                actions: [
+                    Self.cardAction(id: "follow", title: "跟进", kind: "follow"),
+                    Self.cardAction(id: "later", title: "延后", kind: "later"),
+                    Self.cardAction(id: "done", title: "完成", kind: "done"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        if key.hasPrefix("market:") {
+            let picked = Self.pickedWatchlist(signals)
+            guard !picked.isEmpty else { return nil }
+            let quotes: [ButlerBriefingQuote] = picked.map { stock in
+                let price = signals.quotes[stock.instrumentID]?.lastPrice ?? stock.lastPrice
+                let pct = signals.quotes[stock.instrumentID]?.changePercent ?? stock.lastChangePct
+                return ButlerBriefingQuote(
+                    name: stock.name,
+                    symbol: stock.symbol,
+                    price: price.map(Self.priceText) ?? "—",
+                    change: pct.map { String(format: "%+.2f%%", $0) } ?? "—",
+                    isUp: (pct ?? 0) >= 0
+                )
+            }
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: "",
+                body: "",
+                urgency: "normal",
+                quotes: quotes,
+                actions: [
+                    Self.cardAction(id: "board", title: "打开行情", kind: "board", payload: "market"),
+                    Self.cardAction(id: "note", title: "存为笔记", kind: "note"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        if key.hasPrefix("news:"), let news = Self.firstNews(signals) {
+            let summary = Self.sentence(Self.sanitizePlainText(news.summary ?? ""))
+            let publisher = news.displayPublisherLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: Self.sanitizePlainText(news.title),
+                body: summary.isEmpty ? "已摘录到今日随记。" : summary,
+                urgency: "normal",
+                sourceTitle: publisher.isEmpty ? nil : publisher,
+                actions: [
+                    Self.cardAction(id: "board", title: "打开资讯", kind: "board", payload: "news"),
+                    Self.cardAction(id: "note", title: "存为笔记", kind: "note"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        if key.hasPrefix("writing:") {
+            let docTitle = Self.sanitizePlainText(signals.activeDocTitle ?? "")
+            let headline = signals.todayChars > 0
+                ? "今日已写 \(signals.todayChars.formatted()) 字"
+                : "正在推进《\(docTitle.prefix(16))》"
+            let body = signals.writingStreakDays > 1
+                ? "连续创作第 \(signals.writingStreakDays) 天，节奏保持得不错。"
+                : "已记录当前写作进展，随时可回头复盘。"
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: headline,
+                body: body,
+                urgency: "normal",
+                sourceTitle: docTitle.isEmpty ? nil : docTitle,
+                actions: [
+                    Self.cardAction(id: "report", title: "打开随记", kind: "report"),
+                    Self.cardAction(id: "note", title: "存为笔记", kind: "note"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        if key.hasPrefix("memory:"), let memory = Self.firstActiveMemory(signals) {
+            let detail = Self.sentence(Self.sanitizePlainText(memory.detail))
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: Self.sanitizePlainText(memory.title),
+                body: detail.isEmpty ? "持续沉淀相关资料与思考。" : detail,
+                urgency: "normal",
+                sourceTitle: memory.dimension.label,
+                actions: [
+                    Self.cardAction(id: "note", title: "存为笔记", kind: "note"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        if key.hasPrefix("checkin:") {
+            let docTitle = Self.sanitizePlainText(signals.activeDocTitle ?? "")
+            let headline = docTitle.isEmpty ? "今日阶段小结" : "《\(docTitle.prefix(14))》进展记录"
+            let body = signals.todayChars > 0
+                ? "累计 \(signals.todayChars.formatted()) 字，刚记下一条工作脉络。"
+                : "刚更新了今日随记，点开看看。"
+            return ButlerBriefingPayload(
+                category: tip.category,
+                headline: headline,
+                body: body,
+                urgency: "normal",
+                sourceTitle: docTitle.isEmpty ? nil : docTitle,
+                actions: [
+                    Self.cardAction(id: "report", title: "打开随记", kind: "report"),
+                    Self.cardAction(id: "note", title: "存为笔记", kind: "note"),
+                ],
+                createdAtMs: createdAtMs,
+                dedupKey: key
+            )
+        }
+        
+        return nil
+    }
+    
+    
+    private static func cardAction(
+        id: String,
+        title: String,
+        kind: String,
+        payload: String? = nil
+    ) -> ButlerBriefingAction {
+        ButlerBriefingAction(id: id, title: title, kind: kind, payload: payload)
+    }
+    
+    
+    private static func priceText(_ value: Double) -> String {
+        Self.priceFormatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+    }
+    
+    
+    /// Appends a full stop when the sanitized fragment does not already end with terminal punctuation.
+    private static func sentence(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last else { return "" }
+        return "。！？!?,.;：:".contains(last) ? trimmed : trimmed + "。"
+    }
+    
+    
+    private static func normalizedUrgency(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.contains("高") || value.lowercased() == "high" { return "high" }
+        if value.contains("常规") || value.lowercased() == "low" { return "low" }
+        return "normal"
     }
     
     
@@ -184,7 +443,7 @@ nonisolated enum ProactiveJournalComposer {
     ) -> [ProactiveTipItem] {
         var items: [ProactiveTipItem] = []
         
-        if let podcast = signals.unreadPodcasts.first {
+        if let podcast = Self.firstUnreadPodcast(signals) {
             let key = "podcast:\(podcast.id)"
             let body = "已离线缓存，话题：\(podcast.topic)"
             let plain = "节目：\(podcast.episodeTitle)\n主题：\(podcast.topic)\n音频已离线缓存，休息或通勤时可以随时收听。"
@@ -199,7 +458,7 @@ nonisolated enum ProactiveJournalComposer {
             ))
         }
         
-        if let action = signals.pendingActions.first(where: { !$0.action.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        if let action = Self.firstPendingAction(signals) {
             let cleanTitle = Self.sanitizePlainText(action.action)
             let key = "action:\(cleanTitle.prefix(24))"
             let sourceNote = Self.sanitizePlainText(action.sourceDocumentTitle)
@@ -218,8 +477,8 @@ nonisolated enum ProactiveJournalComposer {
             ))
         }
         
-        if !signals.watchlist.isEmpty {
-            let picked = Array(signals.watchlist.prefix(3))
+        let picked = Self.pickedWatchlist(signals)
+        if !picked.isEmpty {
             let summaryLines: [String] = picked.map { stock in
                 let price = signals.quotes[stock.instrumentID]?.lastPrice ?? stock.lastPrice
                 let pct = signals.quotes[stock.instrumentID]?.changePercent ?? stock.lastChangePct
@@ -248,7 +507,7 @@ nonisolated enum ProactiveJournalComposer {
             ))
         }
         
-        if let news = signals.recentNews.first {
+        if let news = Self.firstNews(signals) {
             let key = "news:\(news.id.prefix(24))"
             let pub = news.displayPublisherLabel
             let summary = Self.sanitizePlainText(news.summary ?? "")
@@ -288,7 +547,7 @@ nonisolated enum ProactiveJournalComposer {
             ))
         }
         
-        if let memory = signals.memories.first(where: { !$0.isArchived }) {
+        if let memory = Self.firstActiveMemory(signals) {
             let key = "memory:\(memory.id)"
             let detail = Self.sanitizePlainText(memory.detail)
             let plain = "长期关注：\(memory.title)（\(memory.dimension.label)）\n\(detail.isEmpty ? "持续沉淀相关资料与思考。" : detail)"
@@ -358,6 +617,8 @@ final class ProactiveDailyJournalService {
     private(set) var todayDocumentID: String = ""
     private(set) var todayDocumentTitle: String = ""
     private(set) var todayTips: [ProactiveTipItem] = []
+    /// Persisted triage outcomes keyed by `dedupKey`; drives the resolved state of IM briefing cards.
+    private(set) var triageByKey: [String: ProactiveTipTriage] = [:]
     private(set) var activeFloatingTip: ProactiveTipItem?
     private(set) var revision: Int = 0
     
@@ -457,7 +718,10 @@ final class ProactiveDailyJournalService {
     ) async -> ProactiveTipItem? {
         let signals = explicitSignals ?? self.collectLiveSignals(now: now)
         let doc = self.ensureTodayDocument(now: now, butlerName: signals.butlerName)
-        let seenKeys = Set(self.todayTips.map(\.dedupKey))
+        var seenKeys = Set(self.todayTips.map(\.dedupKey))
+        for (key, entry) in self.triageByKey where Self.suppressesProposal(entry, now: now) {
+            seenKeys.insert(key)
+        }
         
         guard var tip = ProactiveJournalComposer.synthesizeNextTip(signals: signals, seenKeys: seenKeys, now: now) else {
             return nil
@@ -517,6 +781,34 @@ final class ProactiveDailyJournalService {
     }
     
     
+    /// Triage state persisted for a tip; IM briefing cards render their resolved state from this.
+    func triage(forDedupKey dedupKey: String) -> ProactiveTipTriage? {
+        let key = dedupKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        return self.triageByKey[key]
+    }
+
+
+    /// Persists the user's decision on a briefing card (`done` / `later` / `followed`).
+    @discardableResult
+    func resolveTip(dedupKey: String, resolution: String, now: Date = Date()) -> Bool {
+        let key = dedupKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, Self.triageResolutions.contains(resolution) else { return false }
+        var entry = ProactiveTipTriage(resolution: resolution, resolvedAt: now)
+        if resolution == "later" {
+            let endOfDay = Calendar.current.startOfDay(for: now).addingTimeInterval(24 * 3600)
+            entry.snoozedUntil = min(now.addingTimeInterval(4 * 3600), endOfDay)
+        }
+        self.triageByKey[key] = entry
+        if let idx = self.todayTips.firstIndex(where: { $0.dedupKey == key }) {
+            self.todayTips[idx].isRead = true
+        }
+        self.persistTriage()
+        self.revision &+= 1
+        return true
+    }
+
+
     /// Opens today's daily plain-text journal document inside CotEditor, marks tips read, and dismisses active bubbles.
     func openTodayJournalWindow(preferredWindow: NSWindow? = nil, now: Date = Date()) {
         let record = self.ensureTodayDocument(now: now)
@@ -582,6 +874,42 @@ final class ProactiveDailyJournalService {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return saved.isEmpty ? "曜" : saved
     }
+
+
+    private static let triageResolutions: Set<String> = ["done", "later", "followed"]
+    private static let triageRetention: TimeInterval = 14 * 24 * 3600
+
+
+    /// Triaged tips are not proposed again while their entry is fresh; a `"later"` snooze expires on its own.
+    private static func suppressesProposal(_ entry: ProactiveTipTriage, now: Date) -> Bool {
+        guard now.timeIntervalSince(entry.resolvedAt) < Self.triageRetention else { return false }
+        if entry.resolution == "later", let until = entry.snoozedUntil {
+            return now < until
+        }
+        return true
+    }
+
+
+    private func reloadTriage(now: Date) {
+        let raw = self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveTipTriageJSON)
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: ProactiveTipTriage].self, from: data)
+        else {
+            self.triageByKey = [:]
+            return
+        }
+        let cutoff = now.addingTimeInterval(-Self.triageRetention)
+        self.triageByKey = decoded.filter { $0.value.resolvedAt >= cutoff }
+    }
+
+
+    private func persistTriage() {
+        guard let data = try? JSONEncoder().encode(self.triageByKey),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
+        self.database.set(json, forKey: CotLocalDatabase.ConfigKey.proactiveTipTriageJSON)
+    }
     
     
     private func collectLiveSignals(now: Date) -> ProactiveJournalSignals {
@@ -608,42 +936,54 @@ final class ProactiveDailyJournalService {
     }
     
     
+    /// Rewrites only the card title with a light LLM pass; the deterministic template stays on timeout or failure.
     private func enrichTipWithAI(tip: ProactiveTipItem, signals: ProactiveJournalSignals) async -> ProactiveTipItem? {
+        guard let cardTitle = tip.briefing?.headline, !cardTitle.isEmpty else { return nil }
         let system = """
-        你是 CotEditor 的主动式总管助手（\(signals.butlerName)），每天在一篇纯文本随记里给用户写简短观察与提醒。
-        请润色成自然、温和、克制的纯文本条目，只返回严格 JSON：
-        {"headline":"14字以内简短标题","body":"26字以内气泡一句话提示","entryText":"1-2句干净纯文本内容"}
-        严禁使用任何 #、*、**、-、反引号等 Markdown 符号，严禁使用表情符号。
+        你是 CotEditor 的主动式总管助手（\(signals.butlerName)）。把给定标题改写成一句自然、克制、像同事说话的中文短标题。
+        只返回严格 JSON：{"headline":"18字以内短标题"}
+        严禁使用 #、*、**、-、反引号等 Markdown 符号，严禁使用表情符号，严禁加书名号或引号。
         """
-        let user = "类别：\(tip.category)\n原标题：\(tip.headline)\n原内容：\n\(tip.entryText)"
-        do {
-            let raw = try await AIService.shared.chat(
-                [.system(system), .user(user)],
-                analyticsFeature: "proactiveDailyJournal"
-            )
-            guard let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end else {
+        let user = "类别：\(tip.category)\n原标题：\(cardTitle)\n正文：\(tip.briefing?.body ?? tip.entryText)"
+        guard let raw = await Self.polishedTitle(system: system, user: user) else { return nil }
+        guard let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end else {
+            return nil
+        }
+        struct Enriched: Decodable {
+            var headline: String?
+        }
+        guard let decoded = try? JSONDecoder().decode(Enriched.self, from: Data(raw[start...end].utf8)),
+              let clean = decoded.headline.map(ProactiveJournalComposer.sanitizePlainText)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !clean.isEmpty
+        else {
+            return nil
+        }
+        var next = tip
+        let title = String(clean.prefix(30))
+        next.headline = String(title.prefix(26))
+        next.briefing?.headline = title
+        return next
+    }
+
+
+    /// Races the remote polish against a hard 3s budget; the losing request is cancelled, never awaited.
+    private static func polishedTitle(system: String, user: String) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                try? await AIService.shared.chat(
+                    [.system(system), .user(user)],
+                    timeoutInterval: 3,
+                    analyticsFeature: "proactiveDailyJournal"
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
                 return nil
             }
-            struct Enriched: Decodable {
-                var headline: String?
-                var body: String?
-                var entryText: String?
-            }
-            let data = Data(raw[start...end].utf8)
-            let decoded = try JSONDecoder().decode(Enriched.self, from: data)
-            var next = tip
-            if let h = decoded.headline.map(ProactiveJournalComposer.sanitizePlainText), !h.isEmpty {
-                next.headline = String(h.prefix(24))
-            }
-            if let b = decoded.body.map(ProactiveJournalComposer.sanitizePlainText), !b.isEmpty {
-                next.body = String(b.prefix(46))
-            }
-            if let txt = decoded.entryText.map(ProactiveJournalComposer.sanitizePlainText), !txt.isEmpty {
-                next.entryText = txt
-            }
-            return next
-        } catch {
-            return nil
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
     
@@ -707,6 +1047,7 @@ final class ProactiveDailyJournalService {
         } else {
             self.todayTips = []
         }
+        self.reloadTriage(now: date)
     }
     
     

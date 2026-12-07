@@ -1,9 +1,12 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { copyTextWithFallback, postToNative } from "./bridge";
 import BotActivityBoard from "./primitives/BotActivityBoard";
+import ButlerHomeView from "./primitives/ButlerHomeView";
+import BriefingCard from "./primitives/BriefingCard";
 import CreateGroupModal from "./primitives/CreateGroupModal";
 import LoadingState from "./primitives/LoadingState";
 import MarkdownProse from "./primitives/MarkdownProse";
+import NeedsYouCard from "./primitives/NeedsYouCard";
 import MeetingRoomView from "./primitives/MeetingRoomView";
 import { renderTextWithMentions } from "./primitives/MentionText";
 import PromptBar, { type PromptBarHandle } from "./primitives/PromptBar";
@@ -16,8 +19,13 @@ import type {
   AttachedDocumentRef,
   AutonomousDeliverable,
   BoardFilter,
+  BotMentionItem,
+  DocumentMentionItem,
+  EffortLevel,
   HostState,
+  MeetingRoomParticipant,
   SidebarTab,
+  StickerItem,
   StreamPatch,
 } from "./types";
 
@@ -28,6 +36,8 @@ import type {
  *   · @Document + @Bot multi-agent delegation
  *   · Borderless assistant prose directly on --page (14px base, ≥12.5px floor everywhere)
  * ───────────────────────────────────────────────────────── */
+
+const SIDEBAR_TABS: readonly SidebarTab[] = ["messages", "contacts", "board", "home"];
 
 const DEFAULT_STATE: HostState = {
   mode: "butler",
@@ -53,14 +63,20 @@ const DEFAULT_STATE: HostState = {
 };
 
 function homeRevealStyle(visible: boolean): CSSProperties {
+  // Opacity + transform only: animating a blur filter repaints a large layer every frame.
   return {
     opacity: visible ? 1 : 0,
     transform: visible ? "translate3d(0, 0, 0)" : "translate3d(0, 12px, 0)",
-    filter: visible ? "blur(0px)" : "blur(8px)",
     transition:
-      "opacity 460ms cubic-bezier(0.16, 1, 0.3, 1), transform 460ms cubic-bezier(0.16, 1, 0.3, 1), filter 460ms cubic-bezier(0.16, 1, 0.3, 1)",
+      "opacity 460ms cubic-bezier(0.16, 1, 0.3, 1), transform 460ms cubic-bezier(0.16, 1, 0.3, 1)",
   };
 }
+
+// Stable empty fallbacks so memoized children do not see a new array identity on every render.
+const EMPTY_DOCUMENTS: DocumentMentionItem[] = [];
+const EMPTY_BOTS: BotMentionItem[] = [];
+const EMPTY_STICKERS: StickerItem[] = [];
+const EMPTY_MEETING_BOTS: MeetingRoomParticipant[] = [];
 
 const UserBubble = memo(function UserBubble({
   text,
@@ -228,7 +244,11 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
             />
           )}
 
-          {hasText ? (
+          {message.needsYou ? (
+            <NeedsYouCard needsYou={message.needsYou} locale={locale} />
+          ) : message.briefing ? (
+            <BriefingCard messageId={message.id} briefing={message.briefing} locale={locale} />
+          ) : hasText ? (
             <div className={message.isError ? "rounded-card bg-red-tint px-3.5 py-2.5 text-[13.5px] text-red" : ""}>
               <MarkdownProse
                 markdown={message.text}
@@ -274,8 +294,8 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
             </div>
           )}
 
-          {/* Quiet Beautiful UI action row */}
-          {!message.isStreaming && hasText && !message.isError && (
+          {/* Quiet Beautiful UI action row (briefing cards carry their own actions, so no copy row) */}
+          {!message.isStreaming && hasText && !message.isError && !message.briefing && !message.needsYou && (
             <div
               className="mt-2.5 flex items-center gap-1 text-ink-3"
               style={{ animation: "fade-in 240ms ease-out both" }}
@@ -449,6 +469,7 @@ declare global {
       patchStreaming: (patch: StreamPatch) => void;
       injectDraft: (text: string, quote?: string | null) => void;
       focusComposer: () => void;
+      selectTab: (tab: SidebarTab) => void;
     };
   }
 }
@@ -460,7 +481,8 @@ export default function App() {
   const [boardFilter, setBoardFilter] = useState<BoardFilter>("all");
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
   const [membersDrawerFocus, setMembersDrawerFocus] = useState<"members" | "invite">("members");
-  const mainView: "chat" | "board" = sidebarTab === "board" ? "board" : "chat";
+  const mainView: "chat" | "board" | "home" =
+    sidebarTab === "board" ? "board" : sidebarTab === "home" ? "home" : "chat";
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmDeleteAllBotSessions, setConfirmDeleteAllBotSessions] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -593,6 +615,9 @@ export default function App() {
       },
       focusComposer: () => {
         promptBarRef.current?.focus();
+      },
+      selectTab: (tab) => {
+        if (SIDEBAR_TABS.includes(tab)) setSidebarTab(tab);
       },
     };
 
@@ -756,6 +781,19 @@ export default function App() {
     postToNative("refreshStickers");
   }, []);
 
+  const handleAbort = useCallback(() => {
+    postToNative("abort");
+  }, []);
+
+  const handleClearQuote = useCallback(() => {
+    setLocalQuote(null);
+    postToNative("clearQuote");
+  }, []);
+
+  const handleSelectEffort = useCallback((effort: EffortLevel) => {
+    postToNative("selectEffort", { effort });
+  }, []);
+
   const handleOpenGatewaySettings = useCallback(() => {
     postToNative("openSettings", { target: "gateway" });
   }, []);
@@ -804,9 +842,9 @@ export default function App() {
   const contacts = state.contacts ?? [];
   const activeContact = contacts.find((c) => c.id === activeBotID);
   const totalUnread = state.totalUnread ?? contacts.reduce((sum, c) => sum + c.unreadCount, 0);
-  const availableDocuments = state.availableDocuments ?? [];
-  const availableBots = state.availableBots ?? [];
-  const meetingParticipants = state.meetingRoomBots ?? [];
+  const availableDocuments = state.availableDocuments ?? EMPTY_DOCUMENTS;
+  const availableBots = state.availableBots ?? EMPTY_BOTS;
+  const meetingParticipants = state.meetingRoomBots ?? EMPTY_MEETING_BOTS;
   const activeMeetingParticipants = meetingParticipants.filter((p) => p.isSelected !== false);
   const activeMeetingGroup = (state.meetingRoomSessions ?? []).find(
     (s) => s.id === state.activeMeetingSessionID,
@@ -1313,7 +1351,14 @@ export default function App() {
         )}
 
         {/* Bot Board, Meeting Room OR Direct Chat Thread */}
-        {!isNews && mainView === "board" ? (
+        {!isNews && mainView === "home" ? (
+          <ButlerHomeView
+            needsYou={state.homeNeedsYou ?? []}
+            inProgress={(state.botActivities ?? []).filter((bot) => bot.status === "working")}
+            history={state.homeHistory ?? []}
+            locale={state.locale}
+          />
+        ) : !isNews && mainView === "board" ? (
           <BotActivityBoard
             items={state.botActivities ?? []}
             timeline={state.boardTimeline ?? []}
@@ -1384,23 +1429,20 @@ export default function App() {
                   slashCommands={state.slashCommands}
                   availableDocuments={availableDocuments}
                   availableBots={availableBots}
-                  stickers={state.stickerCatalog ?? []}
+                  stickers={state.stickerCatalog ?? EMPTY_STICKERS}
                   quotedExcerpt={effectiveQuote}
                   effort={state.effort}
                   showEffort={false}
-                  onClearQuote={() => {
-                    setLocalQuote(null);
-                    postToNative("clearQuote");
-                  }}
-                  onSelectModel={(m) => postToNative("selectModel", { model: m })}
-                  onSelectEffort={(e) => postToNative("selectEffort", { effort: e })}
-                  onOpenSettings={() => postToNative("openSettings", { target: "gateway" })}
+                  onClearQuote={handleClearQuote}
+                  onSelectModel={handleSelectModel}
+                  onSelectEffort={handleSelectEffort}
+                  onOpenSettings={handleOpenGatewaySettings}
                   onUploadSticker={handleUploadSticker}
                   onRefreshStickers={handleRefreshStickers}
                   onToggleFavoriteSticker={handleToggleFavoriteSticker}
                   onSearchOnlineStickers={handleSearchOnlineStickers}
                   onSend={handleSend}
-                  onAbort={() => postToNative("abort")}
+                  onAbort={handleAbort}
                 />
               </div>
             </div>

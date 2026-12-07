@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ToolReceipt } from "../types";
 
 /* ─────────────────────────────────────────────────────────
@@ -5,7 +6,7 @@ import type { ToolReceipt } from "../types";
  * Compact status pills showing completed workspace / agent actions.
  * ───────────────────────────────────────────────────────── */
 
-export default function ToolChips({ items }: { items: ToolReceipt[] }) {
+function ToolChips({ items }: { items: ToolReceipt[] }) {
   if (!items.length) return null;
 
   return (
@@ -29,3 +30,5 @@ export default function ToolChips({ items }: { items: ToolReceipt[] }) {
     </div>
   );
 }
+
+export default memo(ToolChips);

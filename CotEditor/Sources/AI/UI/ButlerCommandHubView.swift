@@ -313,6 +313,14 @@ final class ToolbarButlerBotButtonView: NSView {
     }
     
     
+    /// Opens the floating IM panel switched to the Butler Home tab (entry point of the proactive tip bubble).
+    func openFloatingHome() {
+        ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
+        self.showFloatingPanel()
+        BeautifulAgentWebController.requestButlerTab("home")
+    }
+    
+    
     private func prewarmFloatingPanelIfNeeded() {
         guard let hostWindow = self.window, self.panel == nil else { return }
         _ = self.buildFloatingPanelIfNeeded(hostWindow: hostWindow)
@@ -865,6 +873,7 @@ struct ButlerCommandHubView: View {
             self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
             self.cachedDocumentCandidates = self.buildDocumentMentionCandidates()
             self.consumeAnyPendingHandoff()
+            self.webController.registerAsButlerPanel()
             if self.streamListenerID == nil {
                 self.streamListenerID = self.butler.addStreamPatchListener { [weak webController] patch in
                     webController?.pushStreamPatch(patch)
@@ -939,6 +948,28 @@ struct ButlerCommandHubView: View {
     }
     
     
+    /// Overlays the persisted triage outcome onto a briefing card so resolved cards stay resolved across reloads.
+    private func resolvedBriefing(_ briefing: ButlerBriefingPayload?) -> ButlerBriefingPayload? {
+        guard var payload = briefing else { return nil }
+        guard payload.resolution == nil, let key = payload.dedupKey else { return payload }
+        payload.resolution = ProactiveDailyJournalService.shared.triage(forDedupKey: key)?.resolution
+        return payload
+    }
+
+
+    /// Overlays the live question state; a question whose daemon is gone can no longer be answered.
+    private func resolvedNeedsYou(_ payload: ButlerNeedsYouPayload?) -> ButlerNeedsYouPayload? {
+        guard var payload else { return nil }
+        if let state = self.butler.needsYouState(for: payload.requestID) {
+            payload.status = state.status
+            payload.answer = state.answer
+        } else if payload.status == nil {
+            payload.status = "expired"
+        }
+        return payload
+    }
+
+
     private func buildHostState() -> BeautifulAgentHostStatePayload {
         let isZh = AppLanguage.current == .simplifiedChinese
         let avatarDataURL = self.butler.resolvedAvatarDataURL(pointSize: 128)
@@ -979,7 +1010,9 @@ struct ButlerCommandHubView: View {
                 stickerID: meta.stickerID,
                 stickerURL: resolvedStickerURL,
                 stickerCaption: meta.stickerCaption,
-                workReport: meta.workReport
+                workReport: meta.workReport,
+                briefing: self.resolvedBriefing(meta.briefing),
+                needsYou: self.resolvedNeedsYou(meta.needsYou)
             )
         }
         
@@ -1082,6 +1115,17 @@ struct ButlerCommandHubView: View {
         let greetingName = userDisplayName.isEmpty ? self.butler.name : userDisplayName
         let isDark = self.resolvedIsDark
         let surfaces = self.resolvedThemeSurfaces(isDark: isDark)
+        let homeNeedsYou = self.butler.pendingNeedsYouPayloads()
+        let homeHistory: [BeautifulAgentHomeHistoryItem] = ProactiveDailyJournalService.shared.todayTips
+            .prefix(12)
+            .map {
+                BeautifulAgentHomeHistoryItem(
+                    id: $0.id,
+                    category: $0.category,
+                    headline: $0.headline,
+                    createdAtMs: Int($0.createdAt.timeIntervalSince1970 * 1000)
+                )
+            }
         let _ = self.proactiveEngine.revision
         let _ = self.meetingRoom.revision
         let _ = self.stickerStore.revision
@@ -1172,6 +1216,8 @@ struct ButlerCommandHubView: View {
             isPinnedPanel: self.isPinnedPanel.wrappedValue,
             isDockedPane: self.isDockedPane,
             showSidebar: true,
+            homeNeedsYou: homeNeedsYou.isEmpty ? nil : homeNeedsYou,
+            homeHistory: homeHistory.isEmpty ? nil : homeHistory,
             sessions: sessions,
             activeSessionID: self.butler.activeSessionID,
             messages: payloadMessages,
@@ -1887,7 +1933,101 @@ struct ButlerCommandHubView: View {
                 _ = await CotAutonomousAgentEngine.shared.runProactivePatrol(manual: true)
             }
         }
+        cb.onBriefingAction = { action in
+            self.handleBriefingAction(action)
+        }
+        cb.onNeedsYouAnswer = { requestID, value, cancelled in
+            Task { @MainActor in
+                await self.butler.answerNeedsYou(requestID: requestID, value: value, cancelled: cancelled)
+                self.webController.syncState(self.buildHostState(), force: true)
+            }
+        }
         return cb
+    }
+
+
+    /// Executes one briefing card action: triage is persisted in the journal ledger, navigation reuses existing coordinators.
+    private func handleBriefingAction(_ action: BeautifulAgentBriefingActionPayload) {
+        let journal = ProactiveDailyJournalService.shared
+        let headline = (action.headline ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = (action.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceTitle = (action.sourceTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch action.kind {
+            case "open":
+                let docID = (action.sourceDocumentId ?? action.payload ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !docID.isEmpty else { return }
+                if !self.openStoredDocumentInEditor(id: docID) {
+                    _ = CotAgentCoordinator.shared.openDeliverable(kind: "document", targetID: docID, title: sourceTitle)
+                }
+
+            case "report":
+                journal.openTodayJournalWindow()
+
+            case "note":
+                var lines: [String] = []
+                if !headline.isEmpty { lines.append(headline) }
+                if !body.isEmpty { lines.append(body) }
+                if !sourceTitle.isEmpty { lines.append(sourceTitle) }
+                let content = lines.joined(separator: "\n\n")
+                guard !content.isEmpty else { return }
+                CotAgentCoordinator.shared.openNewMarkdownDocument(
+                    title: String((headline.isEmpty ? sourceTitle : headline).prefix(24)),
+                    content: content,
+                    splitRight: true
+                )
+
+            case "board":
+                let board = (action.payload ?? "market").trimmingCharacters(in: .whitespacesAndNewlines)
+                let splitRight = !self.isDockedPane
+                Task {
+                    _ = await CotAgentCoordinator.shared.execute([
+                        CotAgentAction(type: "open_board", board: board, query: nil, splitRight: splitRight),
+                    ])
+                }
+
+            case "follow":
+                if let dedupKey = action.dedupKey {
+                    journal.resolveTip(dedupKey: dedupKey, resolution: "followed")
+                }
+                guard !headline.isEmpty else { return }
+                Task {
+                    await self.butler.sendMessage(
+                        "跟进：\(headline)",
+                        quote: nil,
+                        contextSources: [],
+                        attachedDocuments: [],
+                        delegatedBotID: nil,
+                        stickerID: nil
+                    )
+                }
+
+            case "later", "done":
+                if let dedupKey = action.dedupKey {
+                    journal.resolveTip(dedupKey: dedupKey, resolution: action.kind)
+                }
+
+            default:
+                return
+        }
+
+        self.webController.syncState(self.buildHostState(), force: true)
+    }
+
+
+    /// Opens a stored document in the active editor window; returns `false` when no window or record resolves.
+    private func openStoredDocumentInEditor(id: String) -> Bool {
+        guard let record = self.database.fetchDocumentRecord(id: id, filePath: nil) else { return false }
+        let controller = (NSApp.mainWindow?.windowController as? DocumentWindowController)
+            ?? NSApp.orderedWindows.compactMap { $0.windowController as? DocumentWindowController }.first
+        guard let windowController = controller,
+              let docVC = windowController.workspaceContentViewController?.documentViewController
+                ?? windowController.documentViewController
+        else { return false }
+        docVC.openStoredDocumentRecord(record)
+        windowController.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
     }
     
     

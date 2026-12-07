@@ -1,0 +1,236 @@
+# AI 总管升级方案（grilling 结论）
+
+> 状态：三轮拷问收敛，2026-12-06 确认。本文是设计与验收的唯一依据；每个里程碑完成后在对应小节补结果与实测数字。
+
+## 0. 一句话
+
+把「主动汇报」从三行纯文本升级为有人格的简报卡；把 bot 的执行层从硬编码 pi 升级为 pi / omp 家族；补上 Needs you 决策队列与总管主页。新代码尽量用成熟开源件，不重写能跑的现有层。
+
+## 1. 验收标准
+
+### 1.1 性能：先测基线，再看五个数
+
+| 指标 | 现状（基线） | 目标 |
+|---|---|---|
+| 信号产生 → 汇报卡可见 | 定时轮询：首 tick 90s，之后每 900s；日报 600s 轮询（`CotProactiveDispatchService.swift:217-232`、`ButlerDailyReportService.swift:86-97`） | ≤ 5s（事件驱动） |
+| IM 列表滚动 / 卡片动效 | 未测（需运行 App） | 120fps 不掉帧 |
+| 群聊 N 个 bot 的墙钟时间 | 严格串行（`ButlerMeetingRoomManager+Execution.swift:307-325`） | ≈ 最慢单个 bot（并行） |
+| WebUI bundle | 424,818 B / gzip 120,620 B | gzip 增量 ≤ 60 KB |
+| harness daemon | 每通道常驻，最多 2 个（`PiRPCSession.swift:198-217`） | 空闲 5 分钟回收 |
+
+帧率基线必须运行 App 才能测，M0 记为「无法测量」，M1 起在真机测。测不到的数字写「无法测量」，不编造。
+
+### 1.2 审美：样张 + 清单
+
+- M0 交付可交互静态样张（卡片 4 态 + 总管主页），由你打分，迭代到通过。
+- 设计清单（不违反 `AGENTS.md`）：禁 emoji；禁 `sparkles` / `brain` 一类陈词滥调图标与 ≥22pt 装饰图标；禁小字解释；hover 只用表面着色（底色变化），禁描边、蓝色与位移缩放；动态数字用等宽数字；字号 ≥ 9.5pt。
+- 图标不用手绘 SVG：卡片不画图标，用排版字符（`✓` `○` `▾`）；需要真实图标时由 AppKit 渲染 SF Symbols 后注入 WebView（走现有 `CotMediaSchemeHandler` 通道）。
+- 页面按真实工作流密度填充：侧栏、对话、主页都要有真实条目，不留大片空白，也不放明显是占位的内容。
+- 全页不用 `border-left`：不做左侧色条或强调边（建议块、时间线连接线都算），强调靠底色、字重和间距。
+- 一张卡只留一个盒子：卡片内不再套来源行、建议块、涨跌色块等次级容器；次级信息用行内链接或正文段落表达；只有主动作上底色，其余用文字按钮。
+- 少用小字解释：不用「建议」「紧急度高」「文档 ›」这类小标签；建议并进正文段落，来源只留名字，工具调用收成一行可展开文字，统计数字改写成一句衬线摘要。
+- 头像用仓库里 bot 的真实立绘（`AIBot.swift` 的 `AIGijinkaCharacter`，裁切锚点 top），不画占位瓦片；离线时回退到单字。样张直接引用远程 URL，不把第三方图复制进仓库。
+- 视觉语言参考 Claude：羊皮纸底 `#f5f4ed`、白色卡片 + 柔和阴影（不画描边）、暖黑文字 `#141413` / `#3d3d3a`、所有灰带黄褐底、唯一强调色赤陶 `#c96442`、次按钮用暖沙 `#e8e6dc`；总管正文与卡片标题用衬线，界面用无衬线。
+- 衬线字体限制：Claude 的 Copernicus / Tiempos 是 Anthropic 授权字体，不能用。M1 用系统衬线（Songti SC + Iowan Old Style）或开源衬线（思源宋体 / Noto Serif SC）。
+
+### 1.3 设计约束（来自 7 张规范图，已形式化）
+
+规则落在 `Scripts/design-verify.py`：静态规则扫文件，运行时规则把探针注入页面、用 headless Chrome 回读 JSON。M0 样张通过时 0 error / 0 warning。
+
+| 类别 | 规则 |
+|---|---|
+| TOKENS | 组件 CSS 禁裸颜色（hex / rgb / hsl）；间距与尺寸走 4px 栅格（8pt），<8px 只给发丝线和圆点；字号走梯度且 >= 12px；数字读数用 tabular-nums |
+| DENSITY | 单屏主动作 <= 1；卡片独立字段 <= 4；视口与卡片留白 >= 35%；容器外间距 > 内填充 x 1.5；同一视口只有一个高对比焦点 |
+| STREAMING | 流式容器预设 min-height；结构化块 200ms 延迟淡入；上滑即解除自动跟随并浮现「回到底部」 |
+| STATES | 加载 / 空 / 异常 / 常规四态闭环 |
+| TEXT_A11Y | 动态标题两行截断 + 全文预览；长单词换行；每个交互元素都有 hover 与 active 反馈；触控热区 >= 44px |
+| CRAFT | 零内联 SVG；零 border-left；零 emoji；图标按钮用圆角方形高亮；图标视觉尺寸与线宽统一；顶栏与列表行控件按列对齐；弹层圆角与窗口协调且不跨侧栏 |
+
+运行：`python3 Scripts/design-verify.py <某个 HTML 页面>`（`--no-runtime` 只跑静态，`--self-test` 跑夹具）。规则按 M0 样张的类名与 `data-state` 结构写的，指向真实 bundle 会误报；M1 落地后已改为对卡片做定向运行时探针审计。
+抑制语法：`<!-- design-verify: allow(<RULE_ID>): <原因> -->`。
+
+## 2. 已定决策
+
+| # | 议题 | 结论 |
+|---|---|---|
+| Q1 | 汇报要变成什么 | 简报卡 = 结构 + 动作 + 人格 |
+| Q2 | 汇报落在哪里 | IM 里渲染成卡 + 可回看历史的「总管日报」入口 |
+| Q3 | harness 内核 | 抽 `AgentHarnessSession` protocol，pi / omp 作为同一家族的两种方言 |
+| Q4 | orca 能力取舍 | Needs you + harness 覆盖面先做；SOUL.md / MEMORY.md 紧随；worktree / diff / 触发器最后 |
+| Q5 | 「不手搓」边界 | 只约束新代码；现有裸 SQLite3、手写 `MarkdownProse`、pi 进程管理不动 |
+| Q6 | harness 路线 | 原生 RPC 方言层；工具保留 `cot-tools.ts`；ACP 留作 omp 的可选增强 |
+| Q7 | 汇报文案 | 确定性模板生成结构，LLM 只改写标题/口吻，3s 超时回退模板 |
+| Q8 | 总管日报与 Needs you | 合成一个「总管主页」：Needs you → 进行中 → 历史汇报 → 自动化 |
+| Q9 | 性能怎么量 | 先测基线，再对 1.1 的五个指标设硬目标 |
+| Q10 | 审美怎么验收 | 先出可交互样张 + 设计清单 |
+| Q11 | 交付节奏 | M0 先行（样张 + 基线，不动仓库代码），之后里程碑串行 |
+| Q12 | 破坏性边界 | 全部允许，每里程碑一个可回滚 commit |
+
+## 3. 架构
+
+### 3.1 汇报卡（数据流）
+
+生成端补结构化 metadata，WebUI 渲染卡片。现状是生成端把结构丢干净：
+
+- `ProactiveTipItem` 的 category / headline / body / dedupKey / createdAt 只送 `entryText`（`ProactiveDailyJournalService.swift:29-39` vs `CotProactiveDispatchService.swift:469`）。
+- `DocumentActionPrediction` 的 urgency / reason / sourceDocumentID 被丢，只拼 action + title（`ProactiveDailyJournalService.swift:205-209`）。
+- 行情 symbol / price / changePercent 降级为文本行（`:221-249`）。
+- 投递路径不传 metadata（`CotProactiveDispatchService.swift:349-353`），而 `ButlerMessageMetadata` 本身已支持 receipts / thinking / steps / toolChips / followUps / attachedDocuments / sticker / workReport（`CotButlerManager.swift:39-55`）。
+- 卡片曾经存在：11/25 的 `211215742` 删掉了 App.tsx 的 proactiveCards 渲染块，`ButlerCommandHubView.swift:1199` 现在传 `proactiveCards: nil`，`CotButlerProactiveEngine.swift:129-210` 的生成逻辑成了死代码。
+
+改造：新增 `briefing` 字段（向后兼容，旧消息仍走纯文本）；卡片动作复用已有 followUps / attachedDocuments 通道；贴纸复用 `stickerURL`；LLM 润色异步、失败回退。
+
+### 3.2 harness 家族
+
+- `AgentHarnessSession` protocol：事件流 + runTurn / abort / reset / setModel / setThinkingLevel。
+- `HarnessDialect` 描述符参数化差异（来自实测与文档）：
+
+| 差异项 | pi | omp |
+|---|---|---|
+| 启动握手 | 无 ready 帧 | `ready` + `negotiate_protocol` + `rpc_chunk` |
+| 命令目录 | `get_commands` | `get_available_commands` + 推送 |
+| 静默信号 | `agent_settled` | `session_settled` + `prompt_result` |
+| 事件负载 | `agent_end.willRetry`、`provider`+`modelId`、`usage` | `isTerminal`/`yielded`/`awaitingAsyncWork`、`model`、`model_usage` |
+| 启动开关 | `--no-approve` `--no-mcp` | 无；有 `--only-mcp` `--no-tools` `--approval-mode` |
+| 扩展 import | `@earendil-works/pi-coding-agent` | `@oh-my-pi/pi-coding-agent` |
+| 会话 | `new_session`/`switch_session`/`fork`/`clone` | 另有 `open_session`/`resume`/`branch`/`navigate_tree` |
+| 子 agent | RPC 无帧 | 订阅 + 4 命令 + 3 帧 |
+| 审批 | 无（扩展 `tool_call` 返回 block） | `--approval-mode`；`--no-ui` 下 fail closed |
+
+- 只解码 `id`/`parentId` + message 子集，避免全量映射两套负载。
+- argv 按家族过滤；omp 读 `ready` 后才发命令。
+- 工具继续用 `cot-tools.ts`（pi 与 omp 都支持 `pi.registerTool`）。
+
+### 3.3 Needs you
+
+- 在 `cot-tools.ts` 注册 `ask_user` 工具，通过 `extension_ui_request`（pi 与 omp 的 RPC 模式都有）向宿主提问并阻塞。
+- 宿主把请求写入队列 → IM 里渲染成 Needs you 卡 → 你点建议回复或自由输入 → 宿主回 `extension_ui_response`。
+- 只有你能答；群里 @ 你的 bot 提问也进同一个队列。
+- omp 的 `--approval-mode` / `tool_approval_*` 留给后续做原生审批。
+
+#### 3.3.1 pi 1.6.0 实测（2026-12-06，临时扩展 + 驱动脚本，探针已删）
+
+- 帧形状：`select` = `{type,id,method,title,options[]}`；`input` = `{…,title,placeholder}`；`confirm` = `{…,title,message}`；`editor` = `{…,title,prefill}`。
+- 回包：`{type:"extension_ui_response",id,value}` / `{…,confirmed}` / `{…,cancelled:true}`。
+- `select` 可以回不在选项里的自由文本（实测 `toolResult: 用户答复：我自己写的答案…`）→ 卡片一次往返同时支持选项与自由输入。
+- 带 `timeout` 时 agent 侧自动兜底（1500ms 实测 1.50s 后返回 `undefined`）→ Needs-you 必须不传 timeout。
+- 挂起期间 daemon 仍响应 `get_state`；扩展命令可并发再开一个对话框 → 队列按 request id 存多条。
+- `abort` 不解除阻塞（工具形态实测：abort 后 10s 无任何帧），必须显式回 `cancelled`，之后才 `agent_settled{aborted:true}`。
+- 工具形态阻塞期间：普通 prompt 被拒（`success=false`），`streamingBehavior:"steer"` 可排队，答复后按序送达。
+- `tool_execution_start` 带 `toolName` → 宿主据此只把 `ask_user` 的对话框升级为提问，其余保持无头自动取消。
+- 工具 `execute(id, params, signal, onUpdate, ctx)` 第 5 参是 `ExtensionToolContext`，`ctx.ui` 可用。
+
+### 3.4 总管主页
+
+放在 WebUI 内（IM 侧栏新 tab），菜单栏 tip 点击跳到这里。结构照 orca 的 bot Home：Needs you → 进行中 → 历史汇报 → 自动化（自动化栏先留位，触发器排在最后）。
+
+## 4. 里程碑
+
+| 里程碑 | 内容 | 产出 / 验收 |
+|---|---|---|
+| M0 | 静态样张 + 性能基线（不动仓库代码） | 样张（M1 后已删）、基线数字、你给样张打分 |
+| M1 | 汇报卡落地：生成端补结构化 metadata、WebUI 卡片、动作按钮、贴纸、LLM 润色、事件驱动触发 | 四个指标达标；旧消息仍正常显示 |
+| M2 | harness 家族化：抽 protocol、omp 方言、argv 过滤、ready 握手、omp 冒烟 | pi 行为逐字节不变；omp 能跑通一轮 |
+| M3 | Needs you + 总管主页 | 队列可答、主页四栏可用 |
+| M4 | harness 覆盖面：群聊 / 会议 / 自定义 bot 也能用 harness，多 bot 并行 | 群聊墙钟 ≈ 最慢单个 bot |
+| M5 | SOUL.md / MEMORY.md 外置 | 人设与记忆可读可改 |
+| 之后 | worktree 隔离、diff 行内批注回注、定时 / 事件触发器 | — |
+
+### 4.1 M0 结果（2026-12-06）
+
+基线（实测）：
+
+| 项 | 数字 |
+|---|---|
+| WebUI bundle | 424,818 B / gzip 120,620 B |
+| 汇报时效 | 首 tick 90s，之后每 900s；日报 600s 轮询 |
+| 群聊 | 严格串行 |
+| harness daemon | 每通道常驻，最多 2 个 |
+| 帧率 | 无法测量（需运行 App） |
+| harness 握手 | pi 0.46s 到首个 response；omp 0.90s 到 `ready` |
+
+本机冒烟确认的协议事实（pi 1.6.0 / omp 19.4.5）：
+
+- pi `--mode rpc --no-session`：无 ready 帧、无命令目录推送；`--mode` 只有 text / json / rpc。
+- omp `--mode rpc --no-ui --no-session`：首帧 `ready`（`protocolVersion` 1，`supportedProtocolVersions` [1,2]），随后**主动**推 `available_commands_update`；`--mode` 有 text / json / rpc / acp / rpc-ui。
+- 两端 `get_state` 的响应信封一致（`{id, type:"response", command, success, data}`，`data.model` 形状相同），差异集中在帧集合与事件名。
+
+样张与截图已在 M1 落地后删除（真实卡片取代了样张）：`m0-mock.html` 迭代到 v12（卡片 4 态 + 四态 + 总管主页，浅/深色），你打分通过后才开始 M1。
+
+设计约束验证器：`Scripts/design-verify.py`（25 条规则，静态 + 运行时）。对 v6 样张报 38 error / 5 warning，据此重做 v7，之后迭代到 v12；v12 现在 0 error / 0 warning。整仓门禁 `./Scripts/verify.sh --quick` 通过（formal-verify 自测 27/27）。
+
+### 4.2 M1 结果（2026-12-06）
+
+| 项 | 结果 |
+|---|---|
+| 汇报卡 | 生成端按 `dedupKey` 前缀组装 `ButlerBriefingPayload`（播客 / 待办 / 行情 / 资讯 / 写作 / 记忆 / 随记 + 日报），经 `ButlerMessageMetadata.briefing` 投递；无 briefing 的旧消息仍走纯文本 |
+| 动作 | `open` / `report` / `note` / `board` / `follow` / `later` / `done`；triage（done / later / followed）持久化在 `proactive.tipTriageJSON`，14 天内不再提议 |
+| 事件驱动 | 文档保存 / 行情刷新 / harness settled → 1.2s 去抖 → `tick`；DND 与频控语义未放宽 |
+| 信号 → 卡片可见 | 实测约 1.4s（含 1.2s 去抖），目标 ≤ 5s |
+| bundle | 433,953 B / gzip 123,234 B，增量 +2,614 B gzip（上限 60 KB） |
+| 帧率 | 无法测量（需运行 App） |
+| 群聊并行 / daemon 回收 | 不在 M1 范围（M4 / M2） |
+| 贴纸 | 仅「总管随记」卡走现有 `stickerURL` 通道，命中本地贴纸库才带 |
+| LLM 润色 | 只改写卡片标题，3s 硬超时，超时回退模板 |
+| 配色 | 暖色 token 只作用域在卡片内（`.bui-briefing`），宿主主题与 Swift 的 `--page` / `--canvas` 覆盖未动 |
+
+门禁：`./Scripts/verify.sh --tests ProactiveDispatchTests` 通过（形式验证自测 27/27、WebUI typecheck、16 个测试）。卡片在 M1 期间用注入宿主状态的 harness 做过浅色与深色实拍，harness 与截图已随样张一起删除。
+
+M1 期间修掉的两个实现缺陷：
+
+- `encodeMetadata` 的「全空则只编码 receipts」短路漏了 `briefing`，只带卡片的 metadata 被编码成 `[]`。
+- 卡片「打开来源文档」原本会新开一份副本，改为优先打开原文档、失败才回退。
+
+### 4.3 M3 结果（2026-12-06）
+
+| 项 | 结果 |
+|---|---|
+| ask_user 工具 | 生成器第 12 个工具；`ctx.ui.select` / `ctx.ui.input`，不传 timeout |
+| 宿主队列 | 只在 butler 通道把 ask_user 对话框升级为提问，其余通道与其它对话框保持自动取消 |
+| 答复 | `needsYouAnswer` 桥接 → `PiRPCRuntime.respondToExtensionUI`；投递失败即标记 expired，卡片不再挂死 |
+| 清理 | abort / daemon 回收 / EOF 时自动 cancel 挂起项并回报 `needsYouClosed` |
+| 卡片 | `NeedsYouCard`：选项 + 我自己写 + 跳过；已答复 / 已跳过 / 已失效三态 |
+| 主页 | 侧栏新增「主页」tab：需要你（复用同一张卡）、进行中（`botActivities` 里 working 的）、历史汇报（今日 tips）；自动化栏无数据先不渲染 |
+| 未做 | 菜单栏 tip 仍跳今日随记，没有改成跳主页（2026-12-07 已补，见 §4.5） |
+| bundle | 440,252 B / gzip 124,575 B |
+
+### 4.4 帧率与清理（2026-12-07）
+
+- 死代码：删掉 `Scripts/design-verify.py`（样张已删、门禁未引用）与主页历史项里没人渲染的 `body` 字段。
+- 配色：**不迁暖色**。暖色 token 仍只作用域在 `.bui-briefing`，宿主主题与 Swift 的 `--page` / `--canvas` 覆盖不动。
+- 帧率（静态优化；headless 虚拟时间下 rAF 不触发，测不到 fps）：
+  - `PromptBar`（1104 行）加 `memo`；它的 5 个内联箭头回调改成 `useCallback`；三处 `?? []` 兜底换成模块级常量（每帧新数组会击穿 memo）。
+  - `ToolChips` 加 `memo`。
+  - 空状态入场去掉逐帧 `filter: blur()`，只留 opacity + transform。
+  - `ThinkingState` 的 memo 已撤回：它本身 283 行超过形式验证 260 行上限，不为次要优化去改既有长函数。
+- 门禁：20 个测试通过，形式验证 0 error。
+
+### 4.5 菜单栏 tip 跳主页（2026-12-07，M3 收尾）
+
+| 项 | 结果 |
+|---|---|
+| WebUI 通路 | 新增 `window.CotAgentBridge.selectTab(tab)`；只接受 `messages / contacts / board / home` 四个值，其余忽略 |
+| 宿主侧 | `BeautifulAgentWebController.selectTab` 在桥未 ready 时排队，`markReady` 时冲刷；静态弱引用表记录已出现的 Butler 面板（悬浮面板与停靠看板都注册），请求时对所有存活面板下发；面板尚未出现时存成 5s TTL 的待办请求，由第一个出现的面板消费 |
+| 动作 | 气泡主按钮由「查看今日随记」改为「打开主页」：dismiss → `ToolbarButlerBotButtonView.openFloatingHome()`（无锚点时回退 `openBoard(.butler)`）→ 请求 home tab；随记降为幽灵次按钮，入口不丢 |
+| 测试 | 新增 4 个：请求先于面板到达、过期请求被丢弃、多个存活面板同时收到、bundle 含 `selectTab` |
+| 门禁 | 形式验证 24 文件 0 error / 0 warning；48 个测试（3 个 suite）通过 |
+| bundle | 440,552 B |
+| 未验证 | 真机点击气泡 → 主页的端到端手感（需运行 App） |
+
+## 5. 硬约束（会被测试卡住的地方）
+- WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
+- bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。
+- bundle 禁 emoji `✨🚀🎉🤖`、禁火花 SVG `M12 2l2.4 7.2`、禁「已连接 Pi 内核」；必须保留 `requestAnimationFrame`、`backgroundWorkers`、`showEffort:!1`。
+- 随记文档必须纯文本（禁 `#` 与 `*`），`sanitizePlainText` 输出需保持精确（`Round43…:150-151, 203-208`）；富卡片只能走 IM metadata 新字段。
+- 首个 pendingAction 场景的 tip category 必须仍是「待办提醒」（`Round43…:186`）；dedupKey 语义不可破坏。
+- 频控 / DND / 层级语义不可放宽：只有 butler 与 weeklyReport 可私聊，下属 Bot 不得产生 DM session（`ProactiveDispatchTests.swift:172-193`）。
+- metadata 向后兼容：旧 `[AppliedActionReceipt]` 数组 JSON 必须仍可解码（`IMConversationTests.swift:337-351`）。
+- 交付前 `./Scripts/verify.sh` 必须退出 0。
+
+## 6. 放弃的路线与原因
+
+- **ACP 驱动 pi**：pi 无原生 ACP（PR #836 关闭未合并，`src/modes/` 无 acp 目录）；三个社区适配器都缺权限门禁或思考流。omp 原生 ACP 完整，留作 omp 的可选增强。Swift 侧无官方 ACP SDK。
+- **驱动 orca 运行时**：`orca serve` 可无窗口运行，但配对协议未公开，CLI 没有 bot 与 Needs you 命令——恰好是本方案要做的两块。
+- **MCP 工具化**：官方 Swift MCP SDK 存在，但 pi 上游无 `--mcp-config`（属第三方 `pi-mcp-adapter`），omp 默认 `tools.commands: true` 会把 MCP 工具折叠成 bash 命令。待 pi 的 MCP 配置入口核实后再评估。
+- **GRDB 替换裸 SQLite3**：现有层有测试兜底且能跑，迁移风险与本次目标无关。
+- **旧 proactive 卡片的「关闭」交互**：测试明确禁止复活。

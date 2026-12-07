@@ -191,4 +191,397 @@ struct ProactiveDispatchTests {
         #expect(db.fetchRecentAutonomousTasks(limit: 10).contains(where: { $0.botID == AIBotID.organizeAndMerge.rawValue }))
         #expect(!butler.sessions.contains(where: { $0.botID == AIBotID.organizeAndMerge.rawValue }))
     }
+
+
+    // MARK: - M1 Briefing Cards
+
+
+    @Test func synthesizedTipsCarryStructuredBriefingCards() throws {
+        let now = self.makeThursdayAfternoon()
+
+        let actionSignals = ProactiveJournalSignals(
+            butlerName: "曜",
+            todayChars: 1280,
+            writingStreakDays: 3,
+            activeDocTitle: "架构方案.md",
+            watchlist: [],
+            quotes: [:],
+            unreadPodcasts: [],
+            recentNews: [],
+            memories: [],
+            pendingActions: [
+                DocumentActionPrediction(
+                    id: "act-1",
+                    action: "**整理本周发布清单**",
+                    reason: "发布前要确认清单",
+                    sourceDocumentTitle: "架构方案.md",
+                    sourceDocumentID: "doc-1",
+                    urgency: "高"
+                ),
+            ]
+        )
+        let actionTip = try #require(ProactiveJournalComposer.synthesizeNextTip(signals: actionSignals, seenKeys: [], now: now))
+        #expect(actionTip.category == "待办提醒")
+        let actionCard = try #require(actionTip.briefing)
+        #expect(actionCard.headline == "整理本周发布清单")
+        #expect(actionCard.urgency == "high")
+        #expect(actionCard.sourceTitle == "架构方案.md")
+        #expect(actionCard.sourceDocumentID == "doc-1")
+        #expect(actionCard.body.contains("发布前要确认清单"))
+        #expect(actionCard.actions.map(\.kind) == ["follow", "later", "done"])
+        #expect(actionCard.dedupKey == actionTip.dedupKey)
+        // The journal entry itself stays plain text; only the IM card carries structure.
+        #expect(!actionTip.entryText.contains("#"))
+        #expect(!actionTip.entryText.contains("*"))
+
+        let marketSignals = ProactiveJournalSignals(
+            butlerName: "曜",
+            todayChars: 0,
+            writingStreakDays: 0,
+            activeDocTitle: nil,
+            watchlist: [
+                WatchlistStockRecord(
+                    instrumentID: "600519",
+                    namespace: "cn",
+                    symbol: "600519",
+                    name: "贵州茅台",
+                    eastmoneySecID: "1.600519",
+                    tencentCode: "sh600519",
+                    sortOrder: 0,
+                    thesisNote: "",
+                    alertUpPrice: nil,
+                    alertDownPrice: nil,
+                    lastPrice: 1712.5,
+                    lastChangePct: 2.31,
+                    addedBy: "user",
+                    createdAt: now,
+                    updatedAt: now
+                ),
+            ],
+            quotes: [:],
+            unreadPodcasts: [],
+            recentNews: [],
+            memories: [],
+            pendingActions: []
+        )
+        let marketTip = try #require(ProactiveJournalComposer.synthesizeNextTip(signals: marketSignals, seenKeys: [], now: now))
+        #expect(marketTip.category == "行情速览")
+        let marketCard = try #require(marketTip.briefing)
+        #expect(marketCard.headline.isEmpty)
+        #expect(marketCard.quotes.count == 1)
+        #expect(marketCard.quotes[0].price == "1,712.50")
+        #expect(marketCard.quotes[0].change == "+2.31%")
+        #expect(marketCard.quotes[0].isUp)
+        #expect(marketCard.actions.map(\.kind) == ["board", "note"])
+
+        let checkInSignals = ProactiveJournalSignals(
+            butlerName: "曜",
+            todayChars: 0,
+            writingStreakDays: 0,
+            activeDocTitle: nil,
+            watchlist: [],
+            quotes: [:],
+            unreadPodcasts: [],
+            recentNews: [],
+            memories: [],
+            pendingActions: []
+        )
+        let checkInTip = try #require(ProactiveJournalComposer.synthesizeNextTip(signals: checkInSignals, seenKeys: [], now: now))
+        #expect(checkInTip.category == "总管随记")
+        let checkInCard = try #require(checkInTip.briefing)
+        #expect(checkInCard.dedupKey?.hasPrefix("checkin:") == true)
+        #expect(checkInCard.actions.map(\.kind) == ["report", "note"])
+    }
+
+
+    @Test func dailyReportBriefingSplitsLeadSentenceAndCountsProgress() {
+        let briefing = ButlerDailyReportComposer.briefing(
+            digest: "今天推进了一大步，但有一个结论要先收回。内部评测接口已经跑通。",
+            botReports: [("评测 bot", "跑通了内部评测接口")],
+            pendingActions: [
+                DocumentActionPrediction(
+                    id: "act-1",
+                    action: "重写配对方式",
+                    reason: "",
+                    sourceDocumentTitle: "bench筛选",
+                    sourceDocumentID: nil,
+                    urgency: "高"
+                ),
+            ],
+            now: Date(),
+            dayKey: "2026-12-06"
+        )
+        #expect(briefing.headline == "今天推进了一大步，但有一个结论要先收回。")
+        #expect(briefing.body == "内部评测接口已经跑通。")
+        #expect(briefing.checklist.count == 2)
+        #expect(briefing.progress?.done == 1)
+        #expect(briefing.progress?.total == 2)
+        #expect(briefing.dedupKey == "daily-report:2026-12-06")
+        #expect(briefing.actions.map(\.kind) == ["report", "note"])
+    }
+
+
+    @Test func briefingMetadataRoundTripsAndLegacyJSONStillDecodes() {
+        let briefing = ButlerBriefingPayload(
+            category: "待办提醒",
+            headline: "抽检 LLM 拦截样本",
+            body: "建议先用 15 分钟跑完 dry-run 抽检。",
+            urgency: "high",
+            sourceTitle: "bench筛选",
+            sourceDocumentID: "doc-1",
+            actions: [ButlerBriefingAction(id: "done", title: "完成", kind: "done")],
+            createdAtMs: 1_700_000_000_000,
+            dedupKey: "action:抽检 LLM 拦截样本"
+        )
+        let encoded = CotButlerManager.encodeMetadata(ButlerMessageMetadata(briefing: briefing))
+        let decoded = CotButlerManager.decodeMetadata(from: encoded)
+        #expect(decoded.briefing == briefing)
+
+        // Legacy `[AppliedActionReceipt]` arrays must keep decoding without a briefing.
+        let legacy = CotButlerManager.encodeMetadata(ButlerMessageMetadata(
+            receipts: [AppliedActionReceipt(symbolName: "doc.text", summary: "新建文档")]
+        ))
+        #expect(CotButlerManager.decodeMetadata(from: legacy).briefing == nil)
+        #expect(CotButlerManager.decodeMetadata(from: "[]").briefing == nil)
+    }
+
+
+    @Test func briefingTriagePersistsAndSuppressesReproposal() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotBriefingTriage-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "triage.sqlite3"))
+        let service = ProactiveDailyJournalService(database: db)
+        let now = Date()
+        let signals = ProactiveJournalSignals(
+            butlerName: "曜",
+            todayChars: 0,
+            writingStreakDays: 0,
+            activeDocTitle: nil,
+            watchlist: [],
+            quotes: [:],
+            unreadPodcasts: [],
+            recentNews: [],
+            memories: [],
+            pendingActions: [
+                DocumentActionPrediction(
+                    id: "act-1",
+                    action: "整理本周发布清单",
+                    reason: "",
+                    sourceDocumentTitle: "架构方案.md",
+                    sourceDocumentID: nil,
+                    urgency: "高"
+                ),
+            ]
+        )
+
+        let first = try #require(await service.recordProactiveNote(
+            signals: signals,
+            now: now,
+            allowRemoteAI: false,
+            showFloatingTip: false
+        ))
+        #expect(first.category == "待办提醒")
+        #expect(service.resolveTip(dedupKey: first.dedupKey, resolution: "done", now: now))
+        #expect(service.triage(forDedupKey: first.dedupKey)?.resolution == "done")
+        #expect(!service.resolveTip(dedupKey: first.dedupKey, resolution: "unknown", now: now))
+
+        // Triage lives in the database, so a fresh service instance still sees the resolved state.
+        let reloaded = ProactiveDailyJournalService(database: db)
+        #expect(reloaded.triage(forDedupKey: first.dedupKey)?.resolution == "done")
+
+        // A resolved follow-up is not proposed again.
+        let second = try #require(await service.recordProactiveNote(
+            signals: signals,
+            now: now.addingTimeInterval(600),
+            allowRemoteAI: false,
+            showFloatingTip: false
+        ))
+        #expect(second.dedupKey != first.dedupKey)
+        #expect(second.category != "待办提醒")
+    }
+
+
+    private func butlerBriefings(butler: CotButlerManager, db: CotLocalDatabase) -> [ButlerBriefingPayload] {
+        guard let session = butler.sessions.first(where: { $0.botID == AIBotID.butler.rawValue }) else { return [] }
+        return db.fetchButlerMessages(sessionID: session.id)
+            .compactMap { CotButlerManager.decodeMetadata(from: $0.actionsJSON).briefing }
+    }
+
+
+    @Test func signalDrivenTickDeliversButlerBriefingCardWithinFiveSeconds() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotBriefingSignal-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "signal.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let botStore = AIBotStore(database: db)
+        let journal = ProactiveDailyJournalService(database: db)
+        let service = CotProactiveDispatchService(
+            database: db,
+            butler: butler,
+            botStore: botStore,
+            journalService: journal,
+            now: { self.makeThursdayAfternoon() }
+        )
+        service.installSignalObservers()
+        defer { service.stop() }
+
+        // The Butler DM session may already exist, so wait for a card-carrying message instead of the session.
+        #expect(self.butlerBriefings(butler: butler, db: db).isEmpty)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        NotificationCenter.default.post(name: Document.DidUpdateChangeMessage.name, object: nil)
+
+        var cards: [ButlerBriefingPayload] = []
+        while cards.isEmpty, started.duration(to: clock.now) < .seconds(5) {
+            cards = self.butlerBriefings(butler: butler, db: db)
+            if cards.isEmpty {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        let elapsed = started.duration(to: clock.now)
+        let briefing = try #require(cards.last)
+        #expect(elapsed <= .seconds(5))
+        #expect(briefing.category == "总管随记")
+        #expect(briefing.dedupKey?.hasPrefix("checkin:") == true)
+    }
+
+
+    @Test func webUIBundleShipsBriefingCardAndKeepsLegacyGuards() {
+        let webHTML = BeautifulAgentUIBundle.htmlDocument()
+        #expect(webHTML.contains("briefingAction"))
+        #expect(webHTML.contains("bf-card"))
+        #expect(!webHTML.contains("dismissProactiveCard"))
+    }
+
+
+    // MARK: - M3 Needs you
+
+
+    @Test func generatedPiExtensionRegistersBlockingAskUserTool() {
+        let source = PiCotToolsExtension.source
+        #expect(source.contains(#"name: "ask_user""#))
+        // Scope the assertions to the `ask_user` block; other tools legitimately use timeouts.
+        let askUserBlock = source.components(separatedBy: #"name: "ask_user""#).last ?? ""
+        #expect(askUserBlock.contains("ctx.ui.select"))
+        #expect(askUserBlock.contains("ctx.ui.input"))
+        // No agent-side timeout: the question must stay pending until the user answers or skips.
+        #expect(!askUserBlock.contains("timeout:"))
+    }
+
+
+    @Test func needsYouMetadataRoundTripsAndLegacyJSONStillDecodes() {
+        let payload = ButlerNeedsYouPayload(
+            requestID: "req-1",
+            question: "保留锋利感还是改克制？",
+            options: ["保留锋利感", "改克制"],
+            method: "select",
+            createdAtMs: 1_700_000_000_000
+        )
+        let encoded = CotButlerManager.encodeMetadata(ButlerMessageMetadata(needsYou: payload))
+        let decoded = CotButlerManager.decodeMetadata(from: encoded)
+        #expect(decoded.needsYou == payload)
+        #expect(CotButlerManager.decodeMetadata(from: "[]").needsYou == nil)
+    }
+
+
+    @Test func needsYouCardIsRecordedAndExpiresWhenAnswerCannotBeDelivered() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotNeedsYou-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "needsyou.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        butler.startNewSession()
+        let sessionID = butler.activeSessionID
+        #expect(!sessionID.isEmpty)
+
+        let request = PiExtensionUIRequest(
+            id: "req-1",
+            channel: .butler,
+            method: "select",
+            question: "保留锋利感还是改克制？",
+            options: ["保留锋利感", "改克制"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_000_000
+        )
+        butler.recordNeedsYouRequest(request, sessionID: sessionID)
+        #expect(butler.needsYouState(for: "req-1")?.status == "pending")
+        #expect(butler.pendingNeedsYouPayloads().map(\.requestID) == ["req-1"])
+
+        let messages = db.fetchButlerMessages(sessionID: sessionID)
+        let meta = CotButlerManager.decodeMetadata(from: messages.last?.actionsJSON ?? "")
+        #expect(meta.needsYou?.question == "保留锋利感还是改克制？")
+        #expect(meta.needsYou?.options == ["保留锋利感", "改克制"])
+
+        // No Pi daemon in tests, so the answer cannot be delivered: the card must expire instead of hanging.
+        await butler.answerNeedsYou(requestID: "req-1", value: "改克制", cancelled: false)
+        #expect(butler.needsYouState(for: "req-1")?.status == "expired")
+        #expect(butler.pendingNeedsYouPayloads().isEmpty)
+
+        // A resolved question ignores further answers.
+        await butler.answerNeedsYou(requestID: "req-1", value: "保留锋利感", cancelled: false)
+        #expect(butler.needsYouState(for: "req-1")?.status == "expired")
+    }
+
+
+    @Test func webUIBundleShipsNeedsYouCardAndButlerHome() {
+        let webHTML = BeautifulAgentUIBundle.htmlDocument()
+        #expect(webHTML.contains("needsYouAnswer"))
+        #expect(webHTML.contains("bf-ask-q"))
+        #expect(webHTML.contains("homeNeedsYou"))
+        #expect(webHTML.contains("bf-lede"))
+    }
+
+
+    @Test func butlerTabRequestReachesPanelsThatAppearLater() {
+        BeautifulAgentWebController.resetButlerTabRouting()
+        defer { BeautifulAgentWebController.resetButlerTabRouting() }
+
+        let now = Date()
+        BeautifulAgentWebController.requestButlerTab("home", now: now)
+        let panel = BeautifulAgentWebController()
+        panel.registerAsButlerPanel(now: now.addingTimeInterval(0.5))
+        #expect(panel.queuedTabSelection == "home")
+    }
+
+
+    @Test func staleButlerTabRequestIsDropped() {
+        BeautifulAgentWebController.resetButlerTabRouting()
+        defer { BeautifulAgentWebController.resetButlerTabRouting() }
+
+        let now = Date()
+        BeautifulAgentWebController.requestButlerTab("home", now: now)
+        let panel = BeautifulAgentWebController()
+        panel.registerAsButlerPanel(now: now.addingTimeInterval(30))
+        #expect(panel.queuedTabSelection == nil)
+    }
+
+
+    @Test func liveButlerPanelsReceiveTabRequestImmediately() {
+        BeautifulAgentWebController.resetButlerTabRouting()
+        defer { BeautifulAgentWebController.resetButlerTabRouting() }
+
+        let docked = BeautifulAgentWebController()
+        let floating = BeautifulAgentWebController()
+        docked.registerAsButlerPanel()
+        floating.registerAsButlerPanel()
+        BeautifulAgentWebController.requestButlerTab("board")
+        #expect(docked.queuedTabSelection == "board")
+        #expect(floating.queuedTabSelection == "board")
+    }
+
+
+    @Test func webUIBundleShipsSidebarTabBridge() {
+        let webHTML = BeautifulAgentUIBundle.htmlDocument()
+        #expect(webHTML.contains("selectTab"))
+    }
 }

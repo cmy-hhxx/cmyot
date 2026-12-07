@@ -50,7 +50,26 @@ nonisolated enum PiAgentStreamEvent: Sendable {
     case textDelta(String)
     case textEnd(String)
     case error(String)
+    /// A blocking extension-UI dialog raised by `ask_user`; the host must answer it or the tool call never returns.
+    case needsYou(PiExtensionUIRequest)
+    /// A pending dialog can no longer be answered (turn aborted, daemon recycled, or process gone).
+    case needsYouClosed(id: String)
     case settled
+}
+
+
+/// One blocking extension-UI dialog raised by the `ask_user` tool.
+nonisolated struct PiExtensionUIRequest: Sendable, Equatable {
+
+    var id: String
+    var channel: PiAgentChannel
+    /// `"select" | "input" | "confirm" | "editor"`
+    var method: String
+    var question: String
+    var options: [String]
+    var placeholder: String?
+    var message: String?
+    var createdAtMs: Double
 }
 
 
@@ -282,6 +301,8 @@ actor PiRPCRuntime {
         var thinkingStartedAt: Date?
         var firstAnswerTextAt: Date?
         var toolStartedAt: [String: Date] = [:]
+        /// In-flight `ask_user` tool calls: toolCallID → question text used to attribute dialogs.
+        var inFlightAskUser: [String: String] = [:]
         var toolTimeoutTasks: [String: Task<Void, Never>] = [:]
         var promptAckTask: Task<Void, Never>?
         var turnWatchdogTask: Task<Void, Never>?
@@ -307,6 +328,8 @@ actor PiRPCRuntime {
     private var pendingResponses: [String: PendingResponseEntry] = [:]
     private var promptCommandChannels: [String: (channel: PiAgentChannel, turnID: UUID, daemonID: UUID)] = [:]
     private var activeTurns: [PiAgentChannel: ActiveTurn] = [:]
+    /// Blocking extension-UI dialogs awaiting a host answer, keyed by the request id Pi assigned.
+    private var pendingExtensionUI: [String: (channel: PiAgentChannel, daemonID: UUID)] = [:]
     private var nextCommandSeq: Int = 1
     
     
@@ -507,6 +530,7 @@ actor PiRPCRuntime {
     
     
     func abort(channel: PiAgentChannel) async {
+        self.cancelPendingExtensionUI(for: channel)
         if let active = self.activeTurns[channel] {
             self.cancelActiveTurn(channel: channel, turnID: active.id, sendAbort: true)
             return
@@ -888,6 +912,7 @@ actor PiRPCRuntime {
     
     
     private func terminateDaemon(channel: PiAgentChannel, expectedDaemonID: UUID?, reason: String) {
+        self.cancelPendingExtensionUI(for: channel)
         if let expectedDaemonID, let current = self.daemons[channel], current.id != expectedDaemonID {
             return
         }
@@ -934,6 +959,7 @@ actor PiRPCRuntime {
             return
         }
         let stderrText = daemon.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.cancelPendingExtensionUI(for: channel)
         self.daemons.removeValue(forKey: channel)
         let message = stderrText.isEmpty
             ? AppLanguage.text("Pi 内核进程意外退出", en: "Pi RPC process exited unexpectedly")
@@ -1050,22 +1076,113 @@ actor PiRPCRuntime {
     }
     
     
+    // MARK: - Extension UI Dialogs (Needs you)
+
+    /// Routes a blocking dialog: `ask_user` becomes a host question, anything else is cancelled headlessly as before.
+    private func handleExtensionUIDialog(
+        channel: PiAgentChannel,
+        daemon: ChannelDaemon,
+        requestID: String,
+        method: String,
+        json: [String: Any]
+    ) {
+        let title = (json["title"] as? String) ?? ""
+        guard channel == .butler, var turn = self.activeTurns[channel], turn.daemonID == daemon.id else {
+            self.writeExtensionUICancel(requestID: requestID, to: daemon)
+            return
+        }
+        let attributed = turn.inFlightAskUser.first { $0.value == title } ?? turn.inFlightAskUser.first
+        guard attributed != nil else {
+            self.writeExtensionUICancel(requestID: requestID, to: daemon)
+            return
+        }
+        turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
+        self.activeTurns[channel] = turn
+        self.pendingExtensionUI[requestID] = (channel: channel, daemonID: daemon.id)
+
+        let request = PiExtensionUIRequest(
+            id: requestID,
+            channel: channel,
+            method: method,
+            question: title,
+            options: (json["options"] as? [String]) ?? [],
+            placeholder: json["placeholder"] as? String,
+            message: json["message"] as? String,
+            createdAtMs: Date().timeIntervalSince1970 * 1000
+        )
+        let onEvent = turn.onEvent
+        Task { @MainActor in onEvent(.needsYou(request)) }
+    }
+
+
+    private func writeExtensionUICancel(requestID: String, to daemon: ChannelDaemon) {
+        let reply: [String: Any] = [
+            "type": "extension_ui_response",
+            "id": requestID,
+            "cancelled": true,
+        ]
+        try? self.writeJSONLine(reply, to: daemon.stdinHandle)
+    }
+
+
+    /// Answers one pending dialog. Returns `false` when the request is unknown or its daemon is gone,
+    /// which lets the host mark the card as no longer answerable.
+    func respondToExtensionUI(
+        requestID: String,
+        value: String? = nil,
+        confirmed: Bool? = nil,
+        cancelled: Bool = false
+    ) -> Bool {
+        guard let pending = self.pendingExtensionUI.removeValue(forKey: requestID),
+              let daemon = self.daemons[pending.channel],
+              daemon.id == pending.daemonID,
+              daemon.process.isRunning
+        else { return false }
+
+        var reply: [String: Any] = ["type": "extension_ui_response", "id": requestID]
+        if cancelled {
+            reply["cancelled"] = true
+        } else if let confirmed {
+            reply["confirmed"] = confirmed
+        } else {
+            reply["value"] = value ?? ""
+        }
+        try? self.writeJSONLine(reply, to: daemon.stdinHandle)
+        return true
+    }
+
+
+    /// Releases every pending dialog of a channel; `abort` alone never unblocks a blocked tool call.
+    private func cancelPendingExtensionUI(for channel: PiAgentChannel) {
+        let ids = self.pendingExtensionUI.compactMap { key, entry in entry.channel == channel ? key : nil }
+        guard !ids.isEmpty else { return }
+        var closedEvents: [(String, @MainActor @Sendable (PiAgentStreamEvent) -> Void)] = []
+        for id in ids {
+            guard let pending = self.pendingExtensionUI.removeValue(forKey: id) else { continue }
+            if let daemon = self.daemons[pending.channel], daemon.id == pending.daemonID, daemon.process.isRunning {
+                self.writeExtensionUICancel(requestID: id, to: daemon)
+            }
+            if let turn = self.activeTurns[channel] {
+                closedEvents.append((id, turn.onEvent))
+            }
+        }
+        for (id, onEvent) in closedEvents {
+            Task { @MainActor in onEvent(.needsYouClosed(id: id)) }
+        }
+    }
+
+
     private func handleIncomingJSON(channel: PiAgentChannel, daemonID: UUID, json: [String: Any]) {
         guard let daemon = self.daemons[channel], daemon.id == daemonID else { return }
         guard let eventType = json["type"] as? String else { return }
         
-        // Auto-cancel headless extension UI dialog prompts so Pi never blocks waiting for TUI confirmation
+        // Blocking extension-UI dialogs: `ask_user` becomes a host question, anything else stays headless.
         if eventType == "extension_ui_request",
            let reqID = json["id"] as? String,
            let method = json["method"] as? String,
            ["select", "confirm", "input", "editor"].contains(method)
         {
-            let reply: [String: Any] = [
-                "type": "extension_ui_response",
-                "id": reqID,
-                "cancelled": true,
-            ]
-            try? self.writeJSONLine(reply, to: daemon.stdinHandle)
+            self.handleExtensionUIDialog(channel: channel, daemon: daemon, requestID: reqID, method: method, json: json)
             return
         }
         
@@ -1295,6 +1412,9 @@ actor PiRPCRuntime {
                     turn.toolNames.append(toolName)
                 }
                 turn.toolStartedAt[toolCallID] = now
+                if toolName == "ask_user" {
+                    turn.inFlightAskUser[toolCallID] = (args?["question"] as? String) ?? ""
+                }
                 turn.toolTimeoutTasks[toolCallID]?.cancel()
                 let toolTimeoutSec = Self.fastCotToolNames.contains(toolName)
                     ? self.timeoutPolicy.cotToolTimeoutSeconds
@@ -1346,6 +1466,7 @@ actor PiRPCRuntime {
                 let isError = (json["isError"] as? Bool) == true
                 turn.toolTimeoutTasks.removeValue(forKey: toolCallID)?.cancel()
                 let startedAt = turn.toolStartedAt.removeValue(forKey: toolCallID)
+                turn.inFlightAskUser.removeValue(forKey: toolCallID)
                 let durationMs = Self.resolvedToolDurationMs(
                     rawDurationValue: json["durationMs"],
                     startedAt: startedAt,

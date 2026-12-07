@@ -5,6 +5,7 @@
 //  https://coteditor.com
 //
 
+import AppKit
 import Foundation
 import Observation
 
@@ -30,9 +31,18 @@ nonisolated struct ProactiveSignalSnapshot: Sendable {
     var weeklyFragments: [String] = []
     var hotNewsHeadlines: [String] = []
     var unreadPodcastTitles: [String] = []
-    var butlerTipText: String? = nil
+    /// Butler tip behind the proactive DM; carries the structured briefing card payload.
+    var butlerTip: ProactiveTipItem? = nil
     var butlerName: String = "曜"
     var todayChars: Int = 0
+}
+
+
+/// Workspace events that can make a proactive report due without waiting for the next polling tick.
+nonisolated enum ProactiveSignalKind: String, Sendable {
+    case documentSaved
+    case marketRefreshed
+    case harnessSettled
 }
 
 
@@ -136,7 +146,7 @@ nonisolated enum ProactiveDispatchPlanner {
         hasUsableAI: Bool = true
     ) -> String? {
         if botID == AIBotID.butler.rawValue {
-            guard let tip = signals.butlerTipText?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let tip = signals.butlerTip?.entryText.trimmingCharacters(in: .whitespacesAndNewlines),
                   !tip.isEmpty
             else { return nil }
             return tip
@@ -192,8 +202,13 @@ final class CotProactiveDispatchService {
     private let nowProvider: () -> Date
     
     @ObservationIgnored private var schedulerTask: Task<Void, Never>?
-    
-    
+    @ObservationIgnored private var signalTask: Task<Void, Never>?
+    @ObservationIgnored private var signalObservers: [any NSObjectProtocol] = []
+
+    /// Coalesces bursts of workspace events into a single tick; Do-Not-Disturb and cooldowns still gate delivery.
+    private static let signalDebounce: Duration = .milliseconds(1200)
+
+
     init(
         database: CotLocalDatabase = .shared,
         butler: CotButlerManager = .shared,
@@ -211,18 +226,23 @@ final class CotProactiveDispatchService {
     
     isolated deinit {
         self.schedulerTask?.cancel()
+        self.signalTask?.cancel()
+        for observer in self.signalObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
-    
-    
+
+
     func startBackgroundScheduler() {
         guard !CotLocalDatabase.isRunningUnitTests else { return }
         guard self.schedulerTask == nil else { return }
-        
+        self.installSignalObservers()
+
         self.schedulerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(90))
             guard !Task.isCancelled, let self else { return }
             _ = await self.tick(manual: false)
-            
+
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(900))
                 guard !Task.isCancelled else { break }
@@ -230,11 +250,50 @@ final class CotProactiveDispatchService {
             }
         }
     }
-    
-    
+
+
     func stop() {
         self.schedulerTask?.cancel()
         self.schedulerTask = nil
+        self.signalTask?.cancel()
+        self.signalTask = nil
+        for observer in self.signalObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        self.signalObservers.removeAll()
+    }
+
+
+    /// Schedules one debounced tick after a workspace event so a due report lands within seconds instead of minutes.
+    /// Every kind currently converges on the same tick; the kind stays so sources can be gated individually later.
+    func notifySignal(_ kind: ProactiveSignalKind) {
+        guard !self.signalObservers.isEmpty else { return }
+        self.signalTask?.cancel()
+        self.signalTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.signalDebounce)
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.tick(manual: false)
+        }
+    }
+
+
+    /// Subscribes to workspace events that can make a report due; safe to call more than once.
+    func installSignalObservers() {
+        guard self.signalObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let sources: [(name: Notification.Name, kind: ProactiveSignalKind)] = [
+            (Document.DidUpdateChangeMessage.name, .documentSaved),
+            (CotMarketService.watchlistQuotesDidRefreshNotification, .marketRefreshed),
+            (CotButlerManager.turnDidSettleNotification, .harnessSettled),
+        ]
+        for source in sources {
+            let kind = source.kind
+            self.signalObservers.append(center.addObserver(forName: source.name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.notifySignal(kind)
+                }
+            })
+        }
     }
     
     
@@ -319,7 +378,7 @@ final class CotProactiveDispatchService {
                 }
             }
             if candidate.id == AIBotID.butler.rawValue {
-                signals.butlerTipText = await self.resolveButlerTipText(now: now, signals: signals, manual: manual)
+                signals.butlerTip = await self.resolveButlerTip(now: now, signals: signals, manual: manual)
             }
             let effectiveLevel: BotProactiveLevel = manual ? .active : candidate.level
             if !CotLocalDatabase.isRunningUnitTests, self.database === CotLocalDatabase.shared {
@@ -346,9 +405,19 @@ final class CotProactiveDispatchService {
                 continue
             }
             let countsAsUnread = !ToolbarButlerBotButtonView.isAnyPanelVisible
+            var metadata = ButlerMessageMetadata()
+            if candidate.id == AIBotID.butler.rawValue, let tip = signals.butlerTip {
+                metadata.briefing = tip.briefing
+                if let sticker = self.resolveSticker(for: tip) {
+                    metadata.stickerID = sticker.id
+                    metadata.stickerURL = CotMediaSchemeHandler.stickerURLString(id: sticker.id)
+                    metadata.stickerCaption = sticker.searchableSummary
+                }
+            }
             _ = self.butler.receiveProactiveMessage(
                 fromBotID: candidate.id,
                 text: text,
+                metadata: metadata,
                 countsAsUnread: countsAsUnread
             )
             ledger = ProactiveDispatchPlanner.recordingSend(ledger, botID: candidate.id, now: now, calendar: calendar)
@@ -435,18 +504,18 @@ final class CotProactiveDispatchService {
             weeklyFragments: fragments,
             hotNewsHeadlines: headlines,
             unreadPodcastTitles: podcastTitles,
-            butlerTipText: nil,
+            butlerTip: nil,
             butlerName: butlerName.isEmpty ? "曜" : butlerName,
             todayChars: todayChars
         )
     }
     
     
-    private func resolveButlerTipText(
+    private func resolveButlerTip(
         now: Date,
         signals: ProactiveSignalSnapshot,
         manual: Bool
-    ) async -> String? {
+    ) async -> ProactiveTipItem? {
         let isShared = (self.database === CotLocalDatabase.shared)
         let journalSignals = ProactiveJournalSignals(
             butlerName: signals.butlerName,
@@ -463,19 +532,36 @@ final class CotProactiveDispatchService {
         if let tip = await self.journalService.recordProactiveNote(
             signals: journalSignals,
             now: now,
-            allowRemoteAI: false,
+            allowRemoteAI: !CotLocalDatabase.isRunningUnitTests,
             showFloatingTip: manual || self.journalService.tipsEnabled
         ) {
-            return tip.entryText
+            return tip
         }
         if manual {
-            let fresh = ProactiveJournalComposer.synthesizeNextTip(
+            return ProactiveJournalComposer.synthesizeNextTip(
                 signals: journalSignals,
                 seenKeys: [],
                 now: now
             )
-            return fresh?.entryText
         }
         return nil
+    }
+
+
+    /// Attaches a library sticker to the conversational check-in card only; strict semantic search keeps it relevant.
+    private func resolveSticker(for tip: ProactiveTipItem) -> StickerAsset? {
+        guard !CotLocalDatabase.isRunningUnitTests, self.database === CotLocalDatabase.shared else { return nil }
+        guard tip.dedupKey.hasPrefix("checkin:") else { return nil }
+        let query = [tip.briefing?.headline, tip.briefing?.body]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !query.isEmpty else { return nil }
+        return CotStickerLibraryStore.shared.searchRelevantForReply(
+            query: query,
+            mood: nil,
+            preferredCategories: [],
+            limit: 1
+        ).first
     }
 }

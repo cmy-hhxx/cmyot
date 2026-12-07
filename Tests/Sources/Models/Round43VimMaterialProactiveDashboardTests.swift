@@ -228,6 +228,7 @@ struct Round43VimMaterialProactiveDashboardTests {
             tip: firstTip,
             butlerName: "曜",
             arrowCenterX: placement.arrowCenterX,
+            onOpenHome: {},
             onOpenJournal: {},
             onDismiss: {},
             onHoverChanged: { _ in }

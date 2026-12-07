@@ -975,6 +975,15 @@ const IMSidebar = memo(function IMSidebar({
             >
               <span>{locale === "zh" ? "看板" : "Board"}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => onSelectSidebarTab("home")}
+              className={`flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
+                sidebarTab === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              <span>{locale === "zh" ? "主页" : "Home"}</span>
+            </button>
           </div>
 
           <button

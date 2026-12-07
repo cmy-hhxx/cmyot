@@ -33,6 +33,92 @@ nonisolated struct ButlerDocumentAttachment: Codable, Sendable, Equatable, Ident
 }
 
 
+/// One quote row inside a proactive briefing card.
+nonisolated struct ButlerBriefingQuote: Codable, Sendable, Equatable {
+
+    var name: String
+    var symbol: String
+    var price: String
+    var change: String
+    var isUp: Bool
+}
+
+
+/// One checklist line inside a proactive briefing card.
+nonisolated struct ButlerBriefingCheckItem: Codable, Sendable, Equatable {
+
+    var text: String
+    var isDone: Bool
+}
+
+
+/// Completion ratio rendered as a thin progress bar.
+nonisolated struct ButlerBriefingProgress: Codable, Sendable, Equatable {
+
+    var done: Int
+    var total: Int
+}
+
+
+/// A tappable action rendered under a proactive briefing card.
+nonisolated struct ButlerBriefingAction: Codable, Sendable, Equatable, Identifiable {
+
+    var id: String
+    var title: String
+    /// `"follow" | "later" | "done" | "open" | "board" | "report" | "note"`
+    var kind: String
+    var payload: String? = nil
+}
+
+
+/// Structured proactive briefing rendered as a rich card instead of flattened plain text.
+nonisolated struct ButlerBriefingPayload: Codable, Sendable, Equatable {
+    var category: String
+    var headline: String
+    var body: String
+    /// `"high" | "normal" | "low"`
+    var urgency: String? = nil
+    var sourceTitle: String? = nil
+    var sourceDocumentID: String? = nil
+    var quotes: [ButlerBriefingQuote] = []
+    var checklist: [ButlerBriefingCheckItem] = []
+    var progress: ButlerBriefingProgress? = nil
+    var actions: [ButlerBriefingAction] = []
+    var createdAtMs: Int = 0
+    /// Journal dedup key this card was synthesized from; used to persist triage state.
+    var dedupKey: String? = nil
+    /// Persisted triage outcome: `"done" | "later" | "followed"`.
+    var resolution: String? = nil
+}
+
+
+/// A blocking question raised by the `ask_user` tool, rendered as a Needs-you card.
+nonisolated struct ButlerNeedsYouPayload: Codable, Sendable, Equatable {
+
+    var requestID: String
+    var question: String
+    var options: [String] = []
+    /// `"select" | "input" | "confirm" | "editor"`
+    var method: String = "select"
+    var placeholder: String? = nil
+    var message: String? = nil
+    var createdAtMs: Int = 0
+    /// Live host state overlaid when the message payload is built: `"pending" | "answered" | "cancelled" | "expired"`.
+    var status: String? = nil
+    var answer: String? = nil
+}
+
+
+/// Live state of one Needs-you question, kept in memory because the blocking tool call dies with its daemon.
+nonisolated struct ButlerNeedsYouState: Equatable, Sendable {
+
+    var status: String
+    var answer: String?
+    /// Question text and options, kept so the home view can list pending questions.
+    var payload: ButlerNeedsYouPayload? = nil
+}
+
+
 /// Structured persisted metadata stored inside `ButlerChatMessage.actionsJSON`.
 ///
 /// Backward-compatible with legacy `[AppliedActionReceipt]` JSON arrays.
@@ -53,7 +139,9 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
     var stickerURL: String? = nil
     var stickerCaption: String? = nil
     var workReport: AutonomousWorkReportPayload? = nil
-    
+    var briefing: ButlerBriefingPayload? = nil
+    var needsYou: ButlerNeedsYouPayload? = nil
+
     init(
         receipts: [AppliedActionReceipt] = [],
         thinking: String? = nil,
@@ -70,7 +158,9 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
         stickerID: String? = nil,
         stickerURL: String? = nil,
         stickerCaption: String? = nil,
-        workReport: AutonomousWorkReportPayload? = nil
+        workReport: AutonomousWorkReportPayload? = nil,
+        briefing: ButlerBriefingPayload? = nil,
+        needsYou: ButlerNeedsYouPayload? = nil
     ) {
         self.receipts = receipts
         self.thinking = thinking
@@ -88,12 +178,14 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
         self.stickerURL = stickerURL
         self.stickerCaption = stickerCaption
         self.workReport = workReport
+        self.briefing = briefing
+        self.needsYou = needsYou
     }
-    
+
     enum CodingKeys: String, CodingKey {
         case receipts, thinking, thinkingDurationMs, steps, toolChips, quoteContext, followUps, errorMessage
         case attachedDocuments, delegatedBotID, delegatedBotName, delegatedModel
-        case stickerID, stickerURL, stickerCaption, workReport
+        case stickerID, stickerURL, stickerCaption, workReport, briefing, needsYou
     }
     
     init(from decoder: any Decoder) throws {
@@ -114,6 +206,8 @@ nonisolated struct ButlerMessageMetadata: Codable, Sendable, Equatable {
         self.stickerURL = try c.decodeIfPresent(String.self, forKey: .stickerURL)
         self.stickerCaption = try c.decodeIfPresent(String.self, forKey: .stickerCaption)
         self.workReport = try c.decodeIfPresent(AutonomousWorkReportPayload.self, forKey: .workReport)
+        self.briefing = try c.decodeIfPresent(ButlerBriefingPayload.self, forKey: .briefing)
+        self.needsYou = try c.decodeIfPresent(ButlerNeedsYouPayload.self, forKey: .needsYou)
     }
 }
 
@@ -127,6 +221,8 @@ final class CotButlerManager {
     static let shared = CotButlerManager()
     static let identityDidChangeNotification = Notification.Name("CotButlerManagerIdentityDidChange")
     static let openHubRequestedNotification = Notification.Name("CotButlerManagerOpenHubRequested")
+    /// Posted when a harness turn settles; lets the proactive dispatcher react to finished work immediately.
+    static let turnDidSettleNotification = Notification.Name("CotButlerManagerTurnDidSettle")
     
     var name: String {
         didSet {
@@ -178,6 +274,8 @@ final class CotButlerManager {
     @ObservationIgnored private(set) var streamingStatusLabel: String = ""
     private(set) var streamingStartedAt: Date?
     private(set) var lastErrorMessage: String?
+    /// Live state of Needs-you questions raised by `ask_user`, keyed by the Pi request id.
+    private(set) var needsYouStates: [String: ButlerNeedsYouState] = [:]
     @ObservationIgnored private var lastStreamPatchSentAt: Date = .distantPast
     
     /// Pending draft/quote handoff injected from Editor selection, Result Panel, or NEWS center.
@@ -2219,9 +2317,19 @@ final class CotButlerManager {
                 
             case .error(let msg):
                 self.lastErrorMessage = msg
-                
+
+            case .needsYou(let request):
+                let sessionID = self.streamingSessionID ?? self.activeSessionID
+                guard !sessionID.isEmpty else { break }
+                self.recordNeedsYouRequest(request, sessionID: sessionID)
+
+            case .needsYouClosed(let id):
+                if let state = self.needsYouStates[id], state.status == "pending" {
+                    self.needsYouStates[id] = ButlerNeedsYouState(status: "expired", answer: nil, payload: state.payload)
+                }
+
             case .settled:
-                break
+                NotificationCenter.default.post(name: Self.turnDidSettleNotification, object: self)
         }
     }
     
@@ -2270,8 +2378,80 @@ final class CotButlerManager {
     
     
     /// Posts a proactive daily report message from the Butler into the Butler DM session.
-    func postDailyReport(text: String) {
-        _ = self.receiveProactiveMessage(fromBotID: AIBotID.butler.rawValue, text: text)
+    func postDailyReport(text: String, briefing: ButlerBriefingPayload? = nil) {
+        _ = self.receiveProactiveMessage(
+            fromBotID: AIBotID.butler.rawValue,
+            text: text,
+            metadata: ButlerMessageMetadata(briefing: briefing)
+        )
+    }
+
+
+    // MARK: - Needs you (blocking `ask_user` questions)
+
+    /// Appends the question card into the session that raised it and records its live state.
+    func recordNeedsYouRequest(_ request: PiExtensionUIRequest, sessionID: String) {
+        let payload = ButlerNeedsYouPayload(
+            requestID: request.id,
+            question: request.question,
+            options: request.options,
+            method: request.method,
+            placeholder: request.placeholder,
+            message: request.message,
+            createdAtMs: Int(request.createdAtMs)
+        )
+        self.needsYouStates[request.id] = ButlerNeedsYouState(status: "pending", answer: nil, payload: payload)
+        let message = ButlerChatMessage(
+            id: UUID().uuidString,
+            sessionID: sessionID,
+            role: "assistant",
+            content: request.question,
+            actionsJSON: Self.encodeMetadata(ButlerMessageMetadata(needsYou: payload)),
+            createdAt: Date()
+        )
+        self.recordAssistantTurn(message, resolvedText: request.question, sessionID: sessionID)
+    }
+
+
+    /// Answers (or skips) a pending question. An undeliverable answer marks the card expired,
+    /// because the blocking tool call only lives as long as its Pi daemon.
+    func answerNeedsYou(requestID: String, value: String?, cancelled: Bool) async {
+        guard let state = self.needsYouStates[requestID], state.status == "pending" else { return }
+        let payload = state.payload
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let delivered = await PiRPCRuntime.shared.respondToExtensionUI(
+            requestID: requestID,
+            value: trimmed,
+            cancelled: cancelled || (trimmed?.isEmpty ?? true)
+        )
+        if !delivered {
+            self.needsYouStates[requestID] = ButlerNeedsYouState(status: "expired", answer: nil, payload: payload)
+            return
+        }
+        self.needsYouStates[requestID] = ButlerNeedsYouState(
+            status: cancelled ? "cancelled" : "answered",
+            answer: cancelled ? nil : trimmed,
+            payload: payload
+        )
+    }
+
+
+    /// Live state for a question card, used when building the WebUI payload.
+    func needsYouState(for requestID: String) -> ButlerNeedsYouState? {
+        self.needsYouStates[requestID]
+    }
+
+
+    /// Pending questions, newest first, for the Butler home view.
+    func pendingNeedsYouPayloads() -> [ButlerNeedsYouPayload] {
+        self.needsYouStates
+            .compactMap { _, state in
+                guard state.status == "pending", var payload = state.payload else { return nil }
+                payload.status = state.status
+                payload.answer = state.answer
+                return payload
+            }
+            .sorted { $0.createdAtMs > $1.createdAtMs }
     }
     
     
@@ -2709,7 +2889,9 @@ final class CotButlerManager {
            meta.stickerID == nil,
            meta.stickerURL == nil,
            meta.stickerCaption == nil,
-           meta.workReport == nil
+           meta.workReport == nil,
+           meta.briefing == nil,
+           meta.needsYou == nil
         {
             return (try? String(data: JSONEncoder().encode(meta.receipts), encoding: .utf8)) ?? "[]"
         }

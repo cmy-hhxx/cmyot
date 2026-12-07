@@ -195,6 +195,10 @@ final class ButlerToolbarTipBubbleController: NSObject {
             tip: tip,
             butlerName: CotButlerManager.shared.name,
             arrowCenterX: placement.arrowCenterX,
+            onOpenHome: { [weak self, weak anchor] in
+                self?.dismiss(animated: true)
+                self?.openButlerHome(preferredAnchor: anchor)
+            },
             onOpenJournal: { [weak self, weak hostWindow] in
                 self?.dismiss(animated: true)
                 self?.service.openTodayJournalWindow(preferredWindow: hostWindow)
@@ -399,6 +403,17 @@ final class ButlerToolbarTipBubbleController: NSObject {
     }
     
     
+    /// Reveals the Butler panel on its Home tab, falling back to a docked board when no toolbar anchor is live.
+    private func openButlerHome(preferredAnchor: ToolbarButlerBotButtonView?) {
+        if let anchor = preferredAnchor ?? self.resolveActiveAnchor() {
+            anchor.openFloatingHome()
+        } else {
+            _ = CotAgentCoordinator.shared.openBoard(.butler, splitRight: true)
+            BeautifulAgentWebController.requestButlerTab("home")
+        }
+    }
+    
+    
     private func scheduleAutoDismiss(seconds: Int) {
         self.autoDismissTask?.cancel()
         self.autoDismissTask = Task { @MainActor [weak self] in
@@ -417,6 +432,7 @@ struct ButlerToolbarSpeechBubbleView: View {
     let tip: ProactiveTipItem
     let butlerName: String
     let arrowCenterX: CGFloat
+    let onOpenHome: () -> Void
     let onOpenJournal: () -> Void
     let onDismiss: () -> Void
     let onHoverChanged: (Bool) -> Void
@@ -475,13 +491,24 @@ struct ButlerToolbarSpeechBubbleView: View {
             }
             
             HStack(spacing: 8) {
-                Button(action: self.onOpenJournal) {
-                    Text(AppLanguage.text("查看今日随记", en: "Open Journal"))
+                Button(action: self.onOpenHome) {
+                    Text(AppLanguage.text("打开主页", en: "Open Home"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
                         .frame(height: 24)
                         .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                
+                Button(action: self.onOpenJournal) {
+                    Text(AppLanguage.text("随记", en: "Journal"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
