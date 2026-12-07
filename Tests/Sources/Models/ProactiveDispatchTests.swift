@@ -866,4 +866,605 @@ struct ProactiveDispatchTests {
         #expect(await skipping.answers.first?.cancelled == true)
         #expect(butler.needsYouState(for: "handle-3")?.status == "answered")
     }
+
+
+    // MARK: - Bot Automations (schedules & triggers)
+
+
+    /// 2026-12-07 is a Monday, so weekday `2` in `Calendar`'s 1 = Sunday scheme.
+    private func makeAutomationDate(day: Int = 7, hour: Int, minute: Int) -> Date {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = 0
+        return Calendar.current.date(from: comps) ?? Date()
+    }
+
+
+    private func makeScheduleAutomation(
+        schedule: BotAutomationScheduleKind,
+        hour: Int = 9,
+        minute: Int = 0,
+        weekday: Int = 2,
+        cron: String = "",
+        botID: String = AIBotID.butler.rawValue
+    ) throws -> BotAutomationRecord {
+        try #require(BotAutomationPlanner.makeRecord(
+            botID: botID,
+            title: "例行巡检",
+            prompt: "看看工作区有什么要处理的",
+            trigger: .schedule,
+            schedule: schedule,
+            hour: hour,
+            minute: minute,
+            weekday: weekday,
+            cron: cron,
+            now: self.makeAutomationDate(hour: 8, minute: 0)
+        ))
+    }
+
+
+    @Test func automationScheduleSlotsFireOncePerSlot() throws {
+        let daily = try self.makeScheduleAutomation(schedule: .daily, hour: 9, minute: 0)
+        #expect(BotAutomationPlanner.isScheduleDue(daily, now: self.makeAutomationDate(hour: 9, minute: 0)))
+        #expect(BotAutomationPlanner.isScheduleDue(daily, now: self.makeAutomationDate(hour: 9, minute: 5)))
+        #expect(!BotAutomationPlanner.isScheduleDue(daily, now: self.makeAutomationDate(hour: 8, minute: 59)))
+
+        var ranDaily = daily
+        ranDaily.lastRunKey = "2026-12-07"
+        #expect(!BotAutomationPlanner.isScheduleDue(ranDaily, now: self.makeAutomationDate(hour: 9, minute: 5)))
+        #expect(BotAutomationPlanner.isScheduleDue(ranDaily, now: self.makeAutomationDate(day: 8, hour: 9, minute: 0)))
+
+        let hourly = try self.makeScheduleAutomation(schedule: .hourly, minute: 30)
+        #expect(!BotAutomationPlanner.isScheduleDue(hourly, now: self.makeAutomationDate(hour: 9, minute: 5)))
+        #expect(BotAutomationPlanner.isScheduleDue(hourly, now: self.makeAutomationDate(hour: 9, minute: 30)))
+        var ranHourly = hourly
+        ranHourly.lastRunKey = "2026-12-07T09"
+        #expect(!BotAutomationPlanner.isScheduleDue(ranHourly, now: self.makeAutomationDate(hour: 9, minute: 45)))
+        #expect(BotAutomationPlanner.isScheduleDue(ranHourly, now: self.makeAutomationDate(hour: 10, minute: 30)))
+
+        let weekdays = try self.makeScheduleAutomation(schedule: .weekdays, hour: 9, minute: 0)
+        #expect(BotAutomationPlanner.isScheduleDue(weekdays, now: self.makeAutomationDate(hour: 9, minute: 5)))
+        // 2026-12-12 is a Saturday.
+        #expect(!BotAutomationPlanner.isScheduleDue(weekdays, now: self.makeAutomationDate(day: 12, hour: 9, minute: 5)))
+
+        let weekly = try self.makeScheduleAutomation(schedule: .weekly, hour: 9, minute: 0, weekday: 2)
+        #expect(BotAutomationPlanner.isScheduleDue(weekly, now: self.makeAutomationDate(hour: 9, minute: 5)))
+        #expect(!BotAutomationPlanner.isScheduleDue(weekly, now: self.makeAutomationDate(day: 8, hour: 9, minute: 5)))
+
+        // An event-triggered automation never occupies a schedule slot.
+        let event = try #require(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.butler.rawValue,
+            title: "保存后复盘",
+            prompt: "看看刚保存的文档",
+            trigger: .event,
+            event: .documentSaved,
+            now: self.makeAutomationDate(hour: 8, minute: 0)
+        ))
+        #expect(!BotAutomationPlanner.isScheduleDue(event, now: self.makeAutomationDate(hour: 9, minute: 5)))
+    }
+
+
+    @Test func automationCronSpecParsesTheSupportedDialectOnly() throws {
+        let quarter = try #require(BotAutomationCronSpec.parse("*/15 * * * *"))
+        #expect(quarter.minutes == [0, 15, 30, 45])
+        #expect(quarter.hours.count == 24)
+
+        let morning = try #require(BotAutomationCronSpec.parse("0 9 * * *"))
+        #expect(morning.minutes == [0])
+        #expect(morning.hours == [9])
+        #expect(morning.matches(self.makeAutomationDate(hour: 9, minute: 0)))
+        #expect(!morning.matches(self.makeAutomationDate(hour: 9, minute: 1)))
+
+        let office = try #require(BotAutomationCronSpec.parse("0 9-18 * * *"))
+        #expect(office.hours == Set(9...18))
+        let twice = try #require(BotAutomationCronSpec.parse("0 9,18 * * *"))
+        #expect(twice.hours == [9, 18])
+
+        // A wider dialect (day-of-month / month / day-of-week) stays unsupported instead of firing on wrong days.
+        #expect(BotAutomationCronSpec.parse("0 9 * * 1") == nil)
+        #expect(BotAutomationCronSpec.parse("0 9 1 * *") == nil)
+        #expect(BotAutomationCronSpec.parse("0 9") == nil)
+        #expect(BotAutomationCronSpec.parse("60 9 * * *") == nil)
+        #expect(BotAutomationCronSpec.parse("0 24 * * *") == nil)
+        #expect(BotAutomationCronSpec.parse("*/0 * * * *") == nil)
+        #expect(BotAutomationCronSpec.parse("") == nil)
+
+        let cronAutomation = try self.makeScheduleAutomation(schedule: .cron, cron: "0 9 * * *")
+        #expect(BotAutomationPlanner.isScheduleDue(cronAutomation, now: self.makeAutomationDate(hour: 9, minute: 0)))
+        // A poll that lands a few seconds into the next minute still catches the slot it just passed.
+        #expect(BotAutomationPlanner.isScheduleDue(
+            cronAutomation,
+            now: self.makeAutomationDate(hour: 9, minute: 0).addingTimeInterval(20)
+        ))
+        #expect(!BotAutomationPlanner.isScheduleDue(cronAutomation, now: self.makeAutomationDate(hour: 10, minute: 0)))
+    }
+
+
+    @Test func automationEventMatchingCooldownAndValidation() throws {
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let saved = try #require(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.weeklyReport.rawValue,
+            title: "保存后复盘",
+            prompt: "看看刚保存的文档",
+            trigger: .event,
+            event: .documentSaved,
+            now: now
+        ))
+        #expect(BotAutomationPlanner.matchesEvent(saved, kind: .documentSaved))
+        #expect(!BotAutomationPlanner.matchesEvent(saved, kind: .marketRefreshed))
+        #expect(!BotAutomationPlanner.matchesEvent(try self.makeScheduleAutomation(schedule: .daily), kind: .documentSaved))
+
+        #expect(BotAutomationPlanner.isEventCooledDown(saved, now: now))
+        var ran = saved
+        ran.lastRunAt = now
+        #expect(!BotAutomationPlanner.isEventCooledDown(ran, now: now.addingTimeInterval(60)))
+        #expect(BotAutomationPlanner.isEventCooledDown(ran, now: now.addingTimeInterval(600)))
+
+        // A request that cannot be honored is rejected instead of stored.
+        #expect(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.butler.rawValue, title: "缺事件", prompt: "跑一轮", trigger: .event, now: now
+        ) == nil)
+        #expect(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.butler.rawValue, title: "坏 cron", prompt: "跑一轮",
+            trigger: .schedule, schedule: .cron, cron: "每天九点", now: now
+        ) == nil)
+        #expect(BotAutomationPlanner.makeRecord(
+            botID: "  ", title: "空 bot", prompt: "跑一轮", trigger: .schedule, now: now
+        ) == nil)
+        #expect(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.butler.rawValue, title: " ", prompt: "跑一轮", trigger: .schedule, now: now
+        ) == nil)
+        #expect(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.butler.rawValue, title: "空任务", prompt: "\n", trigger: .schedule, now: now
+        ) == nil)
+
+        // Out-of-range clock fields are clamped rather than stored verbatim.
+        let clamped = try #require(BotAutomationPlanner.makeRecord(
+            botID: AIBotID.butler.rawValue, title: "越界", prompt: "跑一轮",
+            trigger: .schedule, schedule: .weekly, hour: 99, minute: -5, weekday: 42, now: now
+        ))
+        #expect(clamped.hour == 23)
+        #expect(clamped.minute == 0)
+        #expect(clamped.weekday == 7)
+    }
+
+
+    @Test func automationGatesBlockPausedDNDDisabledBusyAndFrequency() throws {
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let record = try self.makeScheduleAutomation(schedule: .daily, hour: 9, minute: 0)
+        let settings = ProactiveDispatchSettings()
+        let ledger = ProactiveCooldownLedger()
+
+        func reason(
+            _ target: BotAutomationRecord,
+            settings: ProactiveDispatchSettings,
+            isBotEnabled: Bool,
+            isBusy: Bool,
+            level: BotProactiveLevel,
+            ledger: ProactiveCooldownLedger,
+            now: Date
+        ) -> BotAutomationBlockReason? {
+            BotAutomationPlanner.blockReason(
+                record: target,
+                now: now,
+                settings: settings,
+                isBotEnabled: isBotEnabled,
+                isBusy: isBusy,
+                level: level,
+                ledger: ledger
+            )
+        }
+
+        #expect(reason(
+            record, settings: settings, isBotEnabled: true, isBusy: false, level: .active, ledger: ledger, now: now
+        ) == nil)
+
+        var paused = record
+        paused.isPaused = true
+        #expect(reason(
+            paused, settings: settings, isBotEnabled: true, isBusy: false, level: .active, ledger: ledger, now: now
+        ) == .paused)
+
+        var disabled = settings
+        disabled.enabled = false
+        #expect(reason(
+            record, settings: disabled, isBotEnabled: true, isBusy: false, level: .active, ledger: ledger, now: now
+        ) == .proactiveDisabled)
+
+        // Do-Not-Disturb is never bypassed, not even for a due schedule.
+        #expect(reason(
+            record, settings: settings, isBotEnabled: true, isBusy: false, level: .active, ledger: ledger,
+            now: self.makeAutomationDate(hour: 23, minute: 30)
+        ) == .doNotDisturb)
+        #expect(reason(
+            record, settings: settings, isBotEnabled: true, isBusy: false, level: .active, ledger: ledger,
+            now: self.makeAutomationDate(hour: 3, minute: 0)
+        ) == .doNotDisturb)
+
+        #expect(reason(
+            record, settings: settings, isBotEnabled: false, isBusy: false, level: .active, ledger: ledger, now: now
+        ) == .botDisabled)
+        #expect(reason(
+            record, settings: settings, isBotEnabled: true, isBusy: true, level: .active, ledger: ledger, now: now
+        ) == .busy)
+
+        // A bot that already sent its proactive budget cannot spend it again on an automation.
+        let spent = ProactiveDispatchPlanner.recordingSend(ledger, botID: AIBotID.butler.rawValue, now: now)
+        #expect(reason(
+            record, settings: settings, isBotEnabled: true, isBusy: false, level: .restrained, ledger: spent, now: now
+        ) == .frequency)
+        #expect(reason(
+            record, settings: settings, isBotEnabled: true, isBusy: false, level: .off, ledger: ledger, now: now
+        ) == .frequency)
+
+        // Hierarchy: only the Chief Butler and the Weekly Report Bot may reach the user.
+        #expect(BotAutomationPlanner.canMessageUserDirectly(botID: AIBotID.butler.rawValue))
+        #expect(BotAutomationPlanner.canMessageUserDirectly(botID: AIBotID.weeklyReport.rawValue))
+        #expect(!BotAutomationPlanner.canMessageUserDirectly(botID: AIBotID.organizeAndMerge.rawValue))
+        #expect(!BotAutomationPlanner.canMessageUserDirectly(botID: "custom-bot"))
+
+        // A board-only round never interrupts, so it neither spends nor is blocked by the proactive budget.
+        let subordinate = try self.makeScheduleAutomation(
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            botID: AIBotID.organizeAndMerge.rawValue
+        )
+        #expect(reason(
+            subordinate, settings: settings, isBotEnabled: true, isBusy: false, level: .off, ledger: spent, now: now
+        ) == nil)
+    }
+
+
+    @Test func automationCRUDPersistsAcrossServiceInstances() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsCRUD-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "automations.sqlite3"))
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: CotButlerManager(database: db),
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        #expect(service.automations.isEmpty)
+
+        let created = try #require(service.create(
+            botID: AIBotID.weeklyReport.rawValue,
+            title: "周报素材巡检",
+            prompt: "把本周片段整理成草稿",
+            trigger: .schedule,
+            schedule: .weekdays,
+            hour: 18,
+            minute: 30,
+            now: now
+        ))
+        #expect(service.automations.map(\.id) == [created.id])
+        #expect(!created.isPaused)
+
+        // A second instance over the same database sees the same row, so pausing survives a relaunch.
+        let reloaded = BotAutomationService(
+            database: db,
+            butler: CotButlerManager(database: db),
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        #expect(reloaded.automations.first?.title == "周报素材巡检")
+        #expect(reloaded.automations.first?.scheduleKind == BotAutomationScheduleKind.weekdays.rawValue)
+        #expect(reloaded.automations.first?.hour == 18)
+        #expect(reloaded.automations.first?.minute == 30)
+
+        #expect(service.setPaused(true, id: created.id))
+        reloaded.reload()
+        #expect(reloaded.automations.first?.isPaused == true)
+        #expect(service.setPaused(false, id: created.id))
+        reloaded.reload()
+        #expect(reloaded.automations.first?.isPaused == false)
+
+        #expect(!service.setPaused(true, id: "missing"))
+        #expect(!service.delete(id: "missing"))
+        #expect(service.delete(id: created.id))
+        #expect(service.automations.isEmpty)
+        #expect(db.fetchBotAutomations().isEmpty)
+    }
+
+
+    @Test func butlerAutomationDeliversIntoItsSessionAndSharesTheProactiveBudget() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsButler-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "butler-automation.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: butler,
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        service.turnRunner = { _ in "已巡检完毕，没有待办。" }
+
+        let first = try #require(service.create(
+            botID: AIBotID.butler.rawValue,
+            title: "下午巡检",
+            prompt: "看看工作区",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: now
+        ))
+        let second = try #require(service.create(
+            botID: AIBotID.butler.rawValue,
+            title: "第二次巡检",
+            prompt: "再看看工作区",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: now
+        ))
+
+        #expect(await service.runDue(now: now) == [first.id])
+        let dm = butler.sessions.first(where: { $0.botID == AIBotID.butler.rawValue })
+        #expect(dm != nil)
+        #expect(db.fetchButlerMessages(sessionID: dm?.id ?? "").last?.content == "已巡检完毕，没有待办。")
+
+        // The slot is spent, and the shared ledger no longer allows another proactive message today.
+        #expect(await service.runDue(now: now) == [])
+        #expect(service.automations.first(where: { $0.id == first.id })?.runCount == 1)
+        #expect(service.automations.first(where: { $0.id == second.id })?.runCount == 0)
+        #expect(!ProactiveDispatchPlanner.canSend(
+            botID: AIBotID.butler.rawValue,
+            level: .restrained,
+            ledger: ProactiveDispatchPlanner.decodeLedger(
+                db.string(forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
+            ),
+            now: now
+        ))
+    }
+
+
+    @Test func subordinateAutomationRunsWithoutOpeningADirectMessage() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsHierarchy-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "hierarchy-automation.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: butler,
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        service.turnRunner = { _ in "归档了 3 篇未分类文档。" }
+
+        let created = try #require(service.create(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "归档巡检",
+            prompt: "把未分类文档归档",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: now
+        ))
+
+        #expect(await service.runDue(now: now) == [created.id])
+        // Logged on the Bot board, but never pushed into the user's inbox.
+        let board = db.fetchRecentAutonomousTasks(limit: 10)
+        #expect(board.contains { $0.botID == AIBotID.organizeAndMerge.rawValue && $0.missionKey == "automation" })
+        #expect(!butler.sessions.contains { $0.botID == AIBotID.organizeAndMerge.rawValue })
+        // The butler's own DM session exists from launch, so "no interruption" means no message landed in it.
+        #expect(butler.sessions.allSatisfy { db.fetchButlerMessages(sessionID: $0.id).isEmpty })
+    }
+
+
+    @Test func automationRunStopsForDoNotDisturbPauseAndGlobalSwitch() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsGates-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "gates-automation.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let daytime = self.makeAutomationDate(hour: 15, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: butler,
+            botStore: AIBotStore(database: db),
+            now: { daytime }
+        )
+        service.turnRunner = { _ in "已完成。" }
+
+        let created = try #require(service.create(
+            botID: AIBotID.butler.rawValue,
+            title: "全天巡检",
+            prompt: "看看工作区",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: daytime
+        ))
+
+        // The butler's DM session exists from launch, so "nothing was delivered" is measured by its messages.
+        func deliveredMessages() -> Int {
+            butler.sessions.reduce(0) { $0 + db.fetchButlerMessages(sessionID: $1.id).count }
+        }
+
+        // Do-Not-Disturb: the same due slot at 23:30 must not run.
+        #expect(await service.runDue(now: self.makeAutomationDate(hour: 23, minute: 30)).isEmpty)
+        #expect(deliveredMessages() == 0)
+
+        // Paused: nothing runs even though the slot is due.
+        #expect(service.setPaused(true, id: created.id))
+        #expect(await service.runDue(now: daytime).isEmpty)
+        #expect(deliveredMessages() == 0)
+
+        // Resumed, but the global proactive switch is off.
+        #expect(service.setPaused(false, id: created.id))
+        db.set("false", forKey: CotLocalDatabase.ConfigKey.proactiveMessagingEnabled)
+        #expect(await service.runDue(now: daytime).isEmpty)
+        #expect(deliveredMessages() == 0)
+
+        // Switch back on: the round finally runs.
+        db.set("true", forKey: CotLocalDatabase.ConfigKey.proactiveMessagingEnabled)
+        #expect(await service.runDue(now: daytime) == [created.id])
+        #expect(deliveredMessages() == 1)
+    }
+
+
+    @Test func automationEventRoundRunsOncePerCooldownWindow() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsEvent-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "event-automation.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: butler,
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        service.turnRunner = { _ in "文档已复盘。" }
+
+        let created = try #require(service.create(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "保存后复盘",
+            prompt: "看看刚保存的文档",
+            trigger: .event,
+            event: .documentSaved,
+            now: now
+        ))
+
+        #expect(await service.runEvent(.documentSaved, now: now) == [created.id])
+        // A burst of saves inside the cooldown window must not run again.
+        #expect(await service.runEvent(.documentSaved, now: now.addingTimeInterval(30)).isEmpty)
+        // An unrelated signal never triggers it.
+        #expect(await service.runEvent(.marketRefreshed, now: now.addingTimeInterval(700)).isEmpty)
+        // Past the cooldown the next save runs another round.
+        #expect(await service.runEvent(.documentSaved, now: now.addingTimeInterval(700)) == [created.id])
+        #expect(service.automations.first?.runCount == 2)
+    }
+
+
+    @Test func homeAutomationPayloadRoundTripsAndStaysAbsentWhenEmpty() throws {
+        func makePayload(_ automations: [BeautifulAgentHomeAutomationPayload]?) -> BeautifulAgentHostStatePayload {
+            BeautifulAgentHostStatePayload(
+                mode: "butler",
+                isDark: false,
+                locale: "zh",
+                botName: "曜",
+                botNickname: "总管",
+                botAvatarDataURL: nil,
+                piAvailable: false,
+                piStatusLabel: nil,
+                isPinnedPanel: nil,
+                isDockedPane: nil,
+                showSidebar: true,
+                homeNeedsYou: nil,
+                homeHistory: nil,
+                homeAutomations: automations,
+                sessions: [],
+                activeSessionID: "",
+                messages: [],
+                isStreaming: false,
+                streamingStatusLabel: nil,
+                errorMessage: nil,
+                placeholder: "",
+                greetingName: nil,
+                greetingSubtitle: nil,
+                articleTitle: nil,
+                articleSource: nil,
+                quotedExcerpt: nil,
+                availableModels: [],
+                selectedModelID: "",
+                selectedModelTitle: "",
+                effort: nil,
+                suggestions: [],
+                contextSources: [],
+                slashCommands: []
+            )
+        }
+
+        // No automation: the column stays absent instead of rendering an empty box.
+        let empty = try #require(String(data: JSONEncoder().encode(makePayload(nil)), encoding: .utf8))
+        #expect(!empty.contains("homeAutomations"))
+        #expect(try JSONDecoder().decode(BeautifulAgentHostStatePayload.self, from: Data(empty.utf8)).homeAutomations == nil)
+
+        let row = BeautifulAgentHomeAutomationPayload(
+            id: "auto-1",
+            botID: AIBotID.butler.rawValue,
+            botName: "曜",
+            title: "下午巡检",
+            when: BotAutomationPlanner.triggerLabel(
+                for: try self.makeScheduleAutomation(schedule: .daily, hour: 9, minute: 0)
+            ),
+            isPaused: false,
+            runCount: 3,
+            lastRunAtMs: 1_700_000_000_000
+        )
+        let filled = try #require(String(data: JSONEncoder().encode(makePayload([row])), encoding: .utf8))
+        let decoded = try JSONDecoder().decode(BeautifulAgentHostStatePayload.self, from: Data(filled.utf8))
+        #expect(decoded.homeAutomations == [row])
+    }
+
+
+    @Test func automationMetadataStaysBackwardCompatible() {
+        // Automation rounds deliver plain text, so the persisted metadata keeps decoding both shapes.
+        #expect(CotButlerManager.decodeMetadata(from: CotButlerManager.encodeMetadata(ButlerMessageMetadata())).receipts.isEmpty)
+        #expect(CotButlerManager.decodeMetadata(from: "[]").briefing == nil)
+        #expect(CotButlerManager.decodeMetadata(from: "[]").needsYou == nil)
+        let legacy = CotButlerManager.encodeMetadata(ButlerMessageMetadata(
+            receipts: [AppliedActionReceipt(symbolName: "doc.text", summary: "新建文档")]
+        ))
+        #expect(CotButlerManager.decodeMetadata(from: legacy).receipts.count == 1)
+    }
+
+
+    @Test func webUIBundleShipsTheAutomationColumnAndKeepsForbiddenItemsOut() {
+        let webHTML = BeautifulAgentUIBundle.htmlDocument()
+        #expect(webHTML.contains("homeAutomations"))
+        #expect(webHTML.contains("自动化"))
+        #expect(webHTML.contains("Automations"))
+
+        // Hard bundle constraints must survive the rebuild.
+        #expect(!webHTML.contains("dismissProactiveCard"))
+        #expect(!webHTML.contains("已连接 Pi 内核"))
+        #expect(!webHTML.contains("M12 2l2.4 7.2"))
+        for emoji in ["✨", "🚀", "🎉", "🤖"] {
+            #expect(!webHTML.contains(emoji))
+        }
+        #expect(webHTML.contains("requestAnimationFrame"))
+        #expect(webHTML.contains("backgroundWorkers"))
+        #expect(webHTML.contains("showEffort:!1"))
+    }
+
+
+    @Test func generatedPiExtensionExposesAutomationActionsOnTheExistingTool() {
+        let source = PiCotToolsExtension.source
+        // No new tool was introduced, so the two tool-name lists stay in sync by construction.
+        #expect(PiCotToolsExtension.toolNames.contains("editor_action"))
+        for action in ["create_automation", "pause_automation", "resume_automation", "delete_automation"] {
+            #expect(source.contains(action))
+        }
+        #expect(source.contains("documentSaved"))
+        #expect(source.contains("*/15 * * * *"))
+    }
 }

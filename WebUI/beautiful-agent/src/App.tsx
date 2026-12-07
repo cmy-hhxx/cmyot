@@ -1356,6 +1356,7 @@ export default function App() {
             needsYou={state.homeNeedsYou ?? []}
             inProgress={(state.botActivities ?? []).filter((bot) => bot.status === "working")}
             history={state.homeHistory ?? []}
+            automations={state.homeAutomations ?? []}
             locale={state.locale}
           />
         ) : !isNews && mainView === "board" ? (

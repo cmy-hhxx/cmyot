@@ -211,6 +211,7 @@ extension Logger {
         CotProactiveDispatchService.shared.startBackgroundScheduler()
         ButlerDailyReportService.shared.startBackgroundScheduler()
         BotMemoryTidyService.shared.startBackgroundScheduler()
+        BotAutomationService.shared.startBackgroundScheduler()
         AppIconManager.shared.applySavedAppIconOnLaunch()
         
         if !CotLocalDatabase.isRunningUnitTests {

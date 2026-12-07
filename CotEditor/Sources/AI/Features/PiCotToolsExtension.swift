@@ -1203,11 +1203,11 @@ export default function (pi: ExtensionAPI) {
     name: "editor_action",
     label: "执行编辑器操作",
     description:
-      "向 CotEditor 发送即时操作指令：打开/切换看盘(market)/播客(podcast)/资讯(news)/总管(butler)看板、新建文档(open_document)、向当前编辑器插入文本(insert_to_editor)、加减自选股(watch_stock/unwatch_stock)、写入或删除长期记忆(upsert_memory/delete_memory)、改名(rename_butler)、调整 Bot 人设(update_bot/update_global_persona)、关注信息源/博主(follow_feed/follow_creator)。",
+      "向 CotEditor 发送即时操作指令：打开/切换看盘(market)/播客(podcast)/资讯(news)/总管(butler)看板、新建文档(open_document)、向当前编辑器插入文本(insert_to_editor)、加减自选股(watch_stock/unwatch_stock)、写入或删除长期记忆(upsert_memory/delete_memory)、改名(rename_butler)、调整 Bot 人设(update_bot/update_global_persona)、关注信息源/博主(follow_feed/follow_creator)、创建/暂停/恢复/删除自动化(create_automation/pause_automation/resume_automation/delete_automation)。",
     parameters: Type.Object({
       type: Type.String({
         description:
-          "动作类型：open_board | convert_tab | open_document | insert_to_editor | watch_stock | unwatch_stock | upsert_memory | delete_memory | rename_butler | update_bot | update_global_persona | play_podcast | follow_feed | follow_creator",
+          "动作类型：open_board | convert_tab | open_document | insert_to_editor | watch_stock | unwatch_stock | upsert_memory | delete_memory | rename_butler | update_bot | update_global_persona | play_podcast | follow_feed | follow_creator | create_automation | pause_automation | resume_automation | delete_automation",
       }),
       board: Type.Optional(Type.String({ description: "看板类型：market | podcast | news | butler | document" })),
       query: Type.Optional(Type.String({ description: "标的/搜索词（如 三安光电、NVDA）" })),
@@ -1237,6 +1237,12 @@ export default function (pi: ExtensionAPI) {
       handle: Type.Optional(Type.String({ description: "创作者 handle" })),
       displayName: Type.Optional(Type.String({ description: "创作者名称" })),
       why: Type.Optional(Type.String({ description: "关注原因" })),
+      schedule: Type.Optional(Type.String({ description: "自动化周期：hourly | daily | weekdays | weekly | cron（缺省 daily）" })),
+      hour: Type.Optional(Type.Number({ description: "自动化小时 0-23" })),
+      minute: Type.Optional(Type.Number({ description: "自动化分钟 0-59" })),
+      weekday: Type.Optional(Type.Number({ description: "自动化星期 1=周日 … 7=周六" })),
+      cron: Type.Optional(Type.String({ description: "cron 表达式：分 时 * * *，如 */15 * * * *" })),
+      event: Type.Optional(Type.String({ description: "事件触发：documentSaved | marketRefreshed | harnessSettled" })),
     }),
     async execute(_id, params, signal) {
       const actionType = String(params.type || "").trim();

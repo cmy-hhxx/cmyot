@@ -831,6 +831,7 @@ struct ButlerCommandHubView: View {
     @State private var userProfile = UserProfileManager.shared
     @State private var proactiveEngine = CotButlerProactiveEngine.shared
     @State private var meetingRoom = ButlerMeetingRoomManager.shared
+    @State private var automationService = BotAutomationService.shared
     @State private var stickerStore = CotStickerLibraryStore.shared
     @State private var mediaLibrary = UserMediaLibraryStore.shared
     @State private var studioPalette = StudioPaletteManager.shared
@@ -1201,6 +1202,21 @@ struct ButlerCommandHubView: View {
         let _ = self.stickerStore.revision
         let _ = self.botStore.customBotsRevision
         let _ = self.botStore.avatarRevision
+        let _ = self.automationService.revision
+        let homeAutomations: [BeautifulAgentHomeAutomationPayload] = self.automationService.automations
+            .prefix(12)
+            .map {
+                BeautifulAgentHomeAutomationPayload(
+                    id: $0.id,
+                    botID: $0.botID,
+                    botName: self.botStore.unifiedBot(id: $0.botID)?.name ?? $0.botID,
+                    title: $0.title,
+                    when: BotAutomationPlanner.triggerLabel(for: $0),
+                    isPaused: $0.isPaused,
+                    runCount: $0.runCount,
+                    lastRunAtMs: $0.lastRunAt.map { Int($0.timeIntervalSince1970 * 1000) }
+                )
+            }
         let avatarRev = self.botStore.avatarRevision &+ self.botStore.customBotsRevision
         let rawUserHash = (self.userProfile.activeProfile.avatarData?.hashValue ?? 0)
             ^ self.userProfile.activeProfile.id.hashValue
@@ -1288,6 +1304,7 @@ struct ButlerCommandHubView: View {
             showSidebar: true,
             homeNeedsYou: homeNeedsYou.isEmpty ? nil : homeNeedsYou,
             homeHistory: homeHistory.isEmpty ? nil : homeHistory,
+            homeAutomations: homeAutomations.isEmpty ? nil : homeAutomations,
             sessions: sessions,
             activeSessionID: self.butler.activeSessionID,
             messages: payloadMessages,

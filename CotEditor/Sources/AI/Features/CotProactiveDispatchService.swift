@@ -185,6 +185,38 @@ nonisolated enum ProactiveDispatchPlanner {
         }
         return nil
     }
+    
+    
+    /// Parses the persisted proactive switches; every consumer (dispatcher, automations) reads the same rules.
+    static func settings(enabledRaw: String, dndRaw: String, startRaw: String, endRaw: String) -> ProactiveDispatchSettings {
+        let enabled = enabledRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let dnd = dndRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ProactiveDispatchSettings(
+            enabled: enabled != "false" && enabled != "0",
+            dndEnabled: dnd != "false" && dnd != "0",
+            dndStartHour: Int(startRaw) ?? 23,
+            dndEndHour: Int(endRaw) ?? 8
+        )
+    }
+    
+    
+    /// Decodes the persisted cooldown ledger; an unreadable payload resets to an empty ledger.
+    static func decodeLedger(_ raw: String) -> ProactiveCooldownLedger {
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ProactiveCooldownLedger.self, from: data)
+        else {
+            return ProactiveCooldownLedger()
+        }
+        return decoded
+    }
+    
+    
+    /// Encodes the cooldown ledger for `proactive.cooldownStateJSON`.
+    static func encodeLedger(_ ledger: ProactiveCooldownLedger) -> String? {
+        guard let data = try? JSONEncoder().encode(ledger) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
 }
 
 
@@ -298,39 +330,24 @@ final class CotProactiveDispatchService {
     
     
     func loadSettings() -> ProactiveDispatchSettings {
-        let enabledRaw = self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveMessagingEnabled, default: "true")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let dndRaw = self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndEnabled, default: "true")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let startRaw = self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndStartHour, default: "23")
-        let endRaw = self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndEndHour, default: "8")
-        return ProactiveDispatchSettings(
-            enabled: enabledRaw != "false" && enabledRaw != "0",
-            dndEnabled: dndRaw != "false" && dndRaw != "0",
-            dndStartHour: Int(startRaw) ?? 23,
-            dndEndHour: Int(endRaw) ?? 8
+        ProactiveDispatchPlanner.settings(
+            enabledRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveMessagingEnabled, default: "true"),
+            dndRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndEnabled, default: "true"),
+            startRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndStartHour, default: "23"),
+            endRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndEndHour, default: "8")
         )
     }
     
     
     func loadLedger() -> ProactiveCooldownLedger {
-        let raw = self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
-        guard !raw.isEmpty,
-              let data = raw.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(ProactiveCooldownLedger.self, from: data)
-        else {
-            return ProactiveCooldownLedger()
-        }
-        return decoded
+        ProactiveDispatchPlanner.decodeLedger(
+            self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
+        )
     }
     
     
     func saveLedger(_ ledger: ProactiveCooldownLedger) {
-        guard let data = try? JSONEncoder().encode(ledger),
-              let json = String(data: data, encoding: .utf8)
-        else { return }
+        guard let json = ProactiveDispatchPlanner.encodeLedger(ledger) else { return }
         self.database.set(json, forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
     }
     
@@ -563,5 +580,726 @@ final class CotProactiveDispatchService {
             preferredCategories: [],
             limit: 1
         ).first
+    }
+}
+
+
+// MARK: - Bot Automations (schedules & triggers)
+
+
+/// What makes an automation fire.
+nonisolated enum BotAutomationTriggerKind: String, Sendable, CaseIterable {
+    case schedule
+    case event
+}
+
+
+/// Recurrence of a time-based automation; `cron` reads `BotAutomationRecord.cron`.
+nonisolated enum BotAutomationScheduleKind: String, Sendable, CaseIterable {
+    case hourly
+    case daily
+    case weekdays
+    case weekly
+    case cron
+}
+
+
+/// Why an automation round must not run right now.
+nonisolated enum BotAutomationBlockReason: String, Sendable {
+    case paused
+    case proactiveDisabled
+    case doNotDisturb
+    case botDisabled
+    case busy
+    case frequency
+}
+
+
+/// Minimal cron field set (`minute hour * * *`) with `*`, numbers, comma lists, `a-b` ranges and `*/n` steps.
+nonisolated struct BotAutomationCronSpec: Equatable, Sendable {
+
+    var minutes: Set<Int>
+    var hours: Set<Int>
+
+
+    static func parse(_ raw: String) -> BotAutomationCronSpec? {
+        let fields = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard fields.count == 5 else { return nil }
+        // Day-of-month, month and day-of-week stay `*`: a wider dialect would fire on days nobody scheduled.
+        guard fields[2] == "*", fields[3] == "*", fields[4] == "*" else { return nil }
+        guard let minutes = Self.parseField(fields[0], range: 0...59),
+              let hours = Self.parseField(fields[1], range: 0...23)
+        else { return nil }
+        return BotAutomationCronSpec(minutes: minutes, hours: hours)
+    }
+
+
+    func matches(_ date: Date, calendar: Calendar = .current) -> Bool {
+        self.minutes.contains(calendar.component(.minute, from: date))
+            && self.hours.contains(calendar.component(.hour, from: date))
+    }
+
+
+    private static func parseField(_ raw: String, range: ClosedRange<Int>) -> Set<Int>? {
+        guard !raw.isEmpty else { return nil }
+        var values: Set<Int> = []
+        for part in raw.split(separator: ",") {
+            let piece = part.trimmingCharacters(in: .whitespaces)
+            guard !piece.isEmpty else { return nil }
+            var step = 1
+            var body = piece
+            if let slash = piece.firstIndex(of: "/") {
+                let stepRaw = String(piece[piece.index(after: slash)...])
+                body = String(piece[..<slash])
+                guard let parsed = Int(stepRaw), parsed >= 1 else { return nil }
+                step = parsed
+            }
+            let bounds: ClosedRange<Int>
+            if body == "*" {
+                bounds = range
+            } else if let dash = body.firstIndex(of: "-") {
+                guard let lower = Int(body[..<dash]),
+                      let upper = Int(body[body.index(after: dash)...]),
+                      range.contains(lower), range.contains(upper), lower <= upper
+                else { return nil }
+                bounds = lower...upper
+            } else {
+                guard let value = Int(body), range.contains(value) else { return nil }
+                bounds = value...value
+            }
+            for value in stride(from: bounds.lowerBound, through: bounds.upperBound, by: step) {
+                values.insert(value)
+            }
+        }
+        return values.isEmpty ? nil : values
+    }
+}
+
+
+/// Pure deterministic rules deciding when an automation is due and whether it may run at all.
+nonisolated enum BotAutomationPlanner {
+
+    /// Minimum gap between two event-triggered rounds of the same automation.
+    static let eventMinInterval: TimeInterval = 600
+
+
+    /// Social hierarchy: only the Chief Butler and the Weekly Report Bot may reach the user directly.
+    static func canMessageUserDirectly(botID: String) -> Bool {
+        botID == AIBotID.butler.rawValue || botID == AIBotID.weeklyReport.rawValue
+    }
+
+
+    /// Builds a validated record; `nil` when the request cannot be honored.
+    static func makeRecord(
+        id: String = UUID().uuidString,
+        botID: String,
+        title: String,
+        prompt: String,
+        trigger: BotAutomationTriggerKind,
+        schedule: BotAutomationScheduleKind = .daily,
+        hour: Int = 9,
+        minute: Int = 0,
+        weekday: Int = 2,
+        cron: String = "",
+        event: ProactiveSignalKind? = nil,
+        now: Date = Date()
+    ) -> BotAutomationRecord? {
+        let cleanBot = botID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBot.isEmpty, !cleanTitle.isEmpty, !cleanPrompt.isEmpty else { return nil }
+        let cleanCron = cron.trimmingCharacters(in: .whitespacesAndNewlines)
+        var eventKind = ""
+        switch trigger {
+            case .event:
+                guard let event else { return nil }
+                eventKind = event.rawValue
+            case .schedule:
+                if schedule == .cron, BotAutomationCronSpec.parse(cleanCron) == nil { return nil }
+        }
+        return BotAutomationRecord(
+            id: id,
+            botID: cleanBot,
+            title: cleanTitle,
+            prompt: cleanPrompt,
+            triggerKind: trigger.rawValue,
+            scheduleKind: schedule.rawValue,
+            hour: min(max(hour, 0), 23),
+            minute: min(max(minute, 0), 59),
+            weekday: min(max(weekday, 1), 7),
+            cron: cleanCron,
+            eventKind: eventKind,
+            isPaused: false,
+            lastRunKey: "",
+            lastRunAt: nil,
+            runCount: 0,
+            createdAt: now,
+            updatedAt: now
+        )
+    }
+
+
+    /// Slot the schedule currently occupies, or `nil` when this moment is outside every slot it may fire in.
+    static func slotKey(
+        for record: BotAutomationRecord,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> String? {
+        guard record.triggerKind == BotAutomationTriggerKind.schedule.rawValue else { return nil }
+        let day = ProactiveDispatchPlanner.dayKey(for: now, calendar: calendar)
+        let hour = calendar.component(.hour, from: now)
+        let minute = calendar.component(.minute, from: now)
+        switch BotAutomationScheduleKind(rawValue: record.scheduleKind) {
+            case .hourly:
+                guard minute >= min(max(record.minute, 0), 59) else { return nil }
+                return "\(day)T\(Self.two(hour))"
+            case .daily:
+                guard Self.hasReached(hour: hour, minute: minute, of: record) else { return nil }
+                return day
+            case .weekdays:
+                guard (2...6).contains(calendar.component(.weekday, from: now)) else { return nil }
+                guard Self.hasReached(hour: hour, minute: minute, of: record) else { return nil }
+                return day
+            case .weekly:
+                guard calendar.component(.weekday, from: now) == min(max(record.weekday, 1), 7) else { return nil }
+                guard Self.hasReached(hour: hour, minute: minute, of: record) else { return nil }
+                return day
+            case .cron:
+                guard let spec = BotAutomationCronSpec.parse(record.cron) else { return nil }
+                // A poll can land a few seconds either side of a minute, so the previous minute counts too.
+                for candidate in [now, now.addingTimeInterval(-60)] where spec.matches(candidate, calendar: calendar) {
+                    let candidateDay = ProactiveDispatchPlanner.dayKey(for: candidate, calendar: calendar)
+                    let candidateHour = calendar.component(.hour, from: candidate)
+                    let candidateMinute = calendar.component(.minute, from: candidate)
+                    return "\(candidateDay)T\(Self.two(candidateHour)):\(Self.two(candidateMinute))"
+                }
+                return nil
+            case nil:
+                return nil
+        }
+    }
+
+
+    static func isScheduleDue(_ record: BotAutomationRecord, now: Date, calendar: Calendar = .current) -> Bool {
+        guard let slot = Self.slotKey(for: record, now: now, calendar: calendar) else { return false }
+        return record.lastRunKey != slot
+    }
+
+
+    static func matchesEvent(_ record: BotAutomationRecord, kind: ProactiveSignalKind) -> Bool {
+        record.triggerKind == BotAutomationTriggerKind.event.rawValue && record.eventKind == kind.rawValue
+    }
+
+
+    static func isEventCooledDown(
+        _ record: BotAutomationRecord,
+        now: Date,
+        interval: TimeInterval = BotAutomationPlanner.eventMinInterval
+    ) -> Bool {
+        guard let last = record.lastRunAt else { return true }
+        return now.timeIntervalSince(last) >= interval
+    }
+
+
+    /// The reason a round must not run right now; `nil` means it may.
+    ///
+    /// Frequency control is only spent by a round that reaches the user: a board-only round never interrupts,
+    /// so it neither consumes nor bypasses the proactive budget.
+    static func blockReason(
+        record: BotAutomationRecord,
+        now: Date,
+        settings: ProactiveDispatchSettings,
+        isBotEnabled: Bool,
+        isBusy: Bool,
+        level: BotProactiveLevel,
+        ledger: ProactiveCooldownLedger,
+        calendar: Calendar = .current
+    ) -> BotAutomationBlockReason? {
+        if record.isPaused { return .paused }
+        guard settings.enabled else { return .proactiveDisabled }
+        if settings.dndEnabled,
+           ProactiveDispatchPlanner.isWithinDND(
+               hour: calendar.component(.hour, from: now),
+               start: settings.dndStartHour,
+               end: settings.dndEndHour
+           )
+        {
+            return .doNotDisturb
+        }
+        guard isBotEnabled else { return .botDisabled }
+        guard !isBusy else { return .busy }
+        if Self.canMessageUserDirectly(botID: record.botID),
+           !ProactiveDispatchPlanner.canSend(
+               botID: record.botID,
+               level: level,
+               ledger: ledger,
+               now: now,
+               calendar: calendar
+           )
+        {
+            return .frequency
+        }
+        return nil
+    }
+
+
+    /// System prompt of one unattended round: no greeting, no question back to the user.
+    static func systemPrompt(botName: String, title: String) -> String {
+        """
+        你是 CotEditor 里的 Bot「\(botName)」。这是一次无人值守的自动化例行运行「\(title)」，用户此刻没有在等你回复。
+        - 直接完成下面的任务，给出可执行的结论或结果；不寒暄、不反问。
+        - 不要调用 ask_user 向用户提问；拿不准就按现有信息继续，并写明原本需要用户拍板。
+        - 不要重复上一次运行已经做过的动作。
+        """
+    }
+
+
+    /// Compact trigger label of the home automation column.
+    static func triggerLabel(for record: BotAutomationRecord) -> String {
+        if record.triggerKind == BotAutomationTriggerKind.event.rawValue {
+            switch ProactiveSignalKind(rawValue: record.eventKind) {
+                case .documentSaved:
+                    return AppLanguage.text("文档保存时", en: "On document save")
+                case .marketRefreshed:
+                    return AppLanguage.text("行情刷新时", en: "On quote refresh")
+                case .harnessSettled:
+                    return AppLanguage.text("回合结束时", en: "On turn settle")
+                case nil:
+                    return AppLanguage.text("事件触发", en: "On event")
+            }
+        }
+        let clock = "\(Self.two(min(max(record.hour, 0), 23))):\(Self.two(min(max(record.minute, 0), 59)))"
+        switch BotAutomationScheduleKind(rawValue: record.scheduleKind) {
+            case .hourly:
+                return AppLanguage.text("每小时 :\(Self.two(min(max(record.minute, 0), 59)))", en: "Hourly :\(Self.two(min(max(record.minute, 0), 59)))")
+            case .daily:
+                return AppLanguage.text("每天 \(clock)", en: "Daily \(clock)")
+            case .weekdays:
+                return AppLanguage.text("工作日 \(clock)", en: "Weekdays \(clock)")
+            case .weekly:
+                let names = [
+                    AppLanguage.text("周日", en: "Sun"), AppLanguage.text("周一", en: "Mon"),
+                    AppLanguage.text("周二", en: "Tue"), AppLanguage.text("周三", en: "Wed"),
+                    AppLanguage.text("周四", en: "Thu"), AppLanguage.text("周五", en: "Fri"),
+                    AppLanguage.text("周六", en: "Sat"),
+                ]
+                let index = min(max(record.weekday, 1), 7) - 1
+                return AppLanguage.text("每\(names[index]) \(clock)", en: "Weekly \(names[index]) \(clock)")
+            case .cron:
+                return "cron \(record.cron)"
+            case nil:
+                return AppLanguage.text("定时", en: "Scheduled")
+        }
+    }
+
+
+    private static func hasReached(hour: Int, minute: Int, of record: BotAutomationRecord) -> Bool {
+        let targetHour = min(max(record.hour, 0), 23)
+        let targetMinute = min(max(record.minute, 0), 59)
+        return hour > targetHour || (hour == targetHour && minute >= targetMinute)
+    }
+
+
+    private static func two(_ value: Int) -> String {
+        value < 10 ? "0\(value)" : "\(value)"
+    }
+}
+
+
+/// One unattended round an automation asks the harness to run.
+nonisolated struct BotAutomationTurnRequest: Sendable {
+    var automationID: String
+    var botID: String
+    var title: String
+    var prompt: String
+}
+
+
+/// Runs one automation round; `nil` means no result came back, so nothing is delivered or recorded.
+typealias BotAutomationTurnRunner = @MainActor @Sendable (BotAutomationTurnRequest) async -> String?
+
+
+/// Runs every Bot's automations on their schedules and on workspace events, under the same Do-Not-Disturb,
+/// cooldown, and hierarchy rules the proactive dispatcher obeys.
+@MainActor
+@Observable
+final class BotAutomationService {
+
+    static let shared = BotAutomationService()
+
+    /// Slot daemon automation rounds run on; meeting / group-chat fan-out owns slots 1…4.
+    static let harnessSlot = 5
+
+    private let database: CotLocalDatabase
+    private let butler: CotButlerManager
+    private let botStore: AIBotStore
+    private let nowProvider: () -> Date
+
+    @ObservationIgnored var turnRunner: BotAutomationTurnRunner = BotAutomationService.liveTurnRunner
+    @ObservationIgnored private var schedulerTask: Task<Void, Never>?
+    @ObservationIgnored private var signalTask: Task<Void, Never>?
+    @ObservationIgnored private var signalObservers: [any NSObjectProtocol] = []
+
+    private(set) var automations: [BotAutomationRecord] = []
+    private(set) var revision: Int = 0
+
+    private static let pollInterval: Duration = .seconds(60)
+    private static let signalDebounce: Duration = .milliseconds(1200)
+
+
+    init(
+        database: CotLocalDatabase = .shared,
+        butler: CotButlerManager = .shared,
+        botStore: AIBotStore = .shared,
+        now: @escaping () -> Date = { Date() }
+    ) {
+        self.database = database
+        self.butler = butler
+        self.botStore = botStore
+        self.nowProvider = now
+        self.reload()
+    }
+
+
+    isolated deinit {
+        self.schedulerTask?.cancel()
+        self.signalTask?.cancel()
+        for observer in self.signalObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+
+    // MARK: - CRUD
+
+    func reload() {
+        let fetched = self.database.fetchBotAutomations()
+        guard fetched != self.automations else { return }
+        self.automations = fetched
+        self.revision &+= 1
+    }
+
+
+    @discardableResult
+    func create(
+        botID: String,
+        title: String,
+        prompt: String,
+        trigger: BotAutomationTriggerKind,
+        schedule: BotAutomationScheduleKind = .daily,
+        hour: Int = 9,
+        minute: Int = 0,
+        weekday: Int = 2,
+        cron: String = "",
+        event: ProactiveSignalKind? = nil,
+        now: Date? = nil
+    ) -> BotAutomationRecord? {
+        guard let record = BotAutomationPlanner.makeRecord(
+            botID: botID,
+            title: title,
+            prompt: prompt,
+            trigger: trigger,
+            schedule: schedule,
+            hour: hour,
+            minute: minute,
+            weekday: weekday,
+            cron: cron,
+            event: event,
+            now: now ?? self.nowProvider()
+        ) else { return nil }
+        self.database.upsertBotAutomation(record)
+        self.reload()
+        return record
+    }
+
+
+    @discardableResult
+    func setPaused(_ paused: Bool, id: String) -> Bool {
+        guard var record = self.automations.first(where: { $0.id == id }) else { return false }
+        record.isPaused = paused
+        record.updatedAt = self.nowProvider()
+        self.database.upsertBotAutomation(record)
+        self.reload()
+        return true
+    }
+
+
+    @discardableResult
+    func delete(id: String) -> Bool {
+        let removed = self.database.deleteBotAutomation(id: id)
+        if removed { self.reload() }
+        return removed
+    }
+
+
+    // MARK: - Scheduling
+
+    func startBackgroundScheduler() {
+        guard !CotLocalDatabase.isRunningUnitTests else { return }
+        guard self.schedulerTask == nil else { return }
+        self.installSignalObservers()
+        self.reload()
+
+        self.schedulerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pollInterval)
+                guard !Task.isCancelled, let self else { break }
+                _ = await self.runDue(now: self.nowProvider())
+            }
+        }
+    }
+
+
+    func stop() {
+        self.schedulerTask?.cancel()
+        self.schedulerTask = nil
+        self.signalTask?.cancel()
+        self.signalTask = nil
+        for observer in self.signalObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        self.signalObservers.removeAll()
+    }
+
+
+    /// Subscribes to the workspace events an automation may trigger on; safe to call more than once.
+    func installSignalObservers() {
+        guard self.signalObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let sources: [(name: Notification.Name, kind: ProactiveSignalKind)] = [
+            (Document.DidUpdateChangeMessage.name, .documentSaved),
+            (CotMarketService.watchlistQuotesDidRefreshNotification, .marketRefreshed),
+            (CotButlerManager.turnDidSettleNotification, .harnessSettled),
+        ]
+        for source in sources {
+            let kind = source.kind
+            self.signalObservers.append(center.addObserver(forName: source.name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.notifySignal(kind)
+                }
+            })
+        }
+    }
+
+
+    /// Coalesces a burst of workspace events into one debounced pass; cooldowns still gate every round.
+    func notifySignal(_ kind: ProactiveSignalKind) {
+        guard !self.signalObservers.isEmpty else { return }
+        self.signalTask?.cancel()
+        self.signalTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.signalDebounce)
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.runEvent(kind, now: self.nowProvider())
+        }
+    }
+
+
+    // MARK: - Running
+
+    /// Runs every schedule that is due; returns the automation ids that actually completed a round.
+    @discardableResult
+    func runDue(now: Date = Date()) async -> [String] {
+        self.reload()
+        var ran: [String] = []
+        for record in self.automations where BotAutomationPlanner.isScheduleDue(record, now: now) {
+            if await self.execute(record, now: now) { ran.append(record.id) }
+        }
+        return ran
+    }
+
+
+    /// Runs every automation listening to `kind`; returns the automation ids that actually completed a round.
+    @discardableResult
+    func runEvent(_ kind: ProactiveSignalKind, now: Date = Date()) async -> [String] {
+        self.reload()
+        var ran: [String] = []
+        for record in self.automations
+        where BotAutomationPlanner.matchesEvent(record, kind: kind)
+            && BotAutomationPlanner.isEventCooledDown(record, now: now)
+        {
+            if await self.execute(record, now: now) { ran.append(record.id) }
+        }
+        return ran
+    }
+
+
+    private func execute(_ record: BotAutomationRecord, now: Date) async -> Bool {
+        let calendar = Calendar.current
+        var ledger = ProactiveDispatchPlanner.rollover(self.loadLedger(), now: now, calendar: calendar)
+        let reason = BotAutomationPlanner.blockReason(
+            record: record,
+            now: now,
+            settings: self.loadSettings(),
+            isBotEnabled: self.isBotEnabled(record.botID),
+            isBusy: self.isBusy,
+            level: self.level(for: record.botID),
+            ledger: ledger,
+            calendar: calendar
+        )
+        guard reason == nil else { return false }
+
+        let text = await self.turnRunner(BotAutomationTurnRequest(
+            automationID: record.id,
+            botID: record.botID,
+            title: record.title,
+            prompt: record.prompt
+        ))
+        guard let clean = text?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return false }
+
+        if BotAutomationPlanner.canMessageUserDirectly(botID: record.botID) {
+            let countsAsUnread = !ToolbarButlerBotButtonView.isAnyPanelVisible
+            _ = self.butler.receiveProactiveMessage(
+                fromBotID: record.botID,
+                text: clean,
+                metadata: ButlerMessageMetadata(),
+                countsAsUnread: countsAsUnread
+            )
+            ledger = ProactiveDispatchPlanner.recordingSend(ledger, botID: record.botID, now: now, calendar: calendar)
+            self.saveLedger(ledger)
+        } else {
+            // A subordinate Bot never opens a DM: its round lands on the Bot board instead.
+            self.database.upsertAutonomousTask(CotLocalDatabase.AutonomousTaskRow(
+                id: "automation:\(record.id):\(Int(now.timeIntervalSince1970))",
+                botID: record.botID,
+                missionKey: "automation",
+                title: record.title,
+                detail: String(clean.prefix(600)),
+                deliverableType: "",
+                deliverableID: "",
+                deliverableTitle: "",
+                status: "completed",
+                createdAt: now
+            ))
+        }
+        self.recordRun(record, now: now, calendar: calendar)
+        return true
+    }
+
+
+    private func recordRun(_ record: BotAutomationRecord, now: Date, calendar: Calendar) {
+        var next = record
+        next.lastRunAt = now
+        next.runCount += 1
+        next.lastRunKey = BotAutomationPlanner.slotKey(for: record, now: now, calendar: calendar) ?? record.lastRunKey
+        next.updatedAt = now
+        self.database.upsertBotAutomation(next)
+        self.reload()
+    }
+
+
+    // MARK: - Gates
+
+    /// A turn in flight, or a Needs-you question still waiting for an answer.
+    private var isBusy: Bool {
+        self.butler.isStreaming || self.butler.needsYouStates.values.contains { $0.status == "pending" }
+    }
+
+
+    private func isBotEnabled(_ botID: String) -> Bool {
+        if let builtIn = AIBotID(rawValue: botID) {
+            return self.botStore.config(for: builtIn).isEnabled
+        }
+        return self.botStore.customBots.first(where: { $0.id == botID })?.isEnabled ?? false
+    }
+
+
+    private func level(for botID: String) -> BotProactiveLevel {
+        if let builtIn = AIBotID(rawValue: botID) {
+            return self.botStore.config(for: builtIn).effectiveProactiveLevel(for: builtIn)
+        }
+        return self.botStore.customBots.first(where: { $0.id == botID })?.proactiveLevel ?? .off
+    }
+
+
+    private func loadSettings() -> ProactiveDispatchSettings {
+        ProactiveDispatchPlanner.settings(
+            enabledRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveMessagingEnabled, default: "true"),
+            dndRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndEnabled, default: "true"),
+            startRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndStartHour, default: "23"),
+            endRaw: self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveDndEndHour, default: "8")
+        )
+    }
+
+
+    private func loadLedger() -> ProactiveCooldownLedger {
+        ProactiveDispatchPlanner.decodeLedger(
+            self.database.string(forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
+        )
+    }
+
+
+    private func saveLedger(_ ledger: ProactiveCooldownLedger) {
+        guard let json = ProactiveDispatchPlanner.encodeLedger(ledger) else { return }
+        self.database.set(json, forKey: CotLocalDatabase.ConfigKey.proactiveCooldownStateJSON)
+    }
+
+
+    // MARK: - Production Turn Runner
+
+    /// One unattended round on a warm harness daemon of its own, so a running chat turn is never cancelled.
+    static let liveTurnRunner: BotAutomationTurnRunner = { request in
+        guard !CotLocalDatabase.isRunningUnitTests else { return nil }
+        let kernel = PiKernelManager.shared
+        guard kernel.canRunRPC else { return nil }
+        let botStore = AIBotStore.shared
+        guard let bot = botStore.unifiedBot(id: request.botID), bot.isEnabled else { return nil }
+        let configuration = botStore.resolvedConfiguration(forBotID: request.botID)
+        guard configuration.isUsable else { return nil }
+        guard let endpoint = BotAutomationService.endpointProfile(for: bot, botStore: botStore) else { return nil }
+        do {
+            let result = try await kernel.runRPCTurn(
+                channel: .butler,
+                logicalSessionKey: "automation:\(request.botID):\(request.automationID)",
+                systemPrompt: BotAutomationPlanner.systemPrompt(botName: bot.name, title: request.title),
+                userPrompt: request.prompt,
+                endpointProfile: endpoint,
+                configuration: configuration,
+                concurrentSlot: BotAutomationService.harnessSlot,
+                botID: AIBotID(rawValue: request.botID),
+                onEvent: { event in
+                    switch event {
+                        case .needsYou(let question):
+                            BotAutomationService.recordNeedsYou(question, bot: bot)
+                        case .needsYouClosed(let id):
+                            CotButlerManager.shared.expireNeedsYou(requestID: id)
+                        default:
+                            break
+                    }
+                }
+            )
+            let clean = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (result.aborted || clean.isEmpty) ? nil : clean
+        } catch {
+            return nil
+        }
+    }
+
+
+    private static func endpointProfile(for bot: UnifiedBotDescriptor, botStore: AIBotStore) -> AIEndpointProfile? {
+        if let builtIn = bot.builtInID {
+            return botStore.resolvedEndpointProfile(for: builtIn)
+        }
+        let profiles = AIEndpointStore.profiles
+        if let targetID = bot.customProfile?.endpointID,
+           let matched = profiles.first(where: { $0.id == targetID })
+        {
+            return matched
+        }
+        let activeID = AIEndpointStore.activeID ?? profiles.first?.id
+        return profiles.first(where: { $0.id == activeID }) ?? profiles.first
+    }
+
+
+    /// An unattended round may still raise a blocking question; it joins the same Needs-you queue, tagged with its bot.
+    private static func recordNeedsYou(_ request: PiExtensionUIRequest, bot: UnifiedBotDescriptor) {
+        let butler = CotButlerManager.shared
+        guard !butler.activeSessionID.isEmpty else { return }
+        butler.recordNeedsYouRequest(
+            request,
+            sessionID: butler.activeSessionID,
+            askerBotID: bot.id,
+            askerName: bot.name,
+            askerSlot: Self.harnessSlot
+        )
     }
 }

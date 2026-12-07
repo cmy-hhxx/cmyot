@@ -307,6 +307,20 @@ nonisolated struct BeautifulAgentHomeHistoryItem: Codable, Equatable, Sendable {
 }
 
 
+/// One row of the Butler home automation column: a real schedule or trigger a Bot owns.
+nonisolated struct BeautifulAgentHomeAutomationPayload: Codable, Equatable, Sendable {
+    var id: String
+    var botID: String
+    var botName: String
+    var title: String
+    /// Human-readable trigger, e.g. `每天 09:00`.
+    var when: String
+    var isPaused: Bool
+    var runCount: Int
+    var lastRunAtMs: Int?
+}
+
+
 nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable {
     var mode: String // "butler" | "news"
     var isDark: Bool
@@ -321,6 +335,7 @@ nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable 
     var showSidebar: Bool?
     var homeNeedsYou: [ButlerNeedsYouPayload]? = nil
     var homeHistory: [BeautifulAgentHomeHistoryItem]? = nil
+    var homeAutomations: [BeautifulAgentHomeAutomationPayload]? = nil
     var sessions: [BeautifulAgentSessionPayload]
     var activeSessionID: String
     var messages: [BeautifulAgentMessagePayload]

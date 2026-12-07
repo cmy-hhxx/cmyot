@@ -1,5 +1,5 @@
 import { memo } from "react";
-import type { BotActivityItem, HomeHistoryItem, NeedsYouPayload } from "../types";
+import type { BotActivityItem, HomeAutomationItem, HomeHistoryItem, NeedsYouPayload } from "../types";
 import NeedsYouCard from "./NeedsYouCard";
 
 function clockText(ms?: number): string {
@@ -12,11 +12,13 @@ const ButlerHomeView = memo(function ButlerHomeView({
   needsYou,
   inProgress,
   history,
+  automations,
   locale,
 }: {
   needsYou: NeedsYouPayload[];
   inProgress: BotActivityItem[];
   history: HomeHistoryItem[];
+  automations: HomeAutomationItem[];
   locale: "zh" | "en";
 }) {
   return (
@@ -83,6 +85,29 @@ const ButlerHomeView = memo(function ButlerHomeView({
                   </div>
                 ))}
               </div>
+            </div>
+          </section>
+        )}
+
+        {automations.length > 0 && (
+          <section className="flex flex-col gap-3">
+            <div className="bf-sec-head">
+              <h2>{locale === "zh" ? "自动化" : "Automations"}</h2>
+              <span className="bf-sec-n">{automations.length}</span>
+            </div>
+            <div className="bf-card is-list">
+              {automations.map((item) => (
+                <div className="bf-item" key={item.id}>
+                  <span className="bf-item-t">{item.title}</span>
+                  <span className="bf-item-r">
+                    <span className="bf-item-meta">
+                      {item.when}
+                      {item.isPaused ? (locale === "zh" ? " · 已暂停" : " · paused") : ""}
+                    </span>
+                    <span className="bf-item-meta">{item.botName}</span>
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
         )}

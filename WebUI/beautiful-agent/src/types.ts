@@ -160,6 +160,17 @@ export type HomeHistoryItem = {
   createdAtMs: number;
 };
 
+export type HomeAutomationItem = {
+  id: string;
+  botID: string;
+  botName: string;
+  title: string;
+  when: string;
+  isPaused: boolean;
+  runCount: number;
+  lastRunAtMs?: number | null;
+};
+
 export type SidebarTab = "messages" | "contacts" | "board" | "home";
 
 export type BoardFilter = "all" | "working" | "active" | "standby";
@@ -400,6 +411,7 @@ export type HostState = {
   botActivities?: BotActivityItem[];
   homeNeedsYou?: NeedsYouPayload[];
   homeHistory?: HomeHistoryItem[];
+  homeAutomations?: HomeAutomationItem[];
   boardTimeline?: BoardTimelineEvent[];
 };
 

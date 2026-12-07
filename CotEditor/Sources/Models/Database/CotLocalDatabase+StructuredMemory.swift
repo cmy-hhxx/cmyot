@@ -482,6 +482,7 @@ extension CotLocalDatabase {
         """
         self.executeSQL(sql)
         self.createAutonomousAgentTablesIfNeeded()
+        self.createBotAutomationsTableIfNeeded()
         
         self.ensureButlerMessageSessionColumnExists()
         self.ensureButlerWorkspaceColumnsExist()
@@ -2888,5 +2889,178 @@ extension CotLocalDatabase {
         }
         sqlite3_finalize(stmt)
         return items
+    }
+}
+
+
+// MARK: - Bot Automations (schedules & triggers)
+
+/// One automation a Bot owns: what to run, when it fires, and how the last round went.
+nonisolated struct BotAutomationRecord: Codable, Equatable, Sendable, Identifiable {
+
+    var id: String
+    var botID: String
+    var title: String
+    /// What one unattended round must accomplish.
+    var prompt: String
+    /// `"schedule"` | `"event"`; see `BotAutomationTriggerKind`.
+    var triggerKind: String
+    /// `"hourly"` | `"daily"` | `"weekdays"` | `"weekly"` | `"cron"`; see `BotAutomationScheduleKind`.
+    var scheduleKind: String
+    var hour: Int
+    var minute: Int
+    /// Calendar weekday, `1` = Sunday … `7` = Saturday.
+    var weekday: Int
+    var cron: String
+    /// `ProactiveSignalKind.rawValue` when `triggerKind == "event"`.
+    var eventKind: String
+    var isPaused: Bool
+    /// Slot of the last completed round, so one schedule slot never fires twice.
+    var lastRunKey: String
+    var lastRunAt: Date?
+    var runCount: Int
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+
+extension CotLocalDatabase {
+
+    func createBotAutomationsTableIfNeeded() {
+        self.executeSQL("""
+        CREATE TABLE IF NOT EXISTS bot_automations (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            trigger_kind TEXT NOT NULL DEFAULT 'schedule',
+            schedule_kind TEXT NOT NULL DEFAULT 'daily',
+            hour INTEGER NOT NULL DEFAULT 9,
+            minute INTEGER NOT NULL DEFAULT 0,
+            weekday INTEGER NOT NULL DEFAULT 2,
+            cron TEXT NOT NULL DEFAULT '',
+            event_kind TEXT NOT NULL DEFAULT '',
+            is_paused INTEGER NOT NULL DEFAULT 0,
+            last_run_key TEXT NOT NULL DEFAULT '',
+            last_run_at REAL,
+            run_count INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_automations_bot ON bot_automations(bot_id, created_at ASC);
+        """)
+    }
+
+
+    func upsertBotAutomation(_ record: BotAutomationRecord) {
+        let sql = """
+        INSERT INTO bot_automations (
+            id, bot_id, title, prompt, trigger_kind, schedule_kind,
+            hour, minute, weekday, cron, event_kind,
+            is_paused, last_run_key, last_run_at, run_count, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            bot_id = excluded.bot_id,
+            title = excluded.title,
+            prompt = excluded.prompt,
+            trigger_kind = excluded.trigger_kind,
+            schedule_kind = excluded.schedule_kind,
+            hour = excluded.hour,
+            minute = excluded.minute,
+            weekday = excluded.weekday,
+            cron = excluded.cron,
+            event_kind = excluded.event_kind,
+            is_paused = excluded.is_paused,
+            last_run_key = excluded.last_run_key,
+            last_run_at = excluded.last_run_at,
+            run_count = excluded.run_count,
+            updated_at = excluded.updated_at;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, record.id, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 2, record.botID, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 3, record.title, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 4, record.prompt, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 5, record.triggerKind, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 6, record.scheduleKind, -1, self.transientDestructor)
+            sqlite3_bind_int64(stmt, 7, Int64(record.hour))
+            sqlite3_bind_int64(stmt, 8, Int64(record.minute))
+            sqlite3_bind_int64(stmt, 9, Int64(record.weekday))
+            sqlite3_bind_text(stmt, 10, record.cron, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 11, record.eventKind, -1, self.transientDestructor)
+            sqlite3_bind_int64(stmt, 12, record.isPaused ? 1 : 0)
+            sqlite3_bind_text(stmt, 13, record.lastRunKey, -1, self.transientDestructor)
+            Self.bindOptionalDouble(stmt, index: 14, value: record.lastRunAt?.timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 15, Int64(record.runCount))
+            sqlite3_bind_double(stmt, 16, record.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 17, record.updatedAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+
+    func fetchBotAutomations(botID: String? = nil) -> [BotAutomationRecord] {
+        let filter = botID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sql = """
+        SELECT id, bot_id, title, prompt, trigger_kind, schedule_kind,
+               hour, minute, weekday, cron, event_kind,
+               is_paused, last_run_key, last_run_at, run_count, created_at, updated_at
+        FROM bot_automations
+        WHERE (? = '' OR bot_id = ?)
+        ORDER BY created_at ASC;
+        """
+        var stmt: OpaquePointer?
+        var items: [BotAutomationRecord] = []
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, filter, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 2, filter, -1, self.transientDestructor)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let idCStr = sqlite3_column_text(stmt, 0),
+                      let botCStr = sqlite3_column_text(stmt, 1),
+                      let titleCStr = sqlite3_column_text(stmt, 2)
+                else { continue }
+                let lastRunRaw = sqlite3_column_type(stmt, 13) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 13)
+                items.append(BotAutomationRecord(
+                    id: String(cString: idCStr),
+                    botID: String(cString: botCStr),
+                    title: String(cString: titleCStr),
+                    prompt: sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? "",
+                    triggerKind: sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? "schedule",
+                    scheduleKind: sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? "daily",
+                    hour: Int(sqlite3_column_int64(stmt, 6)),
+                    minute: Int(sqlite3_column_int64(stmt, 7)),
+                    weekday: Int(sqlite3_column_int64(stmt, 8)),
+                    cron: sqlite3_column_text(stmt, 9).map { String(cString: $0) } ?? "",
+                    eventKind: sqlite3_column_text(stmt, 10).map { String(cString: $0) } ?? "",
+                    isPaused: sqlite3_column_int64(stmt, 11) != 0,
+                    lastRunKey: sqlite3_column_text(stmt, 12).map { String(cString: $0) } ?? "",
+                    lastRunAt: lastRunRaw.map { Date(timeIntervalSince1970: $0) },
+                    runCount: Int(sqlite3_column_int64(stmt, 14)),
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 15)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return items
+    }
+
+
+    @discardableResult
+    func deleteBotAutomation(id: String) -> Bool {
+        let target = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return false }
+        var stmt: OpaquePointer?
+        var removed = false
+        if sqlite3_prepare_v2(self.db, "DELETE FROM bot_automations WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, target, -1, self.transientDestructor)
+            sqlite3_step(stmt)
+            removed = sqlite3_changes(self.db) > 0
+        }
+        sqlite3_finalize(stmt)
+        return removed
     }
 }

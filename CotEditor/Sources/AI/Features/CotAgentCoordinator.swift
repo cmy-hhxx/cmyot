@@ -58,6 +58,12 @@ nonisolated struct CotAgentAction: Codable, Sendable, Equatable {
     var displayName: String? = nil
     var why: String? = nil
     var goal: String? = nil
+    var schedule: String? = nil
+    var hour: Int? = nil
+    var minute: Int? = nil
+    var weekday: Int? = nil
+    var cron: String? = nil
+    var event: String? = nil
 }
 
 
@@ -549,6 +555,43 @@ final class CotAgentCoordinator {
                     symbolName: "person.2",
                     summary: taskTitle
                 )
+                
+            case "create_automation":
+                let service = BotAutomationService.shared
+                let event = (action.event ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let trigger: BotAutomationTriggerKind = event.isEmpty ? .schedule : .event
+                let scheduleKind = BotAutomationScheduleKind(rawValue: (action.schedule ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .daily
+                guard let record = service.create(
+                    botID: (action.botID ?? AIBotID.butler.rawValue).trimmingCharacters(in: .whitespacesAndNewlines),
+                    title: action.title ?? "",
+                    prompt: action.prompt ?? action.detail ?? "",
+                    trigger: trigger,
+                    schedule: scheduleKind,
+                    hour: action.hour ?? 9,
+                    minute: action.minute ?? 0,
+                    weekday: action.weekday ?? 2,
+                    cron: action.cron ?? "",
+                    event: ProactiveSignalKind(rawValue: event)
+                ) else { return nil }
+                return AppliedActionReceipt(
+                    symbolName: "clock",
+                    summary: "\(record.title) · \(BotAutomationPlanner.triggerLabel(for: record))"
+                )
+                
+            case "pause_automation", "resume_automation":
+                let target = (action.keyOrID ?? action.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !target.isEmpty else { return nil }
+                let paused = (action.type == "pause_automation")
+                guard BotAutomationService.shared.setPaused(paused, id: target) else { return nil }
+                return AppliedActionReceipt(
+                    symbolName: paused ? "pause.circle" : "play.circle",
+                    summary: target
+                )
+                
+            case "delete_automation":
+                let target = (action.keyOrID ?? action.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !target.isEmpty, BotAutomationService.shared.delete(id: target) else { return nil }
+                return AppliedActionReceipt(symbolName: "trash", summary: target)
                 
             default:
                 return nil
