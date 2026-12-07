@@ -448,6 +448,20 @@ M1 期间修掉的两个实现缺陷：
 | 未验证 | 真实 `omp` 上没有出现 > 1 MiB 的**业务**帧（分片是用 2 MiB 的 `available_commands` 响应触发的）；「协商 + 订阅 + 生产 Swift 运行时」这条链路只有 mock daemon 单测，探针只验证了 omp 侧；`subagent_event` 在生产里不该出现（只订 `progress`），其忽略路径没有真实流量；`rpc_frame_error` 的显式失败没有被真实触发过；三种审批实测都没有进生产 argv；真实 `pi` 二进制未跑；`discoverHarnessBinary` 的 mise 版本目录扫描只走真实文件系统路径，没有单测 |
 | 后续项 | ① 子 agent 控制（`cancel_subagent` / `steer_subagent` / `get_subagent_messages`）与卡片呈现未做；② 审批若要真接，需要给宿主一条可答复通道（Needs-you 卡片 + `extension_ui_response{value:"Approve"}`）并决定 argv 是否加 `--approval-mode always-ask`；③ `subagent_progress` 的原始 `progress` 记录目前只取 `status` + `recentOutput` 末条；④ `PiRPCSession.swift` 的 SwiftLint `file_length` warning 仍在（不卡门禁）；⑤ 每次重建都会让 TCC 桌面授权失效，测试仍不得读仓库里的文件 |
 
+### 4.17 M4 剩余结果（2026-12-07，进度模式事后去重 + 并行墙钟实测）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `ButlerMeetingRoomManager+Execution.swift`（新纯类型 `MeetingReplyDeduplication` + fan-out 收尾接线 + `runFanOutBotTurns` 由 `private` 改 internal 以便实测）、`MeetingRoomQualityTests.swift`（追加 4 个测试 + 1 个 fan-out 夹具）、`plan.md`；无新增源文件；M5 / WebUI / bundle / 并行结构 / 槽位预算 / 贴纸预算 / 提问路由 / 频控 / DND / 层级语义一行未动 |
+| 去重判定（纯函数） | `MeetingReplyDeduplication`：先规范化（小写 + 去掉全部空白 / 标点 / 符号），再算**字符二元组 Jaccard**；阈值是常量 `similarityThreshold = 0.6`（≥ 0.6 判重复）。规范化后完全相同的非空文本恒为 1（单字也能判）；空 / 空白文本相似度恒为 0，永不判重复；按发言顺序，先发言者保留，后面的回复只与**已保留**的回复比较（被丢弃的不会成为下一个的参照）。无 LLM、无随机、无时钟 |
+| 生效范围 | 只在**本轮所有 turn 都是 `isProgressCheck`** 且 `activeGeneration` 未变时生效；非进度模式、过期 generation 一律原样返回 |
+| 丢弃后的收尾 | 该回复从 `reports` 消失；对应消息（文本 / 贴纸 / receipts）从 `self.messages` 移除并 `persistActiveMessages()`（同一 DB 新建 manager 读不到）；`botStatuses[botID] = "idle"`；该回复的贴纸增量不进 `mergedStickerState`（本轮预算只算留下的回复）；该 bot 仍 pending 的 Needs-you 卡片走 `expireNeedsYou`；`revision &+= 1`；`applyTurnMessageOrder` 只用留下的 messageID |
+| 墙钟实测（桩，不触网） | 注入 `harnessTurnRunner`，每个 bot 固定 `Task.sleep(400ms)`（不 spawn 任何进程）；4 个 bot（槽位 1–4），先跑一轮 1ms 热身再计时。断言 `elapsed >= 400ms`（每个 bot 真等满）、`elapsed < 1000ms`（串行会要 1600ms）、`maxInFlight >= 2`。**实测 3 次：426.3 / 424.1 / 430.5 ms，`maxInFlight = 4`，`slots = [1,2,3,4]`** → 一轮 ≈ 最慢单个 bot（400ms + 约 25–30ms 收尾），不是求和 |
+| 测试 | 追加 4 个：① 纯函数——完全相同 / 只差空格大小写标点 / 高度相似 / 不相似 / 空文本 / 阈值边界（3÷5 = 0.6 判重复、3÷6 = 0.5 保留）/ 发言顺序与「只与已保留者比较」；② 进度模式集成——重复回复从 reports、`messages`、重载后的持久化会话里都消失，被丢弃的 bot 回 idle，贴纸状态不变，提问卡片 expired；③ 非进度模式不去重（两条相同回复都保留）；④ 墙钟（4×400ms 桩） |
+| 门禁 | `./Scripts/verify.sh --tests ProactiveDispatchTests --tests Round36ButlerWorkspaceAndMemoryTests --tests MeetingRoomQualityTests --tests Round43VimMaterialProactiveDashboardTests --tests Round35AIBackendAndDashboardHeroTests --tests Round34BeautifulAgentAndPiTests` 退出 0：形式验证自测 27/27、`mode=diff files=2 errors=0 warnings=0 (clean)`、全文 0 处 `[ERROR]`；**140 个测试（7 个 suite）通过，`** TEST SUCCEEDED **`** |
+| 未验证 | 真实会议里的复读率：阈值 0.6 只在构造样本上验证过，两条**角度不同但二元组重合度 ≥ 0.6** 的真实回复会被丢掉一条（丢的是后发言者）；被丢弃回复已发生的 `botStore.updateEmotion` 情绪更新不回滚；贴纸库 `recordUse` 计数不回滚（房间里的贴纸卡已随消息删除）；Needs-you 过期只在共享 butler 有 active session 时才生效（测试里是条件断言）；墙钟是桩不是真实网络——真实一轮仍取决于最慢那个 bot，且超过槽位预算（4）的 speaker 会回落 `AIService`；真实 App 未跑 |
+| 后续项 | ① 阈值需要真实会议语料校准（可能按长度 / 语种分别定）；② 从源头减少复读：给并发 bot 传「本轮候选名单 + 各自角度分工」；③ 超过槽位预算的 speaker 仍走 `AIService`，墙钟上限取决于最慢者（未实测）；④ 读仓库文件的既有测试（`MeetingRoomQualityTests` 里用 `#filePath` 读 `AIBotsSettingsView.swift`）仍需改成不依赖 `~/Desktop` 授权的写法 |
+
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
 - bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。

@@ -1217,6 +1217,302 @@ struct MeetingRoomQualityTests {
         #expect(usageRecords.first?.feature == "meeting_\(fixture.bot.id)")
         #expect(usageRecords.first?.success == true)
     }
+
+
+    // MARK: Progress-mode reply de-duplication (post-hoc, pure)
+
+    @Test
+    func progressReplyDeduplicationRulesArePureAndDeterministic() {
+        #expect(MeetingReplyDeduplication.similarityThreshold == 0.6)
+
+        // Identical text repeats, and so does text that only differs in spacing / casing / punctuation.
+        let original = "今天主要在写 AIME 评测数据，输入已经清洗完。"
+        #expect(MeetingReplyDeduplication.similarity(original, original) == 1)
+        #expect(MeetingReplyDeduplication.isDuplicate("今天主要在写 aime 评测数据，输入已经清洗完！", of: original))
+        #expect(MeetingReplyDeduplication.normalizedText("A b-c!") == "abc")
+
+        // A near-verbatim rewording still repeats; an unrelated reply does not.
+        #expect(MeetingReplyDeduplication.similarity("今天主要在写 AIME 评测数据，输入已清洗完。", original) >= MeetingReplyDeduplication.similarityThreshold)
+        #expect(!MeetingReplyDeduplication.isDuplicate("周报这边还差两篇归档没补。", of: original))
+
+        // Empty / blank text never matches — not even another blank.
+        #expect(MeetingReplyDeduplication.similarity("", "") == 0)
+        #expect(MeetingReplyDeduplication.similarity("   ", original) == 0)
+        #expect(!MeetingReplyDeduplication.isDuplicate("   ", of: "   "))
+
+        // Threshold boundary: 3 shared bigrams over a 5-bigram union is exactly 0.6 → duplicate;
+        // 3 over 6 is 0.5 → kept.
+        #expect(MeetingReplyDeduplication.similarity("abcde", "abcdx") == 0.6)
+        #expect(MeetingReplyDeduplication.isDuplicate("abcdx", of: "abcde"))
+        #expect(MeetingReplyDeduplication.similarity("abcde", "abcdxy") == 0.5)
+        #expect(!MeetingReplyDeduplication.isDuplicate("abcdxy", of: "abcde"))
+
+        // Speaking order decides who stays: the first speaker keeps its text, later repeats drop, and
+        // only **kept** replies are references for the next one.
+        let repeatOfOriginal = "今天主要在写 aime 评测数据，输入已经清洗完！"
+        let unrelated = "周报这边还差两篇归档没补。"
+        #expect(MeetingReplyDeduplication.droppedIndices(in: [original, repeatOfOriginal, unrelated]).sorted() == [1])
+        #expect(MeetingReplyDeduplication.droppedIndices(in: [original, unrelated, repeatOfOriginal]).sorted() == [2])
+        #expect(MeetingReplyDeduplication.droppedIndices(in: [original, repeatOfOriginal, repeatOfOriginal]).sorted() == [1, 2])
+        #expect(MeetingReplyDeduplication.droppedIndices(in: ["", "   ", original]).isEmpty)
+        #expect(MeetingReplyDeduplication.droppedIndices(in: []).isEmpty)
+        #expect(MeetingReplyDeduplication.droppedIndices(in: [original]).isEmpty)
+    }
+
+
+    @MainActor
+    @Test
+    func progressRoundDropsRepeatedRepliesAndLeavesNoTrace() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_dedup_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        let fixture = self.makeFanOutFixture(
+            in: tempDir,
+            botIDs: [.weeklyReport, .organizeAndMerge, .ghost],
+            isProgressCheck: true
+        )
+        let repeatedBotID = AIBotID.organizeAndMerge.rawValue
+        let replies = [
+            AIBotID.weeklyReport.rawValue: "今天主要在写 AIME 评测数据，输入已经清洗完。",
+            repeatedBotID: "今天主要在写 aime 评测数据，输入已经清洗完！",
+            AIBotID.ghost.rawValue: "周报这边还差两篇归档没补。",
+        ]
+        let droppedCardID = "ext-dedup-\(UUID().uuidString)"
+        fixture.manager.harnessIsAvailable = { true }
+        fixture.manager.harnessTurnRunner = { request, onEvent in
+            if request.botID == repeatedBotID {
+                onEvent(.needsYou(PiExtensionUIRequest(
+                    id: droppedCardID,
+                    channel: .butler,
+                    method: "select",
+                    question: "要不要我直接改文档？",
+                    options: ["改", "先别"],
+                    placeholder: nil,
+                    message: nil,
+                    createdAtMs: 0
+                )))
+            }
+            let text = replies[request.botID] ?? ""
+            onEvent(.textDelta(text))
+            return PiAgentRunResult(text: text, thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+
+        let result = await fixture.manager.runFanOutBotTurns(
+            turns: fixture.turns,
+            base: StickerTurnState(),
+            generation: fixture.generation,
+            botStore: fixture.botStore
+        )
+
+        // The repeat is gone from the reports, from the room, and from the persisted session.
+        #expect(result.reports.map(\.botID) == [AIBotID.weeklyReport.rawValue, AIBotID.ghost.rawValue])
+        #expect(fixture.manager.messages.map(\.botID) == [AIBotID.weeklyReport.rawValue, AIBotID.ghost.rawValue])
+        #expect(fixture.manager.botStatuses[repeatedBotID] == "idle")
+        #expect(result.stickerState == StickerTurnState())
+
+        let reloaded = ButlerMeetingRoomManager(database: fixture.manager.database)
+        #expect(reloaded.messages.map(\.botID) == [AIBotID.weeklyReport.rawValue, AIBotID.ghost.rawValue])
+
+        // No orphaned question card: a pending question of the dropped bot is expired. The card only
+        // enters the shared queue when the butler has an active session, so a missing card is not a failure.
+        if let card = CotButlerManager.shared.needsYouState(for: droppedCardID) {
+            #expect(card.status == "expired")
+        }
+    }
+
+
+    @MainActor
+    @Test
+    func nonProgressRoundKeepsEveryRepeatedReply() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_nodedup_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        let fixture = self.makeFanOutFixture(
+            in: tempDir,
+            botIDs: [.weeklyReport, .organizeAndMerge],
+            isProgressCheck: false
+        )
+        let sameReply = "这块我接着。"
+        fixture.manager.harnessIsAvailable = { true }
+        fixture.manager.harnessTurnRunner = { _, onEvent in
+            onEvent(.textDelta(sameReply))
+            return PiAgentRunResult(text: sameReply, thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+
+        let result = await fixture.manager.runFanOutBotTurns(
+            turns: fixture.turns,
+            base: StickerTurnState(),
+            generation: fixture.generation,
+            botStore: fixture.botStore
+        )
+
+        // Outside a progress check nothing is de-duplicated: both identical replies survive.
+        #expect(result.reports.count == 2)
+        #expect(fixture.manager.messages.map(\.botID) == [AIBotID.weeklyReport.rawValue, AIBotID.organizeAndMerge.rawValue])
+    }
+
+
+    // MARK: Parallel fan-out wall clock (plan §1.1: one round ≈ the slowest single bot)
+
+    @MainActor
+    @Test
+    func parallelFanOutWallClockIsTheSlowestBotNotTheSum() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_wallclock_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        let speakerIDs: [AIBotID] = [.weeklyReport, .organizeAndMerge, .ghost, .persona]
+        let fixture = self.makeFanOutFixture(in: tempDir, botIDs: speakerIDs, isProgressCheck: false)
+
+        // The stub replaces the network: every bot waits exactly `delayMs`, nothing else is slow.
+        var delayMs = 1
+        var inFlight = 0
+        var maxInFlight = 0
+        var slots: [Int] = []
+        fixture.manager.harnessIsAvailable = { true }
+        fixture.manager.harnessTurnRunner = { request, onEvent in
+            inFlight += 1
+            maxInFlight = max(maxInFlight, inFlight)
+            slots.append(request.slot)
+            try await Task.sleep(for: .milliseconds(delayMs))
+            inFlight -= 1
+            let text = "回复 \(request.botID)"
+            onEvent(.textDelta(text))
+            return PiAgentRunResult(text: text, thinking: "", thinkingDurationMs: 0, steps: [], toolNames: [], aborted: false)
+        }
+
+        // Warm-up round: the first turn of a process pays one-off costs (sticker library, SQLite).
+        _ = await fixture.manager.runFanOutBotTurns(
+            turns: fixture.turns,
+            base: StickerTurnState(),
+            generation: fixture.generation,
+            botStore: fixture.botStore
+        )
+
+        delayMs = 400
+        inFlight = 0
+        maxInFlight = 0
+        slots = []
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        let result = await fixture.manager.runFanOutBotTurns(
+            turns: fixture.turns,
+            base: StickerTurnState(),
+            generation: fixture.generation,
+            botStore: fixture.botStore
+        )
+        let elapsed = startedAt.duration(to: clock.now)
+
+        // Four bots × 400 ms: serial would be 1600 ms, parallel is ≈ 400 ms.
+        #expect(elapsed >= .milliseconds(400))
+        #expect(elapsed < .milliseconds(1000))
+        #expect(maxInFlight >= 2)
+        #expect(slots.sorted() == [1, 2, 3, 4])
+        #expect(result.reports.map(\.botID) == speakerIDs.map(\.rawValue))
+    }
+
+
+    // MARK: Fan-out Test Helpers
+
+    /// Builds a manager with one prepared turn per bot: every speaker must reply, every turn reads the
+    /// same pre-turn snapshot, and the sticker slots are reserved by speaking order.
+    @MainActor
+    private func makeFanOutFixture(
+        in dir: URL,
+        botIDs: [AIBotID],
+        isProgressCheck: Bool
+    ) -> (
+        manager: ButlerMeetingRoomManager,
+        botStore: AIBotStore,
+        turns: [MeetingTurnFanOut.Turn],
+        generation: UInt64
+    ) {
+        let db = CotLocalDatabase(customURL: dir.appending(path: "fanout-\(UUID().uuidString).sqlite3"))
+        let botStore = AIBotStore(database: db)
+        let manager = ButlerMeetingRoomManager(database: db)
+        _ = manager.createSession(title: "fan-out 测试", botStore: botStore)
+        let generation: UInt64 = 7
+        manager.activeGeneration = generation
+        let historySnapshot = manager.messages
+        let seeds = MeetingTurnFanOut.stickerStates(speakerCount: botIDs.count, base: StickerTurnState())
+        let turns = botIDs.enumerated().map { index, botID in
+            MeetingTurnFanOut.Turn(
+                bot: UnifiedBotDescriptor(
+                    id: botID.rawValue,
+                    isBuiltIn: true,
+                    builtInID: botID,
+                    customProfile: nil,
+                    name: botID.displayName,
+                    nickname: botID.defaultNickname,
+                    handle: botID.handle,
+                    roleLabel: botID.defaultNickname,
+                    accentHex: botID.accentHex,
+                    personaPrompt: "",
+                    preferredStickerCategories: [],
+                    emotion: BotEmotionEngine.initialState(
+                        botID: botID.rawValue,
+                        baseline: BotEmotionEngine.defaultBaseline(for: botID)
+                    ),
+                    isEnabled: true
+                ),
+                context: ButlerMeetingRoomManager.MeetingTurnContext(
+                    rawPrompt: "今天进度如何",
+                    llmPrompt: "今天进度如何",
+                    currentUserMessageID: "mr-user-1",
+                    userSentSticker: false,
+                    userSticker: nil,
+                    isProgressCheck: isProgressCheck,
+                    isMentioned: true,
+                    mustRespond: true,
+                    isButlerSynthesis: false,
+                    delegatedFromButler: false,
+                    shouldRefresh: false,
+                    generation: generation,
+                    allowRemoteAI: true,
+                    telemetryMap: [:],
+                    subordinateReports: [],
+                    historySnapshot: historySnapshot
+                ),
+                stickerSeed: seeds[index]
+            )
+        }
+        return (manager, botStore, turns, generation)
+    }
 }
 
 

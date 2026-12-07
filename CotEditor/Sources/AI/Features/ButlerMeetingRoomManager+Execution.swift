@@ -166,6 +166,76 @@ nonisolated enum MeetingTurnFanOut {
 }
 
 
+/// Pure, deterministic post-hoc de-duplication of one fan-out round's bot replies.
+///
+/// Concurrent bots cannot see each other's in-flight replies, so a progress check can end up with
+/// several bots saying the same thing. This decides — with no model call, no randomness, and no clock —
+/// which replies merely repeat an earlier speaker and must therefore be dropped.
+nonisolated enum MeetingReplyDeduplication {
+
+    /// Character-bigram Jaccard similarity at or above which a reply counts as a repeat.
+    static let similarityThreshold: Double = 0.6
+
+
+    /// Lowercases the text and drops every whitespace, punctuation, and symbol character, so two
+    /// replies that differ only in spacing, casing, or punctuation compare as identical.
+    static func normalizedText(_ text: String) -> String {
+        let scalars = text.lowercased().unicodeScalars.filter { scalar in
+            !CharacterSet.whitespacesAndNewlines.contains(scalar)
+                && !CharacterSet.punctuationCharacters.contains(scalar)
+                && !CharacterSet.symbols.contains(scalar)
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+
+    /// Character bigrams of an already normalized text; empty for texts shorter than two characters.
+    static func bigrams(of normalized: String) -> Set<String> {
+        let characters = Array(normalized)
+        guard characters.count >= 2 else { return [] }
+        return Set((0..<(characters.count - 1)).map { String([characters[$0], characters[$0 + 1]]) })
+    }
+
+
+    /// Jaccard similarity (`0...1`) of two replies' normalized character bigrams. Identical non-empty
+    /// texts score `1` even when they are too short to own a bigram; an empty text never matches.
+    static func similarity(_ lhs: String, _ rhs: String) -> Double {
+        let left = self.normalizedText(lhs)
+        let right = self.normalizedText(rhs)
+        guard !left.isEmpty, !right.isEmpty else { return 0 }
+        guard left != right else { return 1 }
+        let leftBigrams = self.bigrams(of: left)
+        let rightBigrams = self.bigrams(of: right)
+        guard !leftBigrams.isEmpty, !rightBigrams.isEmpty else { return 0 }
+        let union = leftBigrams.union(rightBigrams).count
+        guard union > 0 else { return 0 }
+        return Double(leftBigrams.intersection(rightBigrams).count) / Double(union)
+    }
+
+
+    /// Whether `candidate` repeats `earlier` at or above ``similarityThreshold``.
+    static func isDuplicate(_ candidate: String, of earlier: String) -> Bool {
+        self.similarity(candidate, earlier) >= self.similarityThreshold
+    }
+
+
+    /// Indices of the replies to drop, in speaking order: the first speaker keeps its text, and every
+    /// later reply that repeats a **kept** reply is dropped. Blank replies are always kept.
+    static func droppedIndices(in texts: [String]) -> Set<Int> {
+        var kept: [String] = []
+        var dropped: Set<Int> = []
+        for (index, text) in texts.enumerated() {
+            if kept.contains(where: { self.isDuplicate(text, of: $0) }) {
+                dropped.insert(index)
+            } else {
+                kept.append(text)
+            }
+        }
+        return dropped
+    }
+}
+
+
 /// Pure, deterministic harness-routing rules of one meeting fan-out: which speaker owns which stable
 /// daemon slot, and whether a bot turn may run on the harness at all.
 nonisolated enum MeetingHarnessRouting {
@@ -661,7 +731,7 @@ extension ButlerMeetingRoomManager {
     ///
     /// The network waits overlap, so the wall clock of one round is the slowest single bot instead
     /// of the sum of all of them; state stays on the main actor and is merged after the group.
-    private func runFanOutBotTurns(
+    func runFanOutBotTurns(
         turns: [MeetingTurnFanOut.Turn],
         base: StickerTurnState,
         generation: UInt64,
@@ -698,16 +768,67 @@ extension ButlerMeetingRoomManager {
         }
 
         let ordered = MeetingTurnFanOut.orderedOutcomes(outcomes)
-        let reports = ordered.compactMap(\.report)
+        let kept = self.keptOutcomesAfterProgressDedup(ordered, turns: turns, generation: generation)
+        let reports = kept.compactMap(\.report)
         let merged = MeetingTurnFanOut.mergedStickerState(
             base: base,
-            seeds: turns.map(\.stickerSeed),
-            finals: ordered.map(\.stickerState)
+            seeds: kept.map { turns[$0.index].stickerSeed },
+            finals: kept.map(\.stickerState)
         )
         if self.activeGeneration == generation {
             self.applyTurnMessageOrder(turnMessageIDs: reports.map(\.messageID))
         }
         return (reports, merged)
+    }
+
+
+    /// Post-hoc de-duplication of one round: concurrent bots never see each other, so a progress check
+    /// can produce several near-identical replies. Non-progress rounds and stale generations pass
+    /// through untouched, and a dropped reply no longer contributes its sticker spend to the turn.
+    private func keptOutcomesAfterProgressDedup(
+        _ ordered: [MeetingTurnFanOut.Outcome],
+        turns: [MeetingTurnFanOut.Turn],
+        generation: UInt64
+    ) -> [MeetingTurnFanOut.Outcome] {
+        guard self.activeGeneration == generation, turns.allSatisfy({ $0.context.isProgressCheck }) else { return ordered }
+        let reportPositions = ordered.indices.filter { ordered[$0].report != nil }
+        let dropped = MeetingReplyDeduplication.droppedIndices(in: reportPositions.map { ordered[$0].report?.text ?? "" })
+        guard !dropped.isEmpty else { return ordered }
+        let droppedPositions = Set(dropped.map { reportPositions[$0] })
+        self.discardDroppedReplies(droppedPositions.compactMap { ordered[$0].report })
+        return ordered.enumerated().filter { !droppedPositions.contains($0.offset) }.map(\.element)
+    }
+
+
+    /// Removes every trace of a de-duplicated reply: its message — text, sticker, receipts — leaves the
+    /// room and the persisted session, its bot goes back to idle, and any question card it raised is
+    /// expired instead of hanging without a reply.
+    private func discardDroppedReplies(_ reports: [MeetingTurnReport]) {
+        let messageIDs = Set(reports.map(\.messageID))
+        let botIDs = Set(reports.map(\.botID))
+        if self.messages.contains(where: { messageIDs.contains($0.id) }) {
+            self.messages.removeAll { messageIDs.contains($0.id) }
+            self.persistActiveMessages()
+        }
+        for botID in botIDs {
+            self.botStatuses[botID] = "idle"
+        }
+        self.expirePendingQuestions(raisedBy: botIDs)
+        self.revision &+= 1
+    }
+
+
+    /// Expires the still-pending Needs-you cards of the given bots, so a dropped reply never leaves a
+    /// question behind that nobody will answer.
+    private func expirePendingQuestions(raisedBy botIDs: Set<String>) {
+        guard !botIDs.isEmpty else { return }
+        let butler = CotButlerManager.shared
+        let pending = butler.needsYouStates.filter { entry in
+            entry.value.status == "pending" && botIDs.contains(entry.value.payload?.askerBotID ?? "")
+        }
+        for requestID in pending.keys {
+            butler.expireNeedsYou(requestID: requestID)
+        }
     }
 
 
