@@ -400,6 +400,20 @@ M1 期间修掉的两个实现缺陷：
 | 未验证 | 真实 `pi` / `omp` 二进制没跑（用量测试用注入的 recorder + mock runner）；设置面板的 SwiftUI 开关本身没有 UI 交互测试（验证的是属性读写 / 持久化 / 路由判定 + 源码绑定断言）；harness 抛错那一轮不产生用量记录（没有结果可记）；token 是估算值，不是上游真实计费；提问卡片只做了 bundle 标记断言，没有真实浏览器渲染截图 |
 | 后续项 | ① 工具 / 思考事件在群聊消息上的呈现（现在只吃文本增量）；② omp 的 `ask_user` 往返仍未接；③ 会议 bot 与总管私聊共用 `.butler` 通道的槽位预算，预算被会议占满时其它 slot 调用方会拿 503；④ 上游若给 harness 回真实 token 用量，可把估算换成实测；⑤ `AgentHarnessSession` protocol 抽象仍未做；⑥ `PiRPCSession.swift` / `ButlerMeetingRoomManager+Execution.swift` 继续变长，SwiftLint `file_length` warning 仍在（不卡门禁） |
 
+### 4.14 M2 核心结果（2026-12-07，`AgentHarnessSession` protocol 抽出）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `PiKernelManager.swift`（protocol 声明 + `runRPCTurn` 新增 `harness:` 入参）、`PiRPCSession.swift`（conformance extension，+4 行）、`ButlerMeetingRoomManager.swift`（注入句柄 + 面向 protocol 的 runner 工厂）、`MeetingRoomQualityTests.swift`（追加 1 个测试 + 1 个 stub session）、`Round35AIBackendAndDashboardHeroTests.swift`（追加 1 个测试）、`plan.md`；无新增源文件；M5 / 方言 / ready 门 / 空闲回收 / 槽位预算 / 槽位提问 / 并行 fan-out / WebUI / bundle 一行未动 |
+| protocol | `AgentHarnessSession`（`Sendable`）声明在 `PiKernelManager.swift`，方法集按运行时**现状**收敛，全部 `async`、全部用既有类型：`runTurn(_:onEvent:)`、`abort(channel:)`、`abort(channel:slot:)`、`resetSession(channel:forceAbort:)`、`resetSession(channel:slot:forceAbort:)`、`shutdownAll()`、`hasWarmDaemon(channel:)`、`hasWarmDaemon(channel:slot:)`、`respondToExtensionUI(requestID:value:confirmed:cancelled:)` |
+| 与 §3.2 原定签名的差异 | §3.2 写的是「事件流 + runTurn / abort / reset / setModel / setThinkingLevel」。**没有 `setModel` / `setThinkingLevel`**：运行时今天不存在这两个方法，模型与思考级别是每轮 `PiRPCTurnRequest` 的字段（`modelID` / `thinkingLevel`），daemon 侧的热切由 `prepareTurn` 内部发 `set_model` / `set_thinking_level` 完成。要凑这两个签名就得给运行时加新行为，违反「本刀纯结构改造、行为零变化」，所以按现状收敛 |
+| conformance | `extension PiRPCRuntime: AgentHarnessSession {}` 写在 `PiRPCSession.swift`（actor 结束后 4 行，含一行注释）；actor 的隔离同步方法直接满足协议里的 `async` 要求，`PiRPCSession.swift` 2544 → 2548 行 |
+| 消费方 | ① `PiKernelManager.runRPCTurn` 新增 `harness: (any AgentHarnessSession)? = nil`（默认 nil → `PiRPCRuntime.shared`），既有 3 个调用点（`CotButlerManager` ×2、`AIHotNewsService`）字节不变；② `ButlerMeetingRoomManager` 新增可注入句柄 `harnessSession: any AgentHarnessSession`（默认 `PiRPCRuntime.shared`，`didSet` 让默认 runner 跟随句柄）+ `makeHarnessTurnRunner(session:kernel:)`（`kernel` 默认 `.shared`），`liveHarnessTurnRunner` 现在由该工厂产出 |
+| 测试 | 追加 2 个：① 会议侧注入一个**非 `PiRPCRuntime`** 的 `StubHarnessSession`（file-scope actor，不 spawn 任何进程），走真实的 `PiKernelManager.runRPCTurn` 请求组装 + runner 工厂跑完一整轮，断言回复、清洗后的流式预览、原始指令保留、用量记账，以及句柄确实不是 `PiRPCRuntime`；② `PiRPCRuntime` 以 `any AgentHarnessSession` 存在跑通 mock `pi --mode rpc` daemon 一轮（`text` / `toolNames` / `settled`），并逐个走 abort / reset / respondToExtensionUI / shutdown / hasWarmDaemon |
+| 门禁 | `./Scripts/verify.sh --tests ProactiveDispatchTests --tests Round36ButlerWorkspaceAndMemoryTests --tests MeetingRoomQualityTests --tests Round43VimMaterialProactiveDashboardTests --tests Round35AIBackendAndDashboardHeroTests --tests Round34BeautifulAgentAndPiTests` 退出 0：形式验证自测 27/27、`mode=diff files=5 errors=0 warnings=0 (clean)`、全文 0 处 `[ERROR]`；WebUI 未改动（typecheck 跳过）；122 个测试（7 个 suite）通过，`** TEST SUCCEEDED **`。补完本节 plan.md 后再跑 `--quick`：`mode=diff files=6 errors=0 warnings=0 (clean)` |
+| 未验证 | 真实 `pi` / `omp` 二进制没跑（stub session + mock daemon）；stub session 只覆盖一整轮文本流，不覆盖工具事件 / 提问往返 / 槽位预算；`harnessSession` 只在测试里被替换过，生产路径从未替换句柄；`harness:` 入参的默认值路径（nil → `PiRPCRuntime.shared`）靠既有测试全绿间接覆盖，没有单独断言 |
+| 后续项 | ① `CotButlerManager` 的 `respondToExtensionUI` 与终止时的 `shutdownAll` 仍直连 `PiRPCRuntime.shared`，没进句柄；② 若上游真要会话级 `setModel` / `setThinkingLevel`，需先给运行时加行为再进 protocol；③ 会议 / 群聊按 bot 分配槽位仍未接线；④ `PiRPCSession.swift` 的 SwiftLint `file_length` warning 仍在（不卡门禁） |
+
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。
 - bundle 禁出现 `dismissProactiveCard`（`Round43VimMaterialProactiveDashboardTests.swift:240-241`）。

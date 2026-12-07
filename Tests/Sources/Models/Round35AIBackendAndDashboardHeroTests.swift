@@ -1908,4 +1908,69 @@ struct Round35AIBackendAndDashboardHeroTests {
         #expect(slotLog.contains("\"id\":\"ext-headless\""))
         #expect(slotLog.contains("\"cancelled\":true"))
     }
+
+
+    // MARK: AgentHarnessSession Conformance (the real runtime answers through the abstraction)
+
+    @Test func piRPCRuntimeRunsATurnAndItsControlSurfaceThroughAgentHarnessSession() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockPi = try self.writeMockPiRPCScript(in: tempDir)
+        let piDir = tempDir.appending(path: "PiKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: piDir.appending(path: "extensions", directoryHint: .isDirectory),
+            withIntermediateDirectories: true
+        )
+        try Data("// noop".utf8).write(to: piDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+
+        let runtime = PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 20,
+            abortGraceMilliseconds: 120
+        ))
+        defer { Task { await runtime.shutdownAll() } }
+
+        // The consumer only ever sees the protocol.
+        let session: any AgentHarnessSession = runtime
+        #expect(await session.hasWarmDaemon(channel: .butler) == false)
+        #expect(await session.hasWarmDaemon(channel: .butler, slot: 1) == false)
+
+        let request = PiRPCTurnRequest(
+            channel: .butler,
+            binaryPath: mockPi.path(percentEncoded: false),
+            agentDirectoryURL: piDir,
+            databasePath: tempDir.appending(path: "cot.sqlite3").path(percentEncoded: false),
+            workspaceConfigStamp: "s1",
+            workingDirectoryURL: nil,
+            logicalSessionKey: "protocol-1",
+            providerID: "mock-provider",
+            modelID: "mock-model",
+            thinkingLevel: nil,
+            systemPrompt: "sys",
+            userPrompt: "NORMAL_TURN",
+            priorHistoryContext: nil
+        )
+        var sawSettled = false
+        let result = try await session.runTurn(request) { event in
+            if case .settled = event { sawSettled = true }
+        }
+        #expect(result.text == "OK_RECOVERY_REPLY")
+        #expect(result.toolNames == ["lookup_stock_quote"])
+        #expect(sawSettled)
+        #expect(await session.hasWarmDaemon(channel: .butler))
+
+        // Abort, session reset, dialog answering, and shutdown all answer through the same abstraction.
+        await session.abort(channel: .butler)
+        await session.abort(channel: .butler, slot: 1)
+        await session.resetSession(channel: .butler, forceAbort: true)
+        await session.resetSession(channel: .butler, slot: 1, forceAbort: true)
+        #expect(await session.respondToExtensionUI(requestID: "unknown", value: nil, confirmed: nil, cancelled: true) == false)
+
+        await session.shutdownAll()
+        #expect(await session.hasWarmDaemon(channel: .butler) == false)
+    }
 }

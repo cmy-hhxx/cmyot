@@ -1137,4 +1137,168 @@ struct MeetingRoomQualityTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
         return scriptURL
     }
+
+
+    // MARK: AgentHarnessSession (the meeting seam depends on the protocol, not on PiRPCRuntime)
+
+    @MainActor
+    @Test
+    func meetingBotTurnRunsOnANonPiRPCRuntimeHarnessSession() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "cot_mr_protocol_\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedProfiles = AIEndpointStore.profiles
+        let savedActiveID = AIEndpointStore.activeID
+        defer {
+            AIEndpointStore.profiles = savedProfiles
+            AIEndpointStore.activeID = savedActiveID
+        }
+        let profile = AIEndpointProfile(name: "mock", endpoint: .ollama, baseURL: "http://127.0.0.1:9/v1", model: "mock-model")
+        AIEndpointStore.profiles = [profile]
+        AIEndpointStore.activeID = profile.id
+
+        let fixture = self.makeHarnessFixture(in: tempDir)
+
+        // Binary discovery only needs an executable path; the injected session never spawns it.
+        let fakeBinary = tempDir.appending(path: "fake-harness")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeBinary, options: .atomic)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: fakeBinary.path(percentEncoded: false)
+        )
+        let kernelDB = CotLocalDatabase(customURL: tempDir.appending(path: "kernel-protocol.sqlite3"))
+        kernelDB.set(fakeBinary.path(percentEncoded: false), forKey: PiKernelManager.customBinaryConfigKey)
+        let kernel = PiKernelManager(
+            customAgentDirectoryURL: tempDir.appending(path: "PiKernel", directoryHint: .isDirectory),
+            database: kernelDB
+        )
+
+        let stub = StubHarnessSession(replyText: "[MOOD:happy] 抽象层答复完毕")
+        var usageRecords: [MeetingHarnessUsageRecord] = []
+        fixture.manager.harnessIsAvailable = { true }
+        fixture.manager.harnessUsageRecorder = { usageRecords.append($0) }
+        fixture.manager.harnessSession = stub
+        fixture.manager.harnessTurnRunner = ButlerMeetingRoomManager.makeHarnessTurnRunner(session: stub, kernel: kernel)
+
+        let placeholderID = "mr-bot-protocol-1"
+        let reply = await fixture.manager.generateUnifiedBotReply(
+            bot: fixture.bot,
+            context: fixture.context,
+            telemetry: nil,
+            receipts: [],
+            placeholderID: placeholderID,
+            makeStreamingMessage: { text in
+                MeetingRoomMessage(
+                    id: placeholderID, role: "bot", botID: fixture.bot.id, botName: fixture.bot.name,
+                    botHandle: fixture.bot.handle, botAccentHex: fixture.bot.accentHex, botRoleLabel: fixture.bot.roleLabel,
+                    text: text, status: "speaking", receipts: [], delegatedFromButler: false, createdAtMs: 0
+                )
+            },
+            stickerCandidates: [],
+            allowStickerOnly: false,
+            harnessSlot: 1,
+            botStore: fixture.botStore
+        )
+
+        // The turn ran on the injected session: it owns the reply, and no `pi` / `omp` process was involved.
+        #expect(reply == "[MOOD:happy] 抽象层答复完毕")
+        let injected: any AgentHarnessSession = fixture.manager.harnessSession
+        #expect(!(injected is PiRPCRuntime))
+
+        // The App-side entry still assembled the whole request; only the session behind it changed.
+        let requests = await stub.requests
+        #expect(requests.count == 1)
+        let request = try #require(requests.first)
+        #expect(request.channel == .butler)
+        #expect(request.dialect == .pi)
+        #expect(request.concurrentSlot == 1)
+        #expect(request.logicalSessionKey.contains("bot:\(fixture.bot.id)"))
+        #expect(request.binaryPath == fakeBinary.path(percentEncoded: false))
+        #expect(request.systemPrompt.contains("PASS"))
+        #expect(request.userPrompt.contains("【用户刚发的内容"))
+
+        // Streaming preview, raw directives, and usage accounting behave exactly as on the default path.
+        let preview = fixture.manager.messages.first { $0.id == placeholderID }
+        #expect(preview?.text.contains("抽象层答复完毕") == true)
+        #expect(preview?.text.contains("[MOOD") == false)
+        #expect(usageRecords.count == 1)
+        #expect(usageRecords.first?.feature == "meeting_\(fixture.bot.id)")
+        #expect(usageRecords.first?.success == true)
+    }
+}
+
+
+/// Minimal `AgentHarnessSession` that is **not** `PiRPCRuntime`: it spawns nothing and replays one canned
+/// turn, so a meeting bot turn can run end-to-end against the abstraction.
+private actor StubHarnessSession: AgentHarnessSession {
+
+    private(set) var requests: [PiRPCTurnRequest] = []
+    private(set) var abortedChannels: [PiAgentChannel] = []
+    private(set) var resetChannels: [PiAgentChannel] = []
+    private(set) var shutdownCount = 0
+    private let replyText: String
+
+    init(replyText: String) {
+        self.replyText = replyText
+    }
+
+
+    func runTurn(
+        _ request: PiRPCTurnRequest,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+    ) async throws -> PiAgentRunResult {
+        self.requests.append(request)
+        await onEvent(.textDelta(self.replyText))
+        await onEvent(.textEnd(self.replyText))
+        await onEvent(.settled)
+        return PiAgentRunResult(
+            text: self.replyText,
+            thinking: "",
+            thinkingDurationMs: 0,
+            steps: [],
+            toolNames: [],
+            aborted: false
+        )
+    }
+
+
+    func abort(channel: PiAgentChannel) async {
+        self.abortedChannels.append(channel)
+    }
+
+
+    func abort(channel: PiAgentChannel, slot: Int) async {
+        self.abortedChannels.append(channel)
+    }
+
+
+    func resetSession(channel: PiAgentChannel, forceAbort: Bool) async {
+        self.resetChannels.append(channel)
+    }
+
+
+    func resetSession(channel: PiAgentChannel, slot: Int, forceAbort: Bool) async {
+        self.resetChannels.append(channel)
+    }
+
+
+    func shutdownAll() async {
+        self.shutdownCount += 1
+    }
+
+
+    func hasWarmDaemon(channel: PiAgentChannel) async -> Bool { false }
+
+
+    func hasWarmDaemon(channel: PiAgentChannel, slot: Int) async -> Bool { false }
+
+
+    func respondToExtensionUI(
+        requestID: String,
+        value: String?,
+        confirmed: Bool?,
+        cancelled: Bool
+    ) async -> Bool { false }
 }

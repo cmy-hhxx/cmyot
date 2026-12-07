@@ -352,6 +352,11 @@ final class ButlerMeetingRoomManager {
     /// Harness availability + execution seam: production resolves `PiKernelManager.shared`, tests inject
     /// a mock daemon so no real `pi` / `omp` is ever spawned.
     @ObservationIgnored var harnessIsAvailable: @MainActor @Sendable () -> Bool = { PiKernelManager.shared.canRunRPC }
+    /// Injectable harness handle: production keeps `PiRPCRuntime.shared`; a test injects any
+    /// `AgentHarnessSession`, and the default runner follows the handle.
+    @ObservationIgnored var harnessSession: any AgentHarnessSession = PiRPCRuntime.shared {
+        didSet { self.harnessTurnRunner = Self.makeHarnessTurnRunner(session: self.harnessSession) }
+    }
     @ObservationIgnored var harnessTurnRunner: MeetingHarnessTurnRunner = ButlerMeetingRoomManager.liveHarnessTurnRunner
     /// Usage seam of one harness turn: production writes `AnalyticsManager`, tests capture the records.
     @ObservationIgnored var harnessUsageRecorder: @MainActor @Sendable (MeetingHarnessUsageRecord) -> Void = { record in
@@ -375,18 +380,31 @@ final class ButlerMeetingRoomManager {
     static let decoder = JSONDecoder()
     
     /// Production harness runner: one warm `pi` / `omp` daemon per meeting bot slot.
-    static let liveHarnessTurnRunner: MeetingHarnessTurnRunner = { request, onEvent in
-        try await PiKernelManager.shared.runRPCTurn(
-            channel: .butler,
-            logicalSessionKey: request.logicalSessionKey,
-            systemPrompt: request.systemPrompt,
-            userPrompt: request.userPrompt,
-            priorHistoryContext: nil,
-            endpointProfile: request.endpointProfile,
-            configuration: request.configuration,
-            concurrentSlot: request.slot,
-            onEvent: onEvent
-        )
+    static let liveHarnessTurnRunner: MeetingHarnessTurnRunner = ButlerMeetingRoomManager.makeHarnessTurnRunner(
+        session: PiRPCRuntime.shared
+    )
+
+
+    /// Builds the meeting runner on top of one harness session, so this seam depends on `AgentHarnessSession`
+    /// rather than on `PiRPCRuntime`. `kernel` stays injectable so a test never touches the shared workspace.
+    static func makeHarnessTurnRunner(
+        session: any AgentHarnessSession,
+        kernel: PiKernelManager = .shared
+    ) -> MeetingHarnessTurnRunner {
+        { request, onEvent in
+            try await kernel.runRPCTurn(
+                channel: .butler,
+                logicalSessionKey: request.logicalSessionKey,
+                systemPrompt: request.systemPrompt,
+                userPrompt: request.userPrompt,
+                priorHistoryContext: nil,
+                endpointProfile: request.endpointProfile,
+                configuration: request.configuration,
+                concurrentSlot: request.slot,
+                harness: session,
+                onEvent: onEvent
+            )
+        }
     }
     
     

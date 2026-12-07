@@ -2402,6 +2402,10 @@ actor PiRPCRuntime {
 }
 
 
+/// The runtime is one `AgentHarnessSession`: consumers depend on the protocol, not on this actor.
+extension PiRPCRuntime: AgentHarnessSession {}
+
+
 private final class TurnIDBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: UUID?

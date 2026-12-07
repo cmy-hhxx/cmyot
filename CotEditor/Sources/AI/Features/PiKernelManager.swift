@@ -85,6 +85,51 @@ nonisolated struct PiWorkspaceSyncSummary: Sendable, Equatable {
 }
 
 
+/// One warm harness session: the abstraction harness consumers depend on instead of the concrete
+/// `PiRPCRuntime` actor.
+///
+/// The surface is the runtime's current one — one streaming turn, abort / session reset per daemon key
+/// (the channel's main daemon or one opt-in slot), shutdown, warm-daemon diagnostics, and answering one
+/// blocking extension-UI dialog. Model and thinking level are per-turn fields of `PiRPCTurnRequest`, so a
+/// session has no `setModel` / `setThinkingLevel` of its own.
+protocol AgentHarnessSession: Sendable {
+
+    func runTurn(
+        _ request: PiRPCTurnRequest,
+        onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
+    ) async throws -> PiAgentRunResult
+
+    /// Cancels the channel's main turn.
+    func abort(channel: PiAgentChannel) async
+
+    /// Cancels one opt-in slot only; sibling slots and the channel's main turn keep running.
+    func abort(channel: PiAgentChannel, slot: Int) async
+
+    /// Resets the logical session of the channel's main daemon.
+    func resetSession(channel: PiAgentChannel, forceAbort: Bool) async
+
+    /// Resets the logical session of one opt-in slot.
+    func resetSession(channel: PiAgentChannel, slot: Int, forceAbort: Bool) async
+
+    /// Reaps every daemon this session owns.
+    func shutdownAll() async
+
+    /// Whether the channel currently keeps a live warm daemon.
+    func hasWarmDaemon(channel: PiAgentChannel) async -> Bool
+
+    /// Whether one opt-in slot currently keeps a live warm daemon.
+    func hasWarmDaemon(channel: PiAgentChannel, slot: Int) async -> Bool
+
+    /// Answers one pending dialog; `false` when the request is unknown or its daemon is gone.
+    func respondToExtensionUI(
+        requestID: String,
+        value: String?,
+        confirmed: Bool?,
+        cancelled: Bool
+    ) async -> Bool
+}
+
+
 /// Manages the embedded `pi` (`pi-coding-agent`) kernel workspace, gateway `models.json` synthesis,
 /// per-bot agent manifests/sessions, headless JSONL streaming runs, and interactive TUI agent launches.
 @MainActor @Observable
@@ -1246,6 +1291,8 @@ final class PiKernelManager {
     
     /// Runs a streaming conversation turn on a warm persistent `pi --mode rpc` daemon
     /// loaded with CotEditor's native `extensions/cot-tools.ts`.
+    ///
+    /// `harness` names the session running the turn; `nil` keeps `PiRPCRuntime.shared`.
     func runRPCTurn(
         channel: PiAgentChannel,
         logicalSessionKey: String,
@@ -1257,6 +1304,7 @@ final class PiKernelManager {
         thinkingLevel: String? = nil,
         workingDirectory: URL? = nil,
         concurrentSlot: Int? = nil,
+        harness: (any AgentHarnessSession)? = nil,
         onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
     ) async throws -> PiAgentRunResult {
         let dialect = self.harnessDialect
@@ -1307,7 +1355,8 @@ final class PiKernelManager {
             priorHistoryContext: priorHistoryContext,
             concurrentSlot: concurrentSlot
         )
-        return try await PiRPCRuntime.shared.runTurn(request, onEvent: onEvent)
+        let session: any AgentHarnessSession = harness ?? PiRPCRuntime.shared
+        return try await session.runTurn(request, onEvent: onEvent)
     }
     
     
