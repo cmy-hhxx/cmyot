@@ -38,6 +38,89 @@ nonisolated enum PiAgentChannel: String, Sendable, CaseIterable {
 }
 
 
+/// Harness dialect describing the frame-level differences between the `pi` and `omp` RPC families.
+///
+/// Pure descriptor: argv construction, handshake requirement, settle signals, and command names are
+/// all unit-testable without spawning a process. `pi` stays the default family.
+nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
+
+    /// `pi` (`@earendil-works/pi-coding-agent`) — the default family.
+    case pi
+    /// `omp` (`@oh-my-pi/pi-coding-agent`) — same JSONL framing, different handshake and settle signals.
+    case omp
+
+    /// Executable base name used by binary discovery.
+    var executableName: String { self.rawValue }
+
+    /// omp pushes a `ready` frame before it accepts commands; pi has no startup handshake.
+    var requiresReadyHandshake: Bool { self == .omp }
+
+    /// Frame marking the daemon ready to accept commands (`nil` when the family has no handshake).
+    var readyEventName: String? { self == .omp ? "ready" : nil }
+
+    /// Frame completing one submitted prompt (`nil` when the family settles through another signal).
+    var promptResultEventName: String? { self == .omp ? "prompt_result" : nil }
+
+    /// Frames marking the turn / session quiet again.
+    var settledEventNames: Set<String> {
+        switch self {
+            case .pi: ["agent_settled"]
+            case .omp: ["session_settled"]
+        }
+    }
+
+    /// Command returning the slash-command catalog.
+    var commandsCatalogCommand: String {
+        switch self {
+            case .pi: "get_commands"
+            case .omp: "get_available_commands"
+        }
+    }
+
+    /// Builds the daemon argv for this family. `pi`'s list is byte-identical to the pre-dialect runtime.
+    func launchArguments(
+        extensionPath: String,
+        providerID: String,
+        modelID: String,
+        sessionDirectoryPath: String,
+        systemPromptFilePath: String,
+        allowsBuiltinTools: Bool,
+        thinkingLevel: String?
+    ) -> [String] {
+        var args: [String] = ["--mode", "rpc", "--offline", "--no-extensions", "-e", extensionPath]
+
+        switch self {
+            case .pi:
+                args += [
+                    "--no-mcp",
+                    "--no-skills",
+                    "--no-prompt-templates",
+                    "--no-themes",
+                    "--no-context-files",
+                    "--no-approve",
+                    "--provider", providerID,
+                ]
+            case .omp:
+                // omp has no `--no-mcp` / `--no-approve` / `--no-prompt-templates` / `--no-themes`, and exits
+                // immediately on a provider id it does not know, so only `--model` is passed.
+                args += ["--no-skills", "--no-context-files", "--no-ui"]
+        }
+
+        args += ["--model", modelID, "--session-dir", sessionDirectoryPath, "--system-prompt", systemPromptFilePath]
+
+        // omp has no `--no-builtin-tools`; `--no-tools` would also drop the Cot extension.
+        if !allowsBuiltinTools, self == .pi {
+            args.append("--no-builtin-tools")
+        }
+        if let thinkingLevel {
+            args += ["--thinking", thinkingLevel]
+        }
+
+        return args
+    }
+}
+
+
 /// Fine-grained event emitted while a warm Pi RPC turn is streaming.
 nonisolated enum PiAgentStreamEvent: Sendable {
     case status(String)
@@ -171,6 +254,7 @@ nonisolated enum PiToolDisplayMeta {
 /// Configuration snapshot passed into a warm Pi RPC turn.
 nonisolated struct PiRPCTurnRequest: Sendable {
     var channel: PiAgentChannel
+    var dialect: PiHarnessDialect = .pi
     var binaryPath: String
     var agentDirectoryURL: URL
     var databasePath: String
@@ -217,6 +301,7 @@ actor PiRPCRuntime {
     private final class ChannelDaemon: @unchecked Sendable {
         let id = UUID()
         let channel: PiAgentChannel
+        let dialect: PiHarnessDialect
         let process: Process
         let stdinHandle: FileHandle
         let stdoutHandle: FileHandle
@@ -229,6 +314,8 @@ actor PiRPCRuntime {
         var currentThinkingLevel: String?
         var activeLogicalSessionKey: String?
         var isRunningTurn: Bool = false
+        /// Set once the family that requires a startup handshake emitted its `ready` frame.
+        var isReady: Bool = false
         var stdoutTask: Task<Void, Never>?
         var stderrTask: Task<Void, Never>?
         var finishStreams: (@Sendable () -> Void)?
@@ -236,6 +323,7 @@ actor PiRPCRuntime {
         
         init(
             channel: PiAgentChannel,
+            dialect: PiHarnessDialect = .pi,
             process: Process,
             stdinHandle: FileHandle,
             stdoutHandle: FileHandle,
@@ -247,6 +335,7 @@ actor PiRPCRuntime {
             modelID: String
         ) {
             self.channel = channel
+            self.dialect = dialect
             self.process = process
             self.stdinHandle = stdinHandle
             self.stdoutHandle = stdoutHandle
@@ -452,6 +541,10 @@ actor PiRPCRuntime {
         }
         
         try Task.checkCancellation()
+        
+        if daemon.dialect.requiresReadyHandshake {
+            try await self.awaitHarnessReady(daemon: daemon)
+        }
         
         daemon.isRunningTurn = true
         let promptCommandID = self.makeCommandID(prefix: request.channel.rawValue)
@@ -761,7 +854,8 @@ actor PiRPCRuntime {
         )
         if let existing = self.daemons[request.channel] {
             let sameCWD = existing.workingDirectoryURL.standardizedFileURL == safeCWD.standardizedFileURL
-            if existing.process.isRunning && existing.workspaceConfigStamp == request.workspaceConfigStamp && sameCWD {
+            let sameDialect = existing.dialect == request.dialect
+            if existing.process.isRunning, existing.workspaceConfigStamp == request.workspaceConfigStamp, sameCWD, sameDialect {
                 return existing
             }
             self.terminateDaemon(
@@ -785,29 +879,16 @@ actor PiRPCRuntime {
         let systemPromptFile = runtimeDir.appending(path: "\(request.channel.rawValue)-system.md")
         try Data(request.systemPrompt.utf8).write(to: systemPromptFile, options: .atomic)
         
-        var args: [String] = [
-            "--mode", "rpc",
-            "--offline",
-            "--no-extensions",
-            "-e", extensionURL.path(percentEncoded: false),
-            "--no-mcp",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-context-files",
-            "--no-approve",
-            "--provider", request.providerID,
-            "--model", request.modelID,
-            "--session-dir", sessionDir.path(percentEncoded: false),
-            "--system-prompt", systemPromptFile.path(percentEncoded: false),
-        ]
-        if !request.channel.allowsBuiltinTools {
-            args.append("--no-builtin-tools")
-        }
-        if let level = Self.normalizedPiThinkingLevel(request.thinkingLevel) {
-            args.append(contentsOf: ["--thinking", level])
-        }
-        
+        let args = request.dialect.launchArguments(
+            extensionPath: extensionURL.path(percentEncoded: false),
+            providerID: request.providerID,
+            modelID: request.modelID,
+            sessionDirectoryPath: sessionDir.path(percentEncoded: false),
+            systemPromptFilePath: systemPromptFile.path(percentEncoded: false),
+            allowsBuiltinTools: request.channel.allowsBuiltinTools,
+            thinkingLevel: Self.normalizedPiThinkingLevel(request.thinkingLevel)
+        )
+
         let process = Process()
         process.executableURL = URL(filePath: request.binaryPath)
         process.arguments = args
@@ -832,6 +913,7 @@ actor PiRPCRuntime {
         
         let daemon = ChannelDaemon(
             channel: request.channel,
+            dialect: request.dialect,
             process: process,
             stdinHandle: stdinPipe.fileHandleForWriting,
             stdoutHandle: stdoutPipe.fileHandleForReading,
@@ -901,6 +983,8 @@ actor PiRPCRuntime {
                     guard !lineData.isEmpty,
                           let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
                     else { continue }
+                    // Dialect-only frames (omp `ready` / settle signals) never reach the pi-shaped decoder.
+                    if await self?.handleDialectFrame(channel: channel, daemonID: daemonID, json: obj) == true { continue }
                     await self?.handleIncomingJSON(channel: channel, daemonID: daemonID, json: obj)
                 }
             }
@@ -1019,6 +1103,9 @@ actor PiRPCRuntime {
         payload: [String: Any],
         timeoutSec: Double
     ) async throws -> [String: Any] {
+        if daemon.dialect.requiresReadyHandshake {
+            try await self.awaitHarnessReady(daemon: daemon)
+        }
         let id = self.makeCommandID(prefix: "cmd")
         var full = payload
         full["id"] = id
@@ -1169,6 +1256,118 @@ actor PiRPCRuntime {
         for (id, onEvent) in closedEvents {
             Task { @MainActor in onEvent(.needsYouClosed(id: id)) }
         }
+    }
+
+
+    // MARK: - Harness Dialect Bypass (omp)
+
+    /// Waits until a family that requires a startup handshake has emitted its `ready` frame.
+    private func awaitHarnessReady(daemon: ChannelDaemon, timeoutSec: Double = 20) async throws {
+        let channel = daemon.channel
+        let daemonID = daemon.id
+        let deadline = ProcessInfo.processInfo.systemUptime + timeoutSec
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            guard let current = self.daemons[channel], current.id == daemonID else {
+                throw AIError.http(
+                    status: 502,
+                    message: AppLanguage.text("内核在启动握手完成前退出", en: "Harness exited before the ready handshake")
+                )
+            }
+            if current.isReady { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let stderrHint = self.daemons[channel]?.stderrBuffer.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let base = AppLanguage.text("内核启动握手超时", en: "Harness ready handshake timed out")
+        let message = stderrHint.isEmpty ? base : "\(base) (\(String(stderrHint.prefix(200))))"
+        self.terminateDaemon(channel: channel, expectedDaemonID: daemonID, reason: message)
+        throw AIError.http(status: 504, message: message)
+    }
+
+
+    /// Consumes frames that exist only in the omp dialect so `handleIncomingJSON` keeps decoding the
+    /// pi-shaped subset (`response`, `message_*`, `tool_execution_*`) without a single change.
+    /// Returns `true` when the frame was consumed here and must not reach `handleIncomingJSON`.
+    private func handleDialectFrame(channel: PiAgentChannel, daemonID: UUID, json: [String: Any]) -> Bool {
+        guard let daemon = self.daemons[channel], daemon.id == daemonID, daemon.dialect == .omp else { return false }
+        guard let eventType = json["type"] as? String else { return false }
+
+        switch eventType {
+            case "ready":
+                daemon.isReady = true
+                return true
+
+            case "available_commands_update", "thinking_level_changed", "rpc_chunk":
+                // Command-catalog push, thinking-level echo, and chunked frames are not decoded in this cut.
+                return true
+
+            case "agent_end":
+                // omp reports `isTerminal` instead of pi's `willRetry`; `prompt_result` settles the turn.
+                if (json["isTerminal"] as? Bool) == true,
+                   var turn = self.activeTurns[channel], turn.daemonID == daemonID
+                {
+                    turn.settleFallbackTask?.cancel()
+                    let turnID = turn.id
+                    turn.settleFallbackTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        guard !Task.isCancelled else { return }
+                        await self?.completeTurnNormally(channel: channel, expectedTurnID: turnID)
+                    }
+                    self.activeTurns[channel] = turn
+                }
+                return true
+
+            case "prompt_result":
+                self.handleDialectPromptResult(channel: channel, daemonID: daemonID, json: json)
+                return true
+
+            case "session_settled":
+                daemon.isRunningTurn = false
+                if let turn = self.activeTurns[channel], turn.daemonID == daemonID {
+                    self.completeTurnNormally(channel: channel, expectedTurnID: turn.id)
+                }
+                return true
+
+            case "response":
+                guard (json["command"] as? String) == "prompt" else { return false }
+                self.handleIncomingJSON(channel: channel, daemonID: daemonID, json: json)
+                if (json["success"] as? Bool) == true,
+                   ((json["data"] as? [String: Any])?["agentInvoked"] as? Bool) == false,
+                   let turn = self.activeTurns[channel], turn.daemonID == daemonID
+                {
+                    // The prompt completed locally, so no `prompt_result` follows.
+                    self.completeTurnNormally(channel: channel, expectedTurnID: turn.id, allowEmptyText: true)
+                }
+                return true
+
+            default:
+                return false
+        }
+    }
+
+
+    /// Settles the active turn from an omp `prompt_result` frame.
+    private func handleDialectPromptResult(channel: PiAgentChannel, daemonID: UUID, json: [String: Any]) {
+        guard let turn = self.activeTurns[channel], turn.daemonID == daemonID else { return }
+        if (json["status"] as? String) == "error" {
+            let detail = Self.dialectFailureText(json["error"])
+                ?? AppLanguage.text("omp 提示执行失败", en: "omp prompt failed")
+            self.finishTurn(channel: channel, expectedTurnID: turn.id, error: AIError.http(status: 502, message: detail))
+            return
+        }
+        let allowEmptyText = (json["agentInvoked"] as? Bool) == false
+        self.completeTurnNormally(channel: channel, expectedTurnID: turn.id, allowEmptyText: allowEmptyText)
+    }
+
+
+    /// Extracts a readable failure detail from a dialect frame payload.
+    private nonisolated static func dialectFailureText(_ raw: Any?) -> String? {
+        if let text = raw as? String, !text.isEmpty { return text }
+        if let dict = raw as? [String: Any] {
+            for key in ["message", "errorMessage", "error", "detail"] {
+                if let text = dict[key] as? String, !text.isEmpty { return text }
+            }
+        }
+        return nil
     }
 
 

@@ -94,6 +94,8 @@ final class PiKernelManager {
     
     static let kernelEnabledConfigKey = "ai.pi.kernelEnabled"
     static let customBinaryConfigKey = "ai.pi.binaryPath"
+    static let harnessDialectConfigKey = "ai.harness.dialect"
+    static let ompBinaryConfigKey = "ai.omp.binaryPath"
     static let minimumRecommendedVersion = "1.6.0"
     
     /// Copy-ready installation prompt (< 50 lines) users can paste into an AI assistant or run themselves
@@ -116,6 +118,8 @@ final class PiKernelManager {
     
     private(set) var piBinaryPath: String?
     private(set) var piVersion: String?
+    /// Resolved `omp` binary used when the harness dialect is `omp`.
+    private(set) var ompBinaryPath: String?
     private(set) var activeBotRuns: Set<AIBotID> = []
     @ObservationIgnored private var activeBotRunCounts: [AIBotID: Int] = [:]
     private(set) var lastSyncedAt: Date?
@@ -143,6 +147,17 @@ final class PiKernelManager {
         }
         set {
             self.database.set(newValue, forKey: Self.kernelEnabledConfigKey)
+        }
+    }
+
+    /// Harness family driving warm RPC turns; unknown or missing values fall back to `pi`.
+    var harnessDialect: PiHarnessDialect {
+        get {
+            let raw = self.database.string(forKey: Self.harnessDialectConfigKey)
+            return PiHarnessDialect(rawValue: raw) ?? .pi
+        }
+        set {
+            self.database.set(newValue.rawValue, forKey: Self.harnessDialectConfigKey)
         }
     }
     
@@ -239,6 +254,58 @@ final class PiKernelManager {
             }
         }
         
+        for candidate in candidates {
+            if fm.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+
+    /// Discovers the `omp` binary, mirroring `discoverPiBinary`'s candidate order and mise scan.
+    nonisolated static func discoverOmpBinary(customOverride: String? = nil) -> String? {
+        let fm = FileManager.default
+        if let custom = customOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty,
+           fm.isExecutableFile(atPath: custom)
+        {
+            return custom
+        }
+
+        let home = fm.homeDirectoryForCurrentUser.path(percentEncoded: false)
+        var candidates: [String] = [
+            "\(home)/.omp/bin/omp",
+            "\(home)/.local/bin/omp",
+            "\(home)/.local/share/mise/shims/omp",
+            "\(home)/.local/share/mise/installs/npm-oh-my-pi-pi-coding-agent/latest/bin/omp",
+            "\(home)/.bun/bin/omp",
+            "\(home)/.volta/bin/omp",
+            "\(home)/.nix-profile/bin/omp",
+            "\(home)/.npm-global/bin/omp",
+            "/opt/homebrew/bin/omp",
+            "/usr/local/bin/omp",
+        ]
+
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for entry in pathEnv.split(separator: ":") {
+                candidates.append("\(entry)/omp")
+            }
+        }
+
+        // Check mise installs directory (both `latest` and versioned subdirectories)
+        let miseRoot = URL(filePath: "\(home)/.local/share/mise/installs", directoryHint: .isDirectory)
+        if let subdirs = try? fm.contentsOfDirectory(at: miseRoot, includingPropertiesForKeys: nil) {
+            for dir in subdirs where dir.lastPathComponent.localizedCaseInsensitiveContains("omp") {
+                candidates.append(dir.appending(path: "latest/bin/omp").path(percentEncoded: false))
+                if let versions = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    for ver in versions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+                        candidates.append(ver.appending(path: "bin/omp").path(percentEncoded: false))
+                    }
+                }
+            }
+        }
+
         for candidate in candidates {
             if fm.isExecutableFile(atPath: candidate) {
                 return candidate
@@ -1191,11 +1258,24 @@ final class PiKernelManager {
         workingDirectory: URL? = nil,
         onEvent: @escaping @MainActor @Sendable (PiAgentStreamEvent) -> Void
     ) async throws -> PiAgentRunResult {
-        if self.piBinaryPath == nil {
-            self.piBinaryPath = Self.discoverPiBinary(customOverride: self.database.string(forKey: Self.customBinaryConfigKey))
-        }
-        guard let binaryPath = self.piBinaryPath, FileManager.default.isExecutableFile(atPath: binaryPath) else {
-            throw AIError.http(status: 503, message: AppLanguage.text("未找到 pi 可执行文件", en: "pi executable not found"))
+        let dialect = self.harnessDialect
+        let binaryPath: String
+        if dialect == .omp {
+            if self.ompBinaryPath == nil {
+                self.ompBinaryPath = Self.discoverOmpBinary(customOverride: self.database.string(forKey: Self.ompBinaryConfigKey))
+            }
+            guard let resolved = self.ompBinaryPath, FileManager.default.isExecutableFile(atPath: resolved) else {
+                throw AIError.http(status: 503, message: AppLanguage.text("未找到 omp 可执行文件", en: "omp executable not found"))
+            }
+            binaryPath = resolved
+        } else {
+            if self.piBinaryPath == nil {
+                self.piBinaryPath = Self.discoverPiBinary(customOverride: self.database.string(forKey: Self.customBinaryConfigKey))
+            }
+            guard let resolved = self.piBinaryPath, FileManager.default.isExecutableFile(atPath: resolved) else {
+                throw AIError.http(status: 503, message: AppLanguage.text("未找到 pi 可执行文件", en: "pi executable not found"))
+            }
+            binaryPath = resolved
         }
         
         _ = try? self.syncWorkspace()
@@ -1211,6 +1291,7 @@ final class PiKernelManager {
         
         let request = PiRPCTurnRequest(
             channel: channel,
+            dialect: dialect,
             binaryPath: binaryPath,
             agentDirectoryURL: self.agentDirectoryURL,
             databasePath: dbPath,

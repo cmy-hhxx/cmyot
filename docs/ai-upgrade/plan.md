@@ -101,6 +101,22 @@
 - argv 按家族过滤；omp 读 `ready` 后才发命令。
 - 工具继续用 `cot-tools.ts`（pi 与 omp 都支持 `pi.registerTool`）。
 
+#### 3.2.1 已实现的方言事实（2026-12-07 实测，omp 19.4.7）
+
+第一刀把差异收进纯类型 `PiHarnessDialect`（`PiRPCSession.swift`，`nonisolated enum`）；pi 的 argv / env / 握手 / 事件解码一行未改，omp 在 stdout 读循环的**调用点**分流。
+
+| 项 | pi（保持不变） | omp（旁路实测） |
+|---|---|---|
+| argv | `--mode rpc --offline --no-extensions -e … --no-mcp --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --provider … --model … --session-dir … --system-prompt …`（+ `--no-builtin-tools` / `--thinking`） | 去掉 `--no-mcp` / `--no-approve` / `--no-prompt-templates` / `--no-themes` / `--no-builtin-tools` / `--provider`，加 `--no-ui` |
+| 握手 | 无 ready 帧 | 首帧 `ready`（`protocolVersion` 1、`maxFrameBytes` 1 MiB），随后主动推 `available_commands_update`；读到 `ready` 才发第一条命令 |
+| 命令 | `get_commands` | `get_available_commands`（`get_commands` 回 `Unknown command`）；`new_session` / `set_model` / `set_thinking_level` / `abort` / `get_state` 与 pi 同名同信封 |
+| 静默 | `agent_settled` | `prompt_result{id,agentInvoked,status,sessionSettled}` → `session_settled`；`agent_end` 用 `isTerminal` / `yielded`，没有 `willRetry` |
+| 复用帧 | — | `message_start` / `message_update`（`thinking_*` / `text_*` / `toolcall_*`）/ `message_end` / `tool_execution_start` / `tool_execution_end` 与 pi 同形，直接进既有解码 |
+| 忽略帧 | — | `available_commands_update` / `thinking_level_changed` / `rpc_chunk`（第一刀不重组） |
+| 扩展 | `cot-tools.ts` | 同一份 `cot-tools.ts` 可加载（`get_state` 响应里已出现 cot 工具名） |
+| 系统提示 | `--system-prompt <file>` | 同样按文件路径读取（实测模型复述了文件内容） |
+| provider | 传 App 合成的 `cot-gw-*` | 未知 provider 会让 omp 立刻退出并写 stderr `Unknown provider "…"`，所以 omp 只传 `--model` |
+
 ### 3.3 Needs you
 
 - 在 `cot-tools.ts` 注册 `ask_user` 工具，通过 `extension_ui_request`（pi 与 omp 的 RPC 模式都有）向宿主提问并阻塞。
@@ -272,6 +288,32 @@ M1 期间修掉的两个实现缺陷：
 - **进度模式下可能重复**。原来靠「后面 bot 能看到前面 bot 说过什么 + 严禁重复原话，否则只回复 [PASS]」来抑制复读；并行后这条链断了，按要求**没有加自动事后去重**。后续如果实测复读明显，再考虑在总管收口后做一次去重 / 合并，或给并发 bot 传入「本轮候选名单 + 各自角度分工」。
 - **预先决定名单的代价**。原串行循环按「实际回复数」封顶，某个 bot `[PASS]` 时会顺延到下一位候选；现在按候选前缀封顶，某位 PASS 后本轮回复数可能少一位。
 - 墙钟只有量级结论，没有实机实测（需要运行 App + 配置可用模型）。
+
+### 4.8 M2 第一刀结果（2026-12-07，pi + omp 两个方言）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `PiRPCSession.swift`（方言描述符 + 旁路）、`PiKernelManager.swift`（家族配置 + omp 二进制发现 + 方言感知 `runRPCTurn`）、`Round35AIBackendAndDashboardHeroTests.swift`（追加 4 个测试）；无新增源文件 |
+| 方言 | `nonisolated enum PiHarnessDialect { pi, omp }`：`launchArguments(...)` / `requiresReadyHandshake` / `readyEventName` / `promptResultEventName` / `settledEventNames` / `commandsCatalogCommand` / `executableName` 全是纯函数，可单测 |
+| pi 不变 | argv 由描述符产出但列表逐项相同（测试钉成字面量）；env、握手、事件解码、`handleIncomingJSON` 一行未改；`PiRPCTurnRequest.dialect` 默认 `.pi`，不改配置即等价于今天 |
+| 分流点 | stdout 读循环调用点先过 `handleDialectFrame`（只对 omp daemon 生效，pi 立即返回 false），其余帧照旧进 `handleIncomingJSON` |
+| 握手 | `sendCommand` 与 prompt 发送前对需要握手的家族等 `ready`（20ms 轮询 / 20s 超时回收 daemon；daemon 提前退出直接报错） |
+| 收口 | `prompt_result`（`status == "error"` → 失败；`agentInvoked == false` → 允许空文本）与 `session_settled`；`agent_end.isTerminal` 起 1.5s 兜底 |
+| 配置 | `ai.harness.dialect`（默认 `pi`）、`ai.omp.binaryPath`；`discoverOmpBinary` 照 `discoverPiBinary` 的候选顺序与 mise 扫描 |
+| 测试 | pi argv 字面量 + 信号名；omp argv 过滤 + 信号名；omp mock 端到端一轮（ready 前不得收到命令、`prompt_result` 收口）；omp 错误 `prompt_result` 失败 |
+| 门禁 | `./Scripts/verify.sh --tests ProactiveDispatchTests --tests Round36ButlerWorkspaceAndMemoryTests --tests MeetingRoomQualityTests --tests Round43VimMaterialProactiveDashboardTests` 退出 0；另跑 `--tests Round35AIBackendAndDashboardHeroTests --tests Round34BeautifulAgentAndPiTests` |
+| omp 实测 | 真实 `omp 19.4.7` 走通一轮：`ready` → prompt ack → thinking / text 增量 → `read` 工具帧 → `prompt_result{status:"completed"}` → `session_settled`；首轮模型响应 `message_end.duration` ≈ 1.57s |
+
+第一刀**未做**（后续项）：
+
+- `AgentHarnessSession` protocol 抽象（现在仍是 `PiRPCRuntime` + 调用点分流）。
+- omp 的 `--no-builtin-tools` 等价物（`--no-tools` 会连扩展一起关掉，NEWS 通道暂时仍暴露 omp 内置工具）；`--no-mcp` 等价物（`--only-mcp` 需要服务器名）也未接。
+- omp 审批（`--approval-mode` / `--auto-approve`）、子 agent、会话命令（`open_session` / `resume` / `branch` / `navigate_tree`）。
+- omp 的提问（`ask_user` / `extension_ui_request`）往返。
+- `rpc_chunk` 重组（`ready` 报 `maxFrameBytes` 1 MiB，超大帧暂不重组）。
+- daemon 空闲回收。
+- `discoverPiBinary` / `discoverOmpBinary` 现在是两份同形状实现，第一刀不合并以保证 pi 路径不动。
+- omp 侧 provider / model 映射：App 合成的 `cot-gw-*` provider id 会让 omp 直接退出，omp 只传 `--model`，模型需在 omp 自己的配置里存在。
 
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。

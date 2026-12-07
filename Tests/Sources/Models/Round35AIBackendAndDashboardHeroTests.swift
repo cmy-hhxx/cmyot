@@ -604,7 +604,7 @@ struct Round35AIBackendAndDashboardHeroTests {
         #expect(!html.contains("M12 2l2.4 7.2"))
         #expect(html.contains("@文档"))
         #expect(html.contains("@Bots"))
-        #expect(html.contains("新建工作区"))
+        #expect(html.contains("createWorkspace"))
     }
     
     
@@ -702,5 +702,265 @@ struct Round35AIBackendAndDashboardHeroTests {
         }
         
         #expect(hosting.view.superview != nil || window.contentView === hosting.view)
+    }
+
+
+    // MARK: 10. Harness Dialect Descriptor (pi argv pinned, omp argv filtered)
+
+    @Test func piDialectLaunchArgumentsAndSignalsStayByteIdentical() {
+        let butlerArgs = PiHarnessDialect.pi.launchArguments(
+            extensionPath: "/tmp/agent/extensions/cot-tools.ts",
+            providerID: "cot-gw-abcdef0123",
+            modelID: "mock-model",
+            sessionDirectoryPath: "/tmp/agent/sessions/rpc-butler",
+            systemPromptFilePath: "/tmp/agent/runtime/butler-system.md",
+            allowsBuiltinTools: true,
+            thinkingLevel: nil
+        )
+        #expect(butlerArgs == [
+            "--mode", "rpc",
+            "--offline",
+            "--no-extensions",
+            "-e", "/tmp/agent/extensions/cot-tools.ts",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+            "--no-approve",
+            "--provider", "cot-gw-abcdef0123",
+            "--model", "mock-model",
+            "--session-dir", "/tmp/agent/sessions/rpc-butler",
+            "--system-prompt", "/tmp/agent/runtime/butler-system.md",
+        ])
+
+        let newsArgs = PiHarnessDialect.pi.launchArguments(
+            extensionPath: "/tmp/agent/extensions/cot-tools.ts",
+            providerID: "cot-gw-abcdef0123",
+            modelID: "mock-model",
+            sessionDirectoryPath: "/tmp/agent/sessions/rpc-news",
+            systemPromptFilePath: "/tmp/agent/runtime/news-system.md",
+            allowsBuiltinTools: false,
+            thinkingLevel: "high"
+        )
+        #expect(newsArgs == [
+            "--mode", "rpc",
+            "--offline",
+            "--no-extensions",
+            "-e", "/tmp/agent/extensions/cot-tools.ts",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+            "--no-approve",
+            "--provider", "cot-gw-abcdef0123",
+            "--model", "mock-model",
+            "--session-dir", "/tmp/agent/sessions/rpc-news",
+            "--system-prompt", "/tmp/agent/runtime/news-system.md",
+            "--no-builtin-tools",
+            "--thinking", "high",
+        ])
+
+        #expect(PiHarnessDialect.pi.executableName == "pi")
+        #expect(PiHarnessDialect.pi.requiresReadyHandshake == false)
+        #expect(PiHarnessDialect.pi.readyEventName == nil)
+        #expect(PiHarnessDialect.pi.promptResultEventName == nil)
+        #expect(PiHarnessDialect.pi.settledEventNames == ["agent_settled"])
+        #expect(PiHarnessDialect.pi.commandsCatalogCommand == "get_commands")
+    }
+
+
+    @Test func ompDialectFiltersPiOnlySwitchesAndDeclaresItsHandshakeSignals() {
+        let args = PiHarnessDialect.omp.launchArguments(
+            extensionPath: "/tmp/agent/extensions/cot-tools.ts",
+            providerID: "cot-gw-abcdef0123",
+            modelID: "mock-model",
+            sessionDirectoryPath: "/tmp/agent/sessions/rpc-butler",
+            systemPromptFilePath: "/tmp/agent/runtime/butler-system.md",
+            allowsBuiltinTools: false,
+            thinkingLevel: "low"
+        )
+        #expect(args == [
+            "--mode", "rpc",
+            "--offline",
+            "--no-extensions",
+            "-e", "/tmp/agent/extensions/cot-tools.ts",
+            "--no-skills",
+            "--no-context-files",
+            "--no-ui",
+            "--model", "mock-model",
+            "--session-dir", "/tmp/agent/sessions/rpc-butler",
+            "--system-prompt", "/tmp/agent/runtime/butler-system.md",
+            "--thinking", "low",
+        ])
+        for piOnly in ["--no-mcp", "--no-approve", "--no-prompt-templates", "--no-themes", "--no-builtin-tools", "--provider"] {
+            #expect(!args.contains(piOnly))
+        }
+
+        #expect(PiHarnessDialect.omp.executableName == "omp")
+        #expect(PiHarnessDialect.omp.requiresReadyHandshake == true)
+        #expect(PiHarnessDialect.omp.readyEventName == "ready")
+        #expect(PiHarnessDialect.omp.promptResultEventName == "prompt_result")
+        #expect(PiHarnessDialect.omp.settledEventNames == ["session_settled"])
+        #expect(PiHarnessDialect.omp.commandsCatalogCommand == "get_available_commands")
+    }
+
+
+    // MARK: 11. omp Dialect Runs One Turn Behind The `ready` Handshake
+
+    /// Writes a self-contained mock `omp --mode rpc` script: it delays `ready`, records any command that
+    /// arrives before the handshake, and answers one prompt with omp-shaped frames.
+    private func writeMockOmpRPCScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-omp-rpc.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, threading, time
+
+        HERE = os.path.dirname(os.path.abspath(__file__))
+        MARKER = os.path.join(HERE, "early-command.txt")
+        lock = threading.Lock()
+        state = {"ready": False}
+
+        def emit(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n")
+            sys.stdout.flush()
+
+        def handle(cmd):
+            cid = cmd.get("id")
+            ctype = cmd.get("type")
+            if ctype in ("set_model", "set_thinking_level", "new_session", "get_state", "abort"):
+                emit({"type": "response", "id": cid, "command": ctype, "success": True})
+                return
+            if ctype != "prompt":
+                return
+            emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+            if "CASE_ERROR" in cmd.get("message", ""):
+                emit({"type": "agent_end", "messages": [], "isTerminal": True, "yielded": True})
+                emit({"type": "prompt_result", "id": cid, "agentInvoked": True, "status": "error", "error": {"message": "omp mock failure"}})
+                emit({"type": "session_settled"})
+                return
+            emit({"type": "thinking_level_changed", "thinkingLevel": "low"})
+            emit({"type": "agent_start"})
+            emit({"type": "turn_start"})
+            emit({"type": "message_start", "message": {"role": "assistant", "content": []}, "messageId": "msg-1"})
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "OMP_"}})
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "MOCK_OK"}})
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_end", "contentIndex": 0, "content": "OMP_MOCK_OK"}})
+            emit({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "OMP_MOCK_OK"}], "stopReason": "stop"}, "messageId": "msg-1"})
+            emit({"type": "turn_end"})
+            emit({"type": "agent_end", "messages": [], "isTerminal": True, "yielded": True})
+            emit({"type": "prompt_result", "id": cid, "agentInvoked": True, "status": "completed", "sessionSettled": True})
+            emit({"type": "session_settled"})
+
+        def reader():
+            for raw in sys.stdin:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                with lock:
+                    if not state["ready"]:
+                        with open(MARKER, "w") as fh:
+                            fh.write(raw)
+                try:
+                    cmd = json.loads(raw)
+                except Exception:
+                    continue
+                handle(cmd)
+
+        threading.Thread(target=reader, daemon=True).start()
+        time.sleep(0.6)
+        with lock:
+            state["ready"] = True
+        emit({"type": "ready", "protocolVersion": 1, "supportedProtocolVersions": [1, 2], "maxFrameBytes": 1048576, "maxReassembledFrameBytes": 67108864})
+        emit({"type": "available_commands_update", "commands": []})
+        emit({"type": "rpc_chunk", "id": "chunk-1", "index": 0, "total": 1, "data": "{}"})
+        threading.Event().wait()
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
+
+
+    private func makeOmpTurnRequest(in tempDir: URL, agentDir: URL, mockOmp: URL, userPrompt: String) -> PiRPCTurnRequest {
+        PiRPCTurnRequest(
+            channel: .butler,
+            dialect: .omp,
+            binaryPath: mockOmp.path(percentEncoded: false),
+            agentDirectoryURL: agentDir,
+            databasePath: tempDir.appending(path: "cot.sqlite3").path(percentEncoded: false),
+            workspaceConfigStamp: "omp-1",
+            workingDirectoryURL: nil,
+            logicalSessionKey: "omp-sess-1",
+            providerID: "mock-provider",
+            modelID: "mock-model",
+            thinkingLevel: nil,
+            systemPrompt: "sys",
+            userPrompt: userPrompt,
+            priorHistoryContext: nil
+        )
+    }
+
+
+    private func makeOmpRuntime() -> PiRPCRuntime {
+        PiRPCRuntime(timeoutPolicy: .init(
+            promptAckSeconds: 6,
+            cotToolTimeoutSeconds: 5,
+            workspaceToolTimeoutSeconds: 5,
+            idleTurnTimeoutSeconds: 10,
+            maxTurnDurationSeconds: 20,
+            abortGraceMilliseconds: 120
+        ))
+    }
+
+
+    @Test func ompDialectWaitsForReadyFrameAndSettlesOnPromptResult() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpRPCScript(in: tempDir)
+        let agentDir = tempDir.appending(path: "OmpKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: agentDir.appending(path: "extensions", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("// noop".utf8).write(to: agentDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        var sawSettled = false
+        let result = try await runtime.runTurn(
+            self.makeOmpTurnRequest(in: tempDir, agentDir: agentDir, mockOmp: mockOmp, userPrompt: "hello omp")
+        ) { event in
+            if case .settled = event { sawSettled = true }
+        }
+
+        #expect(result.text == "OMP_MOCK_OK")
+        #expect(result.toolNames.isEmpty)
+        #expect(sawSettled)
+        // No command may reach the daemon before its `ready` frame.
+        #expect(!FileManager.default.fileExists(atPath: tempDir.appending(path: "early-command.txt").path(percentEncoded: false)))
+    }
+
+
+    @Test func ompDialectFailsTurnOnErrorPromptResult() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpRPCScript(in: tempDir)
+        let agentDir = tempDir.appending(path: "OmpKernel", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: agentDir.appending(path: "extensions", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("// noop".utf8).write(to: agentDir.appending(path: "extensions/\(PiCotToolsExtension.filename)"))
+
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        do {
+            _ = try await runtime.runTurn(
+                self.makeOmpTurnRequest(in: tempDir, agentDir: agentDir, mockOmp: mockOmp, userPrompt: "CASE_ERROR")
+            ) { _ in }
+            Issue.record("Expected an error prompt_result to fail the turn")
+        } catch {
+            #expect("\(error)".contains("omp mock failure"))
+        }
     }
 }
