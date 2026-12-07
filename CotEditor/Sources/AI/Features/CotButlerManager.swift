@@ -1129,6 +1129,9 @@ final class CotButlerManager {
         let clean = persona.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         self.database.aiPersona = clean
+        if self.database === CotLocalDatabase.shared {
+            CotMemoryStore.shared.writeSoul(clean, for: .butler)
+        }
         if clearPerBotOverrides {
             for botID in AIBotID.allCases {
                 var cfg = AIBotStore.shared.config(for: botID)
@@ -2684,7 +2687,8 @@ final class CotButlerManager {
     ) -> String {
         let workspaceSummary = CotAgentCoordinator.shared.workspaceContextSummary()
         let kyc = self.memoryStore.compiledKYCContext()
-        let globalPersona = self.database.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
+        let soul = self.database === CotLocalDatabase.shared ? CotMemoryStore.shared.soul(.butler) : nil
+        let globalPersona = soul ?? self.database.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         let butlerCfg = AIBotStore.shared.config(for: .butler)
         let customPersona = butlerCfg.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
         let stagePrompt = AIBotStore.shared.systemPrompt(for: .butler).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2705,7 +2709,7 @@ final class CotButlerManager {
         if !activeModel.isEmpty {
             lines.append("你当前使用的模型：\(activeModel)")
         }
-        if !customPersona.isEmpty {
+        if soul == nil, !customPersona.isEmpty {
             lines.append("用户为你设定的风格：\(customPersona)")
         }
         if !stagePrompt.isEmpty {

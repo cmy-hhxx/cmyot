@@ -208,6 +208,30 @@ final class ToolbarButlerBotButtonView: NSView {
         openJournal.target = self
         menu.addItem(openJournal)
         
+        let openSoul = NSMenuItem(
+            title: AppLanguage.text("打开 SOUL.md", en: "Open SOUL.md"),
+            action: #selector(self.openSoulDocument(_:)),
+            keyEquivalent: ""
+        )
+        openSoul.target = self
+        menu.addItem(openSoul)
+        
+        let openMemory = NSMenuItem(
+            title: AppLanguage.text("打开 MEMORY.md", en: "Open MEMORY.md"),
+            action: #selector(self.openMemoryDocument(_:)),
+            keyEquivalent: ""
+        )
+        openMemory.target = self
+        menu.addItem(openMemory)
+        
+        let undoMemory = NSMenuItem(
+            title: AppLanguage.text("撤销上次记忆改动", en: "Undo Last Memory Change"),
+            action: #selector(self.undoMemoryChange(_:)),
+            keyEquivalent: ""
+        )
+        undoMemory.target = self
+        menu.addItem(undoMemory)
+        
         let recordTip = NSMenuItem(
             title: AppLanguage.text("立即弹出一条主动提醒", en: "Show Proactive Tip Now"),
             action: #selector(self.triggerProactiveTipNow(_:)),
@@ -256,6 +280,29 @@ final class ToolbarButlerBotButtonView: NSView {
     @objc private func openTodayJournal(_ sender: Any?) {
         ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
         ProactiveDailyJournalService.shared.openTodayJournalWindow(preferredWindow: self.window)
+    }
+    
+    
+    @objc private func openSoulDocument(_ sender: Any?) {
+        _ = CotMemoryStore.shared.soul(.butler)
+        self.openWorkspaceDocument(CotMemoryStore.shared.soulURL(.butler))
+    }
+    
+    
+    @objc private func openMemoryDocument(_ sender: Any?) {
+        CotMemoryStore.shared.reloadBotMemory(.butler)
+        self.openWorkspaceDocument(CotMemoryStore.shared.memoryURL(.butler))
+    }
+    
+    
+    @objc private func undoMemoryChange(_ sender: Any?) {
+        _ = CotMemoryStore.shared.undoLastMemoryChange(for: .butler)
+    }
+    
+    
+    private func openWorkspaceDocument(_ url: URL?) {
+        guard let url else { return }
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
     }
     
     

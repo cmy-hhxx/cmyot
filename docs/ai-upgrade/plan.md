@@ -124,6 +124,28 @@
 
 放在 WebUI 内（IM 侧栏新 tab），菜单栏 tip 点击跳到这里。结构照 orca 的 bot Home：Needs you → 进行中 → 历史汇报 → 自动化（自动化栏先留位，触发器排在最后）。
 
+### 3.5 SOUL.md / MEMORY.md（照 orca 的 bot 文件夹）
+
+参考 orca（`github.com/stablyai/orca`，MIT；`orca.dev/docs/bots`）：一个 bot 活在一台电脑的一个文件夹里，soul、memory、abilities 都是文件夹里的纯文件；聊天记录留在 App 自己的存储里。
+
+| 项 | orca | 本仓落地 |
+|---|---|---|
+| 位置 | bot 自己的文件夹 | `<agentDir>/agents/<botID>/SOUL.md`、`MEMORY.md`（M5 先只做总管） |
+| SOUL.md | `# 名字` + 首段即 bot 描述；初始是一行 starter | 同；`BotSoul.starter` / `BotSoul.description`，starter 未被替换时描述为空 |
+| MEMORY.md | 一行一条事实，可带 `YYYY-MM-DD`；其余内容逐字节保留 | 同；标题 / 表格行 / HTML 注释 / 分隔线 / 代码围栏内的行都不算事实 |
+| 事实身份 | 按词（忽略日期、来源标记与空白） | `BotMemoryLines.factKey`；同一事实改写后仍算同一条 |
+| 来源 | App（不是 bot）在 ` · from: ` 之后写 | `BotMemoryLines.tag`：新事实盖 `label`，已有事实保留旧标记 |
+| 会话注入 | 只加载前 200 行，其余留在磁盘 | `BotMemoryLines.loadedLines` + 提示「N more lines stay in MEMORY.md」 |
+| 写入 | 每 bot 串行 + 比对后替换（3 次重试），缺失时独占创建 | `CotMemoryStore.mutate`：读 → 改 → 复核 → 原子写，3 次重试 |
+| record 与补回 | App 记录上次内容；一轮结束把写丢的事实补回 | `recordedMemory` + `putBackLostFacts`；**不自动调用**（见下） |
+| 历史与撤销 | 存在 bot 文件夹之外，bot 自己的工具改不到 | 新表 `bot_memory_history`（App 库）+ `undoLastMemoryChange` |
+| 更长的笔记 | `memory/<topic>.md` | 种子说明里写明，文件由 bot / 用户自己维护 |
+
+与 orca 的两处有意偏离：
+
+- **不自动补回**。orca 在一轮结束时把 bot 写丢的事实补回；CotEditor 本身是编辑器，用户在编辑器里删掉一行不该被 App 复活，所以补回只在显式调用时发生。
+- **SQLite 仍保留派生索引**（`user_kyc_memories`）。文件是真相，索引按事实文本匹配，既有 factKey / 置信度 / 来源 / 维度都不丢，随记、汇报、记忆 agent 等消费者不用改。
+
 ## 4. 里程碑
 
 | 里程碑 | 内容 | 产出 / 验收 |
@@ -133,7 +155,7 @@
 | M2 | harness 家族化：抽 protocol、omp 方言、argv 过滤、ready 握手、omp 冒烟 | pi 行为逐字节不变；omp 能跑通一轮 |
 | M3 | Needs you + 总管主页 | 队列可答、主页四栏可用 |
 | M4 | harness 覆盖面：群聊 / 会议 / 自定义 bot 也能用 harness，多 bot 并行 | 群聊墙钟 ≈ 最慢单个 bot |
-| M5 | SOUL.md / MEMORY.md 外置 | 人设与记忆可读可改 |
+| M5 | SOUL.md / MEMORY.md 外置 | 人设与记忆可读可改（2026-12-07 完成，见 §4.6） |
 | 之后 | worktree 隔离、diff 行内批注回注、定时 / 事件触发器 | — |
 
 ### 4.1 M0 结果（2026-12-06）
@@ -216,6 +238,20 @@ M1 期间修掉的两个实现缺陷：
 | 门禁 | 形式验证 24 文件 0 error / 0 warning；48 个测试（3 个 suite）通过 |
 | bundle | 440,552 B |
 | 未验证 | 真机点击气泡 → 主页的端到端手感（需运行 App） |
+
+### 4.6 M5 结果（2026-12-07）
+
+| 项 | 结果 |
+|---|---|
+| 文件 | `<agentDir>/agents/butler/SOUL.md`、`MEMORY.md`；首次运行从现有人设与 SQLite 记忆播种（按 `updated_at` 倒序、带日期与 ` · from: `） |
+| 写入 | `upsert_memory` / `delete_memory` / 记忆抽取 agent / 人设 bot 全部经文件落盘；App 侧人设写入（设置面板、动作队列 `update_global_persona`、`applyGlobalPersonaToAllBots`）写进 SOUL.md |
+| 注入 | 总管提示与每 bot 的 `SYSTEM.md` 用 SOUL.md + MEMORY.md 前 200 行；自选股 / 信源 / 博主 / 播客仍来自 SQLite |
+| 历史与撤销 | 新表 `bot_memory_history`（App 库，bot 文件夹之外）；工具栏菜单「撤销上次记忆改动」 |
+| 入口 | 工具栏右键菜单：打开 SOUL.md / 打开 MEMORY.md / 撤销上次记忆改动 |
+| 测试 | 新增 10 个（行引擎 5、SOUL 1、存储 4）；既有记忆测试全绿 |
+| 门禁 | 形式验证 9 文件 0 error / 0 warning；45 个测试（4 个 suite）通过 |
+| 未做 | 其它 bot 的 SOUL/MEMORY（先只做总管）；`memory/<topic>.md` 的读写工具；orca 的夜间记忆整理与记忆历史浏览界面 |
+| 未验证 | 真机里改 SOUL.md / MEMORY.md 后下一轮对话的端到端效果（需运行 App） |
 
 ## 5. 硬约束（会被测试卡住的地方）
 - WebUI 源码改动必须重建 `CotEditor/Resources/BeautifulAgentUI.html`（测试断言的是 bundle）。

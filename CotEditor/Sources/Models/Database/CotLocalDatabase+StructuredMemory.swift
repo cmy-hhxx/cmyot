@@ -328,6 +328,19 @@ extension CotLocalDatabase {
         );
         CREATE INDEX IF NOT EXISTS idx_memory_journal_ts ON user_memory_journal(timestamp DESC);
 
+        CREATE TABLE IF NOT EXISTS bot_memory_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bot_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            before_text TEXT NOT NULL,
+            after_text TEXT NOT NULL,
+            added_count INTEGER NOT NULL DEFAULT 0,
+            removed_count INTEGER NOT NULL DEFAULT 0,
+            undone_at REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_memory_history_bot ON bot_memory_history(bot_id, id DESC);
+
         CREATE TABLE IF NOT EXISTS user_watchlist_stocks (
             instrument_id TEXT PRIMARY KEY,
             namespace TEXT NOT NULL,
@@ -838,6 +851,91 @@ extension CotLocalDatabase {
     }
     
     
+    /// One recorded change to a bot's `MEMORY.md`, kept outside the bot's folder so its own tools cannot rewrite it.
+    nonisolated struct BotMemoryHistoryRow: Sendable, Equatable {
+        var id: Int64
+        var botID: String
+        var author: String
+        var createdAt: Date
+        var beforeText: String
+        var afterText: String
+        var addedCount: Int
+        var removedCount: Int
+        var undoneAt: Date?
+    }
+
+
+    func appendBotMemoryHistory(
+        botID: String,
+        author: String,
+        beforeText: String,
+        afterText: String,
+        addedCount: Int,
+        removedCount: Int
+    ) {
+        let sql = """
+        INSERT INTO bot_memory_history (bot_id, author, created_at, before_text, after_text, added_count, removed_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, botID, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 2, author, -1, self.transientDestructor)
+            sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
+            sqlite3_bind_text(stmt, 4, beforeText, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 5, afterText, -1, self.transientDestructor)
+            sqlite3_bind_int(stmt, 6, Int32(max(0, addedCount)))
+            sqlite3_bind_int(stmt, 7, Int32(max(0, removedCount)))
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+
+    /// The newest change of `botID` that has not been undone yet.
+    func latestBotMemoryHistory(botID: String) -> BotMemoryHistoryRow? {
+        let sql = """
+        SELECT id, bot_id, author, created_at, before_text, after_text, added_count, removed_count, undone_at
+        FROM bot_memory_history WHERE bot_id = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_text(stmt, 1, botID, -1, self.transientDestructor)
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let botCStr = sqlite3_column_text(stmt, 1),
+              let authorCStr = sqlite3_column_text(stmt, 2),
+              let beforeCStr = sqlite3_column_text(stmt, 4),
+              let afterCStr = sqlite3_column_text(stmt, 5)
+        else { return nil }
+        return BotMemoryHistoryRow(
+            id: sqlite3_column_int64(stmt, 0),
+            botID: String(cString: botCStr),
+            author: String(cString: authorCStr),
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+            beforeText: String(cString: beforeCStr),
+            afterText: String(cString: afterCStr),
+            addedCount: Int(sqlite3_column_int(stmt, 6)),
+            removedCount: Int(sqlite3_column_int(stmt, 7)),
+            undoneAt: sqlite3_column_type(stmt, 8) == SQLITE_NULL
+                ? nil
+                : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
+        )
+    }
+
+
+    func markBotMemoryHistoryUndone(id: Int64) {
+        let sql = "UPDATE bot_memory_history SET undone_at = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_double(stmt, 1, Date().timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 2, id)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+
     func appendMemoryJournal(actorBot: String, changeType: String, dimension: String, summary: String) {
         let sql = "INSERT INTO user_memory_journal (timestamp, actor_bot, change_type, dimension, summary) VALUES (?, ?, ?, ?, ?);"
         var stmt: OpaquePointer?

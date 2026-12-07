@@ -326,4 +326,188 @@ struct Round36ButlerWorkspaceAndMemoryTests {
         #expect(html.contains("reorderWorkspaces"))
         #expect(html.contains("themePageHex"))
     }
+
+
+    // MARK: 5. Bot Folder Documents (SOUL.md / MEMORY.md)
+
+    @Test func memoryLinesParseFactsDatesAndSourcesAndSkipNonFacts() {
+        let text = """
+        # Memory
+
+        One line per fact, newest first. Longer notes go in memory/<topic>.md.
+
+        - 2026-12-07 喜欢短句 · from: butler
+        - 独立开发者
+        * 常用 Swift
+        ## 标题不是事实
+        | 表格 | 行 |
+        ---
+        ```
+        - 围栏里的不是事实
+        ```
+        """
+        let facts = BotMemoryLines.parseFacts(text)
+        #expect(facts.map(\.text) == ["喜欢短句", "独立开发者", "常用 Swift"])
+        #expect(facts[0].date == "2026-12-07")
+        #expect(facts[0].source == "butler")
+        #expect(facts[1].date == nil)
+        #expect(facts[1].source == nil)
+        #expect(BotMemoryLines.factKey(" 喜欢   短句 ") == "喜欢 短句")
+    }
+
+
+    @Test func memoryLinesAddEditForgetAndTagKeepEverythingElse() throws {
+        let base = "# Memory\n\nOne line per fact, newest first. Longer notes go in memory/<topic>.md.\n\n- 旧事实\n"
+        let added = BotMemoryLines.add(fact: "新事实", date: "2026-12-07", to: base)
+        #expect(added.contains("- 2026-12-07 新事实"))
+        #expect(added.contains("- 旧事实"))
+
+        let addedIndex = try #require(added.range(of: "新事实")?.lowerBound)
+        let oldIndex = try #require(added.range(of: "旧事实")?.lowerBound)
+        #expect(addedIndex < oldIndex)
+        #expect(BotMemoryLines.add(fact: "新事实", date: "2026-12-08", to: added) == added)
+
+        let tagged = BotMemoryLines.tag(before: base, after: added, label: "butler")
+        #expect(tagged.contains("- 2026-12-07 新事实 · from: butler"))
+        #expect(!tagged.contains("旧事实 · from:"))
+
+        let fact = try #require(BotMemoryLines.parseFacts(tagged).first { $0.text == "新事实" })
+        let edited = BotMemoryLines.edit(fact: fact, nextText: "改过的事实", in: tagged)
+        #expect(edited.contains("- 2026-12-07 改过的事实 · from: butler"))
+        #expect(edited.contains("- 旧事实"))
+
+        let forgotten = BotMemoryLines.forget(fact: fact, in: tagged)
+        #expect(!forgotten.contains("新事实"))
+        #expect(forgotten.contains("- 旧事实"))
+    }
+
+
+    @Test func memoryLinesChangeApplyAndPutBackRestoreLostFacts() {
+        let before = "# Memory\n\n- 甲\n- 乙\n"
+        let after = "# Memory\n\n- 甲\n- 丙\n"
+        let change = BotMemoryLines.change(before: before, after: after)
+        #expect(change.added.map(\.line) == ["- 丙"])
+        #expect(change.removed.map(\.line) == ["- 乙"])
+        #expect(BotMemoryLines.apply(change, to: before) == after)
+
+        let lost = BotMemoryLines.change(before: after, after: before).added
+        let restored = BotMemoryLines.apply(BotMemoryLines.Change(added: lost, removed: []), to: after)
+        #expect(BotMemoryLines.factKeys(before).isSubset(of: BotMemoryLines.factKeys(restored)))
+        #expect(BotMemoryLines.factKeys(restored).contains("乙"))
+        #expect(BotMemoryLines.merge(change, change).added.count == 1)
+    }
+
+
+    @Test func memoryLinesLoadOnlyTheSessionCap() {
+        let lines = (1...250).map { "- 事实\($0)" }.joined(separator: "\n")
+        let loaded = BotMemoryLines.loadedLines(lines)
+        #expect(loaded.lines.count == BotMemoryLines.indexLineCap)
+        #expect(loaded.omitted == 50)
+        #expect(BotMemoryLines.countLines(lines) == 250)
+        #expect(BotMemoryLines.countLines("") == 0)
+    }
+
+
+    @Test func soulStarterHasNoDescriptionUntilTheOwnerWritesOne() {
+        #expect(BotSoul.description(BotSoul.starter(name: "总管")) == nil)
+        let written = "# 总管\n\n说话直接，先给结论。\n\n## 边界\n- 不替用户发邮件\n"
+        #expect(BotSoul.description(written) == "说话直接，先给结论。")
+    }
+
+
+    @Test func memoryStoreSeedsBotFolderAndAdoptsHandEdits() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "bot-docs.sqlite3"))
+        let seedStore = CotMemoryStore(database: db)
+        seedStore.upsertMemory(dimension: .writingStyle, factKey: "short_sentences", title: "喜欢短句", detail: "正文不超过三行")
+
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let memoryURL = try #require(store.memoryURL(.butler))
+        let seeded = try String(contentsOf: memoryURL, encoding: .utf8)
+        #expect(seeded.contains(BotMemoryLines.seedIntro))
+        #expect(seeded.contains("喜欢短句：正文不超过三行"))
+        #expect(seeded.contains(" · from: user_explicit"))
+        #expect(store.memories.contains { $0.factKey == "short_sentences" })
+
+        let handWritten = "# Memory\n\nOne line per fact, newest first. Longer notes go in memory/<topic>.md.\n\n- 手写的新事实\n"
+        try handWritten.write(to: memoryURL, atomically: true, encoding: .utf8)
+        store.reloadBotMemory(.butler)
+        #expect(store.memories.contains { $0.title == "手写的新事实" })
+        #expect(!store.memories.contains { $0.factKey == "short_sentences" })
+    }
+
+
+    @Test func memoryStoreWritesFactsToFileStampsSourceAndUndoes() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "bot-writes.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let memoryURL = try #require(store.memoryURL(.butler))
+
+        #expect(store.addFact("第一件事", author: "butler"))
+        let text = try String(contentsOf: memoryURL, encoding: .utf8)
+        #expect(text.contains("- \(BotMemoryLines.date(Date())) 第一件事 · from: butler"))
+        #expect(store.memories.contains { $0.title == "第一件事" && $0.source == "butler" })
+
+        #expect(store.forgetFact("第一件事"))
+        #expect(!store.memories.contains { $0.title == "第一件事" })
+
+        #expect(store.undoLastMemoryChange(for: .butler))
+        #expect(store.memories.contains { $0.title == "第一件事" })
+    }
+
+
+    @Test func memoryStorePutsBackFactsALostWriteDropped() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "bot-putback.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let memoryURL = try #require(store.memoryURL(.butler))
+        #expect(store.addFact("甲"))
+        #expect(store.addFact("乙"))
+
+        let lost = BotMemoryLines.drop(fact: "乙", from: try String(contentsOf: memoryURL, encoding: .utf8)).text
+        try lost.write(to: memoryURL, atomically: true, encoding: .utf8)
+
+        #expect(store.putBackLostFacts(for: .butler))
+        let restored = try String(contentsOf: memoryURL, encoding: .utf8)
+        #expect(BotMemoryLines.factKeys(restored).contains("乙"))
+    }
+
+
+    @Test func memoryStoreSoulSeedsFromPersonaAndSettingsWritesLandInTheFile() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "bot-soul.sqlite3"))
+        db.aiPersona = "说话直接，先给结论。"
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+
+        #expect(store.soulDescription(.butler) == "说话直接，先给结论。")
+
+        store.writeSoul("改成：先讲风险再给方案。", for: .butler)
+        #expect(store.soulDescription(.butler) == "改成：先讲风险再给方案。")
+        #expect(try #require(store.soul(.butler)).hasPrefix("# "))
+    }
+
+
+    @Test func memoryPromptLoadsOnlyTheSessionCapAndNotesTheRest() throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CotLocalDatabase(customURL: tempDir.appending(path: "bot-cap.sqlite3"))
+        let store = CotMemoryStore(database: db, agentsDirectoryURL: tempDir.appending(path: "agents", directoryHint: .isDirectory))
+        let memoryURL = try #require(store.memoryURL(.butler))
+        let lines = (1...250).map { "- 事实\($0)" }.joined(separator: "\n")
+        try lines.write(to: memoryURL, atomically: true, encoding: .utf8)
+
+        let prompt = try #require(store.memoryPrompt(.butler))
+        #expect(prompt.contains("- 事实200"))
+        #expect(!prompt.contains("- 事实201"))
+        #expect(prompt.contains("50 more lines stay in MEMORY.md."))
+    }
 }

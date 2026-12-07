@@ -169,28 +169,19 @@ final class CotMemoryExtractionAgent {
         guard didCompleteAnalysis else { return 0 }
         
         let qualified = candidates.filter { $0.confidence >= 0.65 }
-        self.database.withTransaction {
-            for item in qualified {
-                self.database.upsertKYCMemory(
-                    dimension: item.dimension,
-                    factKey: item.factKey,
-                    title: item.title,
-                    detail: item.detail,
-                    confidence: item.confidence,
-                    source: "memory_agent",
-                    evidenceRef: evidenceLabel,
-                    isPinned: nil,
-                    actorBot: "MemoryAgent"
-                )
-            }
-        }
+        self.memoryStore.upsertMemories(qualified.map { item in
+            CotMemoryStore.MemoryDraft(
+                dimension: item.dimension,
+                factKey: item.factKey,
+                title: item.title,
+                detail: item.detail,
+                confidence: item.confidence,
+                source: "memory_agent",
+                evidenceRef: evidenceLabel,
+                actorBot: "MemoryAgent"
+            )
+        })
         self.database.markAIConversationLogsExtracted(ids: pending.map(\.id))
-        if !qualified.isEmpty {
-            self.memoryStore.reloadMemoriesAndJournal()
-            if self.database === CotLocalDatabase.shared {
-                PiKernelManager.shared.scheduleWorkspaceSync()
-            }
-        }
         self.lastRunAt = Date()
         self.lastExtractedCount = qualified.count
         return qualified.count

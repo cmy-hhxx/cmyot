@@ -22,13 +22,544 @@
 import Foundation
 import Observation
 
+// MARK: - MEMORY.md
+
+/// `MEMORY.md` as the owner sees it: one fact per line, optionally dated, everything else kept byte for byte.
+/// The app, not the bot, writes where a fact came from after `" · from: "`.
+nonisolated enum BotMemoryLines {
+
+    /// Lines of `MEMORY.md` a session loads at start; the rest stays on disk for the bot to read.
+    static let indexLineCap = 200
+    static let sourceSeparator = " · from: "
+    /// The how-to line a new bot's `MEMORY.md` starts with; not a fact.
+    static let seedIntro = "One line per fact, newest first. Longer notes go in memory/<topic>.md."
+    static let seedDocument = "# Memory\n\n\(seedIntro)\n"
+
+    /// One fact line of the file.
+    struct Fact: Equatable, Sendable {
+        /// Index into the file's lines, so an edit touches only this line.
+        var line: Int
+        /// `YYYY-MM-DD`, when the line starts with one.
+        var date: String?
+        var text: String
+        /// Where the app saw it come from; `nil` for the owner's own.
+        var source: String?
+    }
+
+    /// A fact line, and the non-blank line it followed (`nil`: the top of the file).
+    struct Line: Equatable, Sendable {
+        var line: String
+        var after: String?
+    }
+
+    /// What a write did to the facts, by their words: dates, marks and spacing aside.
+    struct Change: Equatable, Sendable {
+        var added: [Line]
+        var removed: [Line]
+
+        static let none = Change(added: [], removed: [])
+        var isEmpty: Bool { self.added.isEmpty && self.removed.isEmpty }
+    }
+
+    private struct Parts {
+        var prefix: String
+        var date: String?
+        var text: String
+        var source: String?
+    }
+
+    private static let listLineRegex = try! NSRegularExpression(pattern: #"^(\s*[-*]\s+)(.*)$"#)
+    /// Headings, table rows, HTML comments and rules never state a fact.
+    private static let notAFactRegex = try! NSRegularExpression(pattern: #"^(?:#{1,6}(?:\s|$)|\||<!--|[\s*_=:-]+$)"#)
+    private static let datedTextRegex = try! NSRegularExpression(pattern: #"^(\d{4}-\d{2}-\d{2})(?:\s*[:–—-]\s*|\s+)(.*)$"#)
+    private static let fenceRegex = try! NSRegularExpression(pattern: #"^\s*(`{3,}(?![^`]*`)|~{3,})"#)
+
+
+    // MARK: Reading
+
+    /// The lines a session loads, and how many past the cap stay on disk.
+    static func loadedLines(_ text: String, cap: Int = BotMemoryLines.indexLineCap) -> (lines: [String], omitted: Int) {
+        let lines = self.split(self.trimmingTrailingWhitespace(text)).lines
+        return (Array(lines.prefix(cap)), max(0, lines.count - cap))
+    }
+
+
+    /// Counted as the session loader counts them, so a gauge matches what the bot sees.
+    static func countLines(_ text: String) -> Int {
+        let trimmed = self.trimmingTrailingWhitespace(text)
+        return trimmed.isEmpty ? 0 : self.split(trimmed).lines.count
+    }
+
+
+    static func parseFacts(_ text: String) -> [Fact] {
+        let lines = self.split(text).lines
+        let parts = self.lineFacts(lines)
+        return lines.indices.compactMap { index in
+            parts[index].map { Fact(line: index, date: $0.date, text: $0.text, source: $0.source) }
+        }
+    }
+
+
+    /// A fact's identity: its words, spacing aside.
+    static func factKey(_ text: String) -> String {
+        self.oneLine(text)
+    }
+
+
+    static func factKeys(_ text: String) -> Set<String> {
+        Set(self.lineFacts(self.split(text).lines).compactMap { $0.map { self.factKey($0.text) } })
+    }
+
+
+    static func find(fact: Fact, in text: String) -> Fact? {
+        let facts = self.parseFacts(text)
+        let same: (Fact) -> Bool = { $0.text == fact.text && $0.date == fact.date }
+        return facts.first { same($0) && $0.line == fact.line } ?? facts.first(where: same)
+    }
+
+
+    /// Local calendar date as `YYYY-MM-DD`.
+    static func date(_ now: Date) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        let year = parts.year ?? 1970
+        let month = parts.month ?? 1
+        let day = parts.day ?? 1
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+
+    // MARK: Writing
+
+    /// Renders one fact line the way the app writes it.
+    static func factLine(prefix: String, date: String?, text: String, source: String? = nil) -> String {
+        var line = prefix
+        if let date { line += "\(date) " }
+        line += text
+        if let source { line += "\(self.sourceSeparator)\(source)" }
+        return line
+    }
+
+
+    /// The facts `after` has that `before` hasn't, and the reverse.
+    static func change(before: String, after: String) -> Change {
+        Change(
+            added: self.difference(from: after, other: before),
+            removed: self.difference(from: before, other: after)
+        )
+    }
+
+
+    /// Both changes as one, each fact once.
+    static func merge(_ a: Change, _ b: Change) -> Change {
+        Change(added: self.unique(a.added + b.added), removed: self.unique(a.removed + b.removed))
+    }
+
+
+    /// `text` with `change` made: its removed facts gone, each added one put back where it followed.
+    static func apply(_ change: Change, to text: String) -> String {
+        guard !change.isEmpty else { return text }
+        let gone = Set(change.removed.compactMap { self.rawFactKey($0.line) })
+        let (lines, eol) = self.split(text)
+        let keys = self.lineFacts(lines).map { $0.map { self.factKey($0.text) } }
+        var kept: [String] = []
+        for (index, raw) in lines.enumerated() {
+            if let key = keys[index], gone.contains(key) { continue }
+            kept.append(raw)
+        }
+        var changed = kept.count != lines.count
+        guard !change.added.isEmpty else { return changed ? kept.joined(separator: eol) : text }
+
+        var present = Set(self.lineFacts(kept).compactMap { $0.map { self.factKey($0.text) } })
+        let buffer = LineBuffer(lines: kept)
+        for added in change.added {
+            guard let key = self.rawFactKey(added.line), !present.contains(key) else { continue }
+            present.insert(key)
+            buffer.insert(added.line, after: added.after)
+            changed = true
+        }
+        return changed ? buffer.lines.joined(separator: eol) : text
+    }
+
+
+    /// `text` without the lines stating `fact`, given as its words or as a whole line.
+    static func drop(fact: String, from text: String) -> (text: String, dropped: Int) {
+        let wanted = self.factParts("- " + self.strippingBullet(fact))
+        let key = wanted.map { self.factKey($0.text) } ?? ""
+        let (lines, eol) = self.split(text)
+        let facts = self.lineFacts(lines)
+        var kept: [String] = []
+        for (index, raw) in lines.enumerated() {
+            if let parts = facts[index], key != "", self.factKey(parts.text) == key { continue }
+            kept.append(raw)
+        }
+        return (kept.joined(separator: eol), lines.count - kept.count)
+    }
+
+
+    /// Newest first: above the first list line, else at the end, or above a code fence the end is in.
+    static func add(fact: String, date: String, to text: String) -> String {
+        let next = self.oneLine(self.defusedSeparators(fact))
+        guard !next.isEmpty else { return text }
+        let (lines, eol) = self.split(text)
+        let line = self.factLine(prefix: "- ", date: date, text: next)
+        let facts = self.lineFacts(lines)
+        let key = self.rawFactKey(line)
+        if facts.contains(where: { parts in
+            guard let parts else { return false }
+            return self.factKey(parts.text) == key
+        }) {
+            return text
+        }
+
+        let first = lines.indices.first { index in
+            self.firstMatch(self.listLineRegex, in: lines[index]) != nil && facts[index] != nil
+        }
+        let open = self.fenceOpeners(lines)[lines.count]
+        let at = first ?? (open == -1 ? lines.count : open)
+        guard at == lines.count else {
+            var updated = lines
+            updated.insert(line, at: at)
+            return updated.joined(separator: eol)
+        }
+        let body = self.trimmingTrailingWhitespace(text)
+        return body + (body.isEmpty ? "" : eol + eol) + line + eol
+    }
+
+
+    /// Rewrites one fact, keeping its bullet, date and source; an empty fact removes the line.
+    static func edit(fact: Fact, nextText: String, in text: String) -> String {
+        var (lines, eol) = self.split(text)
+        let next = self.oneLine(self.defusedSeparators(nextText))
+        if next.isEmpty {
+            if lines.indices.contains(fact.line) { lines.remove(at: fact.line) }
+            return lines.joined(separator: eol)
+        }
+        guard lines.indices.contains(fact.line) else { return text }
+        let prefix = self.lineFacts(lines)[fact.line]?.prefix ?? "- "
+        let line = self.factLine(prefix: prefix, date: fact.date, text: next, source: fact.source)
+        let dashed = self.factLine(prefix: "- ", date: fact.date, text: next, source: fact.source)
+        if self.factParts(line) != nil {
+            lines[fact.line] = line
+        } else if self.factParts(dashed) != nil {
+            lines[fact.line] = dashed
+        }
+        return lines.joined(separator: eol)
+    }
+
+
+    static func forget(fact: Fact, in text: String) -> String {
+        self.edit(fact: fact, nextText: "", in: text)
+    }
+
+
+    /// The app's marks on the lines `after` has that `before` didn't: a fact `before` already had keeps
+    /// its old mark or none, a new one gets `label` (`nil`: the owner's own).
+    static func tag(before: String, after: String, label: String?) -> String {
+        var earlier: [String: Int] = [:]
+        var known: [String: String?] = [:]
+        let was = self.split(before).lines
+        for (index, raw) in was.enumerated() {
+            guard let fact = self.lineFacts(was)[index] else { continue }
+            earlier[raw, default: 0] += 1
+            let key = self.factKey(fact.text)
+            if !known.keys.contains(key) { known[key] = fact.source }
+        }
+
+        let (lines, eol) = self.split(after)
+        let facts = self.lineFacts(lines)
+        var result: [String] = []
+        for (index, raw) in lines.enumerated() {
+            let seen = earlier[raw] ?? 0
+            earlier[raw] = seen - 1
+            guard seen <= 0, let fact = facts[index] else {
+                result.append(raw)
+                continue
+            }
+            let text = self.oneLine(self.defusedSeparators(fact.text))
+            guard !text.isEmpty else {
+                result.append(raw)
+                continue
+            }
+            let key = self.factKey(fact.text)
+            let source = known.keys.contains(key) ? known[key] ?? nil : label
+            result.append(self.factLine(prefix: fact.prefix, date: fact.date, text: text, source: source))
+        }
+        return result.joined(separator: eol)
+    }
+
+
+    // MARK: Line plumbing
+
+    private static func split(_ text: String) -> (lines: [String], eol: String) {
+        if text.contains("\r\n") {
+            return (text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"), "\r\n")
+        }
+        return (text.components(separatedBy: "\n"), "\n")
+    }
+
+
+    private static func trimmingTrailingWhitespace(_ text: String) -> String {
+        var result = text
+        while let last = result.last, last.isWhitespace { result.removeLast() }
+        return result
+    }
+
+
+    private static func oneLine(_ fact: String) -> String {
+        fact.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+
+    private static func strippingBullet(_ fact: String) -> String {
+        let trimmed = fact.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") { return String(trimmed.dropFirst(2)) }
+        return trimmed
+    }
+
+
+    /// A separator lookalike left in the text would read as a source.
+    private static func defusedSeparators(_ text: String) -> String {
+        let pieces = text.components(separatedBy: "·")
+        guard pieces.count > 1 else { return text }
+        var parts = [pieces[0]]
+        for piece in pieces.dropFirst() {
+            let leading = piece.trimmingCharacters(in: .whitespaces)
+            if leading.lowercased().hasPrefix("from:") {
+                parts[parts.count - 1] = (parts.last ?? "").trimmingCharacters(in: .whitespaces)
+                parts.append(" - \(leading)")
+            } else {
+                parts.append("·\(piece)")
+            }
+        }
+        return parts.joined()
+    }
+
+
+    private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> NSTextCheckingResult? {
+        regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text))
+    }
+
+
+    private static func group(_ match: NSTextCheckingResult, _ index: Int, in text: String) -> String? {
+        guard let range = Range(match.range(at: index), in: text) else { return nil }
+        return String(text[range])
+    }
+
+
+    private static func fenceMarker(_ raw: String) -> String? {
+        guard let match = self.firstMatch(self.fenceRegex, in: raw) else { return nil }
+        return self.group(match, 1, in: raw)
+    }
+
+
+    /// For each place between lines (0: above the first, `lines.count`: below the last), the line opening
+    /// the code fence that place is in, or -1.
+    private static func fenceOpeners(_ lines: [String]) -> [Int] {
+        var open: (fence: String, line: Int)?
+        var openers = [-1]
+        for (index, raw) in lines.enumerated() {
+            if let fence = self.fenceMarker(raw) {
+                if open == nil {
+                    open = (fence, index)
+                } else if let current = open,
+                          fence.first == current.fence.first,
+                          fence.count >= current.fence.count,
+                          raw.trimmingCharacters(in: .whitespaces) == fence
+                {
+                    open = nil
+                }
+            }
+            openers.append(open?.line ?? -1)
+        }
+        return openers
+    }
+
+
+    /// Each line's fact, or `nil`: a line in a code fence is never one, whatever it looks like.
+    private static func lineFacts(_ lines: [String]) -> [Parts?] {
+        let openers = self.fenceOpeners(lines)
+        return lines.indices.map { index in
+            (openers[index] == -1 && openers[index + 1] == -1) ? self.factParts(lines[index]) : nil
+        }
+    }
+
+
+    private static func factParts(_ raw: String) -> Parts? {
+        let plain = raw.trimmingCharacters(in: .whitespaces)
+        if plain == self.seedIntro || self.firstMatch(self.notAFactRegex, in: plain) != nil || self.fenceMarker(raw) != nil {
+            return nil
+        }
+
+        var prefix = String(raw.prefix(while: { $0 == " " || $0 == "\t" }))
+        var body = plain
+        if let match = self.firstMatch(self.listLineRegex, in: raw),
+           let listPrefix = self.group(match, 1, in: raw),
+           let listBody = self.group(match, 2, in: raw)
+        {
+            prefix = listPrefix
+            body = listBody.trimmingCharacters(in: .whitespaces)
+        }
+        guard !body.isEmpty else { return nil }
+
+        var date: String?
+        var text = body
+        if let match = self.firstMatch(self.datedTextRegex, in: body),
+           let dated = self.group(match, 1, in: body),
+           let rest = self.group(match, 2, in: body)
+        {
+            date = dated
+            text = rest.trimmingCharacters(in: .whitespaces)
+        }
+
+        var source: String?
+        if let separator = text.range(of: self.sourceSeparator, options: .backwards), separator.lowerBound != text.startIndex {
+            let tail = String(text[separator.upperBound...]).trimmingCharacters(in: .whitespaces)
+            source = tail.isEmpty ? nil : tail
+            text = String(text[..<separator.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        guard !text.isEmpty else { return nil }
+        return Parts(prefix: prefix, date: date, text: text, source: source)
+    }
+
+
+    private static func rawFactKey(_ raw: String) -> String? {
+        self.factParts(raw).map { self.factKey($0.text) }
+    }
+
+
+    private static func difference(from: String, other: String) -> [Line] {
+        let keys = self.factKeys(other)
+        let rows = self.split(from).lines
+        let rowKeys = self.lineFacts(rows).map { $0.map { self.factKey($0.text) } }
+        var result: [Line] = []
+        var previous: String?
+        for (index, raw) in rows.enumerated() {
+            if let key = rowKeys[index], !keys.contains(key) {
+                result.append(Line(line: raw, after: previous))
+            }
+            if !raw.trimmingCharacters(in: .whitespaces).isEmpty { previous = raw }
+        }
+        return result
+    }
+
+
+    private static func unique(_ lines: [Line]) -> [Line] {
+        var seen = Set<String?>()
+        return lines.filter { line in
+            let key = self.rawFactKey(line.line)
+            if seen.contains(key) { return false }
+            seen.insert(key)
+            return true
+        }
+    }
+
+
+    /// Mutable line list that knows where a fact put back goes: after the line it followed, never in a fence.
+    private final class LineBuffer {
+
+        private(set) var lines: [String]
+        private var openers: [Int]?
+
+
+        init(lines: [String]) {
+            self.lines = lines
+            let found = BotMemoryLines.fenceOpeners(lines)
+            self.openers = found.contains(where: { $0 != -1 }) ? found : nil
+        }
+
+
+        func insert(_ line: String, after: String?) {
+            let wanted = self.place(after: after)
+            let at = (self.openers?[wanted] ?? -1) != -1 ? (self.openers?[wanted] ?? wanted) : wanted
+            self.lines.insert(line, at: at)
+            guard var openers = self.openers else { return }
+            openers.insert(-1, at: at + 1)
+            var index = at + 2
+            while index < openers.count {
+                if openers[index] != -1 { openers[index] += 1 }
+                index += 1
+            }
+            self.openers = openers
+        }
+
+
+        private func place(after: String?) -> Int {
+            guard let after else { return 0 }
+            var index = self.lines.count - 1
+            while index >= 0 {
+                if self.lines[index] == after, self.openers?[index + 1] ?? -1 == -1 { return index + 1 }
+                index -= 1
+            }
+            return (self.lines.lastIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? -1) + 1
+        }
+    }
+}
+
+
+// MARK: - SOUL.md
+
+/// `SOUL.md`: who a bot is. Seeded with a starter line the owner replaces; its first paragraph describes the bot.
+nonisolated enum BotSoul {
+
+    static func starter(name: String) -> String {
+        "# \(name)\n\nDescribe \(name) here: what it is for, how it talks, and what it must never do.\n"
+    }
+
+
+    static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+
+    /// The first paragraph that isn't a heading, or `nil` while there is none or it is the starter line.
+    static func description(_ soul: String) -> String? {
+        let paragraphs = self.paragraphs(of: soul)
+        guard let paragraph = paragraphs.first(where: { !$0.hasPrefix("#") }) else { return nil }
+        let range = NSRange(paragraph.startIndex..<paragraph.endIndex, in: paragraph)
+        return self.starterLineRegex.firstMatch(in: paragraph, range: range) == nil ? paragraph : nil
+    }
+
+
+    private static let starterLineRegex = try! NSRegularExpression(
+        pattern: #"^Describe .+ here: what it is for, how it talks, and what it must never do\.$"#
+    )
+    private static let paragraphBreakRegex = try! NSRegularExpression(pattern: #"\n\s*\n"#)
+    private static let innerNewlineRegex = try! NSRegularExpression(pattern: #"\s*\n\s*"#)
+
+
+    /// Its paragraphs, each on one line.
+    private static func paragraphs(of soul: String) -> [String] {
+        let text = self.normalized(soul)
+        let full = NSRange(text.startIndex..<text.endIndex, in: text)
+        let flattened = self.paragraphBreakRegex.stringByReplacingMatches(in: text, range: full, withTemplate: "\u{0}")
+        return flattened.components(separatedBy: "\u{0}")
+            .map { paragraph in
+                let range = NSRange(paragraph.startIndex..<paragraph.endIndex, in: paragraph)
+                return self.innerNewlineRegex
+                    .stringByReplacingMatches(in: paragraph, range: range, withTemplate: " ")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
+    }
+}
+
+
+// MARK: - Store
+
 /// Central @MainActor store exposing the user's structured SQLite KYC memories,
 /// audit journal, watched stocks, saved podcasts, followed feeds, and X creators.
+///
+/// A bot's persona and long-term memory live as plain Markdown in its own folder (`SOUL.md`, `MEMORY.md`);
+/// SQLite keeps a derived index plus the memory history, so existing consumers keep working.
 @MainActor @Observable
 final class CotMemoryStore {
-    
-    static let shared = CotMemoryStore()
-    
+
+    static let shared = CotMemoryStore(
+        agentsDirectoryURL: CotLocalDatabase.isRunningUnitTests
+            ? nil
+            : PiKernelManager.shared.agentDirectoryURL.appending(path: "agents", directoryHint: .isDirectory)
+    )
+
     private(set) var memories: [UserKYCMemoryRecord] = []
     private(set) var journal: [UserMemoryJournalEntry] = []
     private(set) var stocks: [WatchlistStockRecord] = []
@@ -36,15 +567,22 @@ final class CotMemoryStore {
     private(set) var feeds: [FollowedFeedRecord] = []
     private(set) var creators: [FollowedCreatorRecord] = []
     private(set) var revision: Int = 0
-    
+
     private let database: CotLocalDatabase
+    /// `<agentDir>/agents`, one folder per bot holding `SOUL.md` and `MEMORY.md`; `nil` keeps SQLite-only behaviour.
+    private let agentsDirectoryURL: URL?
+    /// `MEMORY.md` as the app last recorded it, and when it was read, per bot.
+    private var recordedMemory: [String: String] = [:]
+    private var memoryModifiedAt: [String: Date] = [:]
     private var dbObserver: (any NSObjectProtocol)?
-    
-    
-    init(database: CotLocalDatabase = .shared) {
+
+
+    init(database: CotLocalDatabase = .shared, agentsDirectoryURL: URL? = nil) {
         self.database = database
+        self.agentsDirectoryURL = agentsDirectoryURL
         self.reloadFromDatabase()
-        
+        self.reloadBotMemory(.butler)
+
         if database === CotLocalDatabase.shared {
             self.dbObserver = NotificationCenter.default.addObserver(
                 forName: CotLocalDatabase.structuredAssetsDidChangeNotification,
@@ -57,15 +595,15 @@ final class CotMemoryStore {
             }
         }
     }
-    
-    
+
+
     isolated deinit {
         if let dbObserver {
             NotificationCenter.default.removeObserver(dbObserver)
         }
     }
-    
-    
+
+
     func reloadFromDatabase() {
         self.memories = self.database.fetchKYCMemories()
         self.journal = self.database.fetchMemoryJournal(limit: 40)
@@ -75,41 +613,55 @@ final class CotMemoryStore {
         self.creators = self.database.fetchFollowedCreators()
         self.revision &+= 1
     }
-    
-    
+
+
     func reloadMemoriesAndJournal() {
         self.memories = self.database.fetchKYCMemories()
         self.journal = self.database.fetchMemoryJournal(limit: 40)
         self.revision &+= 1
     }
-    
-    
+
+
     func reloadStocks() {
         self.stocks = self.database.fetchWatchlistStocks()
         self.revision &+= 1
     }
-    
-    
+
+
     func reloadPodcasts() {
         self.podcasts = self.database.fetchStoredPodcasts()
         self.revision &+= 1
     }
-    
-    
+
+
     func reloadFeeds() {
         self.feeds = self.database.fetchFollowedFeeds()
         self.revision &+= 1
     }
-    
-    
+
+
     func reloadCreators() {
         self.creators = self.database.fetchFollowedCreators()
         self.revision &+= 1
     }
-    
-    
+
+
     // MARK: - KYC Memory Operations
-    
+
+    /// One memory write request; metadata that `MEMORY.md` does not carry stays in SQLite.
+    struct MemoryDraft: Sendable {
+        var dimension: KYCDimension
+        var factKey: String
+        var title: String
+        var detail: String = ""
+        var confidence: Double = 0.9
+        var source: String = "user_explicit"
+        var evidenceRef: String? = nil
+        var isPinned: Bool? = nil
+        var actorBot: String = "Butler"
+    }
+
+
     func upsertMemory(
         dimension: KYCDimension,
         factKey: String,
@@ -121,100 +673,265 @@ final class CotMemoryStore {
         isPinned: Bool? = nil,
         actorBot: String = "Butler"
     ) {
-        self.database.upsertKYCMemory(
-            dimension: dimension,
-            factKey: factKey,
-            title: title,
-            detail: detail,
-            confidence: confidence,
-            source: source,
-            evidenceRef: evidenceRef,
-            isPinned: isPinned,
-            actorBot: actorBot
-        )
-        self.reloadMemoriesAndJournal()
-        if self.database === CotLocalDatabase.shared {
-            PiKernelManager.shared.scheduleWorkspaceSync()
-        }
+        self.upsertMemories([
+            MemoryDraft(
+                dimension: dimension,
+                factKey: factKey,
+                title: title,
+                detail: detail,
+                confidence: confidence,
+                source: source,
+                evidenceRef: evidenceRef,
+                isPinned: isPinned,
+                actorBot: actorBot
+            ),
+        ])
     }
-    
-    
+
+
+    /// Applies a batch of memory writes: SQLite keeps the metadata, `MEMORY.md` keeps the curated lines.
+    func upsertMemories(_ drafts: [MemoryDraft]) {
+        guard !drafts.isEmpty else { return }
+        let snapshot = self.memories
+        self.database.withTransaction {
+            for draft in drafts {
+                self.database.upsertKYCMemory(
+                    dimension: draft.dimension,
+                    factKey: draft.factKey,
+                    title: draft.title,
+                    detail: draft.detail,
+                    confidence: draft.confidence,
+                    source: draft.source,
+                    evidenceRef: draft.evidenceRef,
+                    isPinned: draft.isPinned,
+                    actorBot: draft.actorBot
+                )
+            }
+        }
+        guard self.memoryURL(.butler) != nil else {
+            self.reloadMemoriesAndJournal()
+            self.scheduleWorkspaceSyncIfNeeded()
+            return
+        }
+        self.mutate(.butler, author: drafts.first?.source ?? "butler") { current in
+            var text = current
+            for draft in drafts {
+                let next = Self.factText(title: draft.title, detail: draft.detail)
+                let prior = snapshot.first { $0.dimension == draft.dimension && $0.factKey == draft.factKey }
+                text = Self.applyingFact(next, prior: prior, source: draft.source, to: text)
+            }
+            return text == current ? nil : text
+        }
+        self.scheduleWorkspaceSyncIfNeeded()
+    }
+
+
     func togglePinned(id: String, isPinned: Bool) {
         self.database.toggleKYCMemoryPinned(id: id, isPinned: isPinned)
         self.reloadMemoriesAndJournal()
     }
-    
-    
+
+
     func deleteMemory(idOrKey: String) {
+        let record = self.memories.first { $0.id == idOrKey || $0.factKey == idOrKey }
         self.database.deleteKYCMemory(idOrKey: idOrKey)
-        self.reloadMemoriesAndJournal()
-        if self.database === CotLocalDatabase.shared {
-            PiKernelManager.shared.scheduleWorkspaceSync()
+        guard self.memoryURL(.butler) != nil else {
+            self.reloadMemoriesAndJournal()
+            self.scheduleWorkspaceSyncIfNeeded()
+            return
         }
+        let target = record.map { Self.factText(title: $0.title, detail: $0.detail) } ?? idOrKey
+        _ = self.forgetFact(target)
+        self.scheduleWorkspaceSyncIfNeeded()
     }
-    
-    
+
+
     /// Synchronizes the 6-hour `UserPersonalityAnalyzer` snapshot into structured KYC records.
     func syncPersonalityProfile(_ profile: UserPersonalityProfile) {
-        self.database.withTransaction {
-            for tag in profile.tags.prefix(5) {
-                self.database.upsertKYCMemory(
-                    dimension: .writingStyle,
-                    factKey: "persona_tag_\(tag.label)",
-                    title: tag.label,
-                    detail: tag.explanation,
-                    confidence: 0.78,
-                    source: "persona_bot",
-                    evidenceRef: profile.modelUsed,
-                    isPinned: nil,
-                    actorBot: "PersonaBot"
-                )
-            }
-            if !profile.conceptTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.database.upsertKYCMemory(
-                    dimension: .cognition,
-                    factKey: "persona_concept_summary",
-                    title: profile.conceptTitle,
-                    detail: profile.conceptSummary,
-                    confidence: 0.82,
-                    source: "persona_bot",
-                    evidenceRef: profile.modelUsed,
-                    isPinned: nil,
-                    actorBot: "PersonaBot"
-                )
-            }
-            for (idx, note) in profile.writingStyleNotes.prefix(3).enumerated() {
-                self.database.upsertKYCMemory(
-                    dimension: .writingStyle,
-                    factKey: "style_note_\(idx)",
-                    title: String(note.prefix(24)),
-                    detail: note,
-                    confidence: 0.76,
-                    source: "persona_bot",
-                    evidenceRef: nil,
-                    isPinned: nil,
-                    actorBot: "PersonaBot"
-                )
-            }
+        var drafts: [MemoryDraft] = []
+        for tag in profile.tags.prefix(5) {
+            drafts.append(MemoryDraft(
+                dimension: .writingStyle,
+                factKey: "persona_tag_\(tag.label)",
+                title: tag.label,
+                detail: tag.explanation,
+                confidence: 0.78,
+                source: "persona_bot",
+                evidenceRef: profile.modelUsed,
+                actorBot: "PersonaBot"
+            ))
         }
-        self.reloadMemoriesAndJournal()
+        if !profile.conceptTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts.append(MemoryDraft(
+                dimension: .cognition,
+                factKey: "persona_concept_summary",
+                title: profile.conceptTitle,
+                detail: profile.conceptSummary,
+                confidence: 0.82,
+                source: "persona_bot",
+                evidenceRef: profile.modelUsed,
+                actorBot: "PersonaBot"
+            ))
+        }
+        for (idx, note) in profile.writingStyleNotes.prefix(3).enumerated() {
+            drafts.append(MemoryDraft(
+                dimension: .writingStyle,
+                factKey: "style_note_\(idx)",
+                title: String(note.prefix(24)),
+                detail: note,
+                confidence: 0.76,
+                source: "persona_bot",
+                actorBot: "PersonaBot"
+            ))
+        }
+        self.upsertMemories(drafts)
     }
-    
-    
+
+
+    // MARK: - Bot Folder Documents
+
+    func botFolderURL(_ botID: AIBotID) -> URL? {
+        self.agentsDirectoryURL?.appending(path: botID.rawValue, directoryHint: .isDirectory)
+    }
+
+
+    func soulURL(_ botID: AIBotID) -> URL? {
+        self.botFolderURL(botID)?.appending(path: "SOUL.md")
+    }
+
+
+    func memoryURL(_ botID: AIBotID) -> URL? {
+        self.botFolderURL(botID)?.appending(path: "MEMORY.md")
+    }
+
+
+    /// `SOUL.md` for `botID`; seeded from the bot's current persona when the file does not exist yet.
+    func soul(_ botID: AIBotID = .butler) -> String? {
+        guard let url = self.soulURL(botID) else { return nil }
+        if let text = Self.readText(at: url) { return BotSoul.normalized(text) }
+        let seeded = self.seedSoulDocument(botID)
+        Self.writeText(seeded, to: url)
+        return BotSoul.normalized(seeded)
+    }
+
+
+    /// Writes `SOUL.md`: app-side persona changes land in the file, so it stays the one truth.
+    func writeSoul(_ text: String, for botID: AIBotID = .butler) {
+        guard let url = self.soulURL(botID) else { return }
+        let body = BotSoul.normalized(text)
+        guard !body.hasPrefix("# ") else {
+            Self.writeText(body + "\n", to: url)
+            return
+        }
+        let heading = Self.readText(at: url)?
+            .components(separatedBy: "\n")
+            .first(where: { $0.hasPrefix("# ") }) ?? "# \(botID.displayName)"
+        Self.writeText("\(heading)\n\n\(body)\n", to: url)
+    }
+
+
+    func soulDescription(_ botID: AIBotID = .butler) -> String? {
+        self.soul(botID).flatMap(BotSoul.description)
+    }
+
+
+    /// Re-reads `MEMORY.md` and re-indexes it into SQLite; seeds the file from SQLite when it does not exist yet.
+    func reloadBotMemory(_ botID: AIBotID) {
+        guard let url = self.memoryURL(botID) else { return }
+        guard let text = Self.readText(at: url) else {
+            let seeded = self.seedMemoryDocument()
+            Self.writeText(seeded, to: url)
+            self.record(seeded, for: botID, url: url)
+            self.applyFacts(BotMemoryLines.parseFacts(seeded), for: botID)
+            return
+        }
+        self.record(text, for: botID, url: url)
+        self.applyFacts(BotMemoryLines.parseFacts(text), for: botID)
+    }
+
+
+    /// Re-indexes only when `MEMORY.md` changed on disk since the last read, so hand edits land automatically.
+    func refreshBotMemoryIfChanged(_ botID: AIBotID) {
+        guard let url = self.memoryURL(botID) else { return }
+        guard Self.modificationDate(of: url) != self.memoryModifiedAt[botID.rawValue] else { return }
+        self.reloadBotMemory(botID)
+    }
+
+
+    /// The `MEMORY.md` lines a session loads, with a note about what stays on disk.
+    func memoryPrompt(_ botID: AIBotID = .butler) -> String? {
+        guard let url = self.memoryURL(botID) else { return nil }
+        self.refreshBotMemoryIfChanged(botID)
+        guard let text = Self.readText(at: url) else { return nil }
+        let loaded = BotMemoryLines.loadedLines(text)
+        guard !loaded.lines.isEmpty else { return nil }
+        var prompt = loaded.lines.joined(separator: "\n")
+        if loaded.omitted > 0 {
+            prompt += "\n\n\(loaded.omitted) more lines stay in MEMORY.md."
+        }
+        return prompt
+    }
+
+
+    /// Adds one fact line; the app stamps where it came from after `" · from: "`.
+    @discardableResult
+    func addFact(_ text: String, for botID: AIBotID = .butler, author: String? = nil, date: Date = Date()) -> Bool {
+        self.mutate(botID, author: author ?? "owner") { current in
+            let added = BotMemoryLines.add(fact: text, date: BotMemoryLines.date(date), to: current)
+            guard added != current else { return nil }
+            return BotMemoryLines.tag(before: current, after: added, label: author)
+        }
+    }
+
+
+    /// Removes the line stating `fact`: the app-mediated way a fact leaves the record.
+    @discardableResult
+    func forgetFact(_ fact: String, for botID: AIBotID = .butler, author: String = "owner") -> Bool {
+        self.mutate(botID, author: author) { current in
+            let dropped = BotMemoryLines.drop(fact: fact, from: current)
+            return dropped.dropped > 0 ? dropped.text : nil
+        }
+    }
+
+
+    /// Restores the facts a write lost against the record.
+    @discardableResult
+    func putBackLostFacts(for botID: AIBotID = .butler) -> Bool {
+        guard let record = self.recordedMemory[botID.rawValue] else { return false }
+        return self.mutate(botID, author: "put-back") { current in
+            let lost = BotMemoryLines.change(before: current, after: record).added
+            guard !lost.isEmpty else { return nil }
+            return BotMemoryLines.apply(BotMemoryLines.Change(added: lost, removed: []), to: current)
+        }
+    }
+
+
+    /// Restores `MEMORY.md` to the text before the latest recorded change.
+    @discardableResult
+    func undoLastMemoryChange(for botID: AIBotID = .butler) -> Bool {
+        guard let row = self.database.latestBotMemoryHistory(botID: botID.rawValue) else { return false }
+        let restored = self.mutate(botID, author: "undo") { current in
+            current == row.afterText ? row.beforeText : nil
+        }
+        if restored { self.database.markBotMemoryHistoryUndone(id: row.id) }
+        return restored
+    }
+
+
     // MARK: - Portable Interest Collections
-    
+
     func addOrUpdateStock(_ stock: WatchlistStockRecord) {
         self.database.upsertWatchlistStock(stock)
         self.reloadStocks()
     }
-    
-    
+
+
     func removeStock(instrumentIDOrSymbol: String) {
         self.database.deleteWatchlistStock(instrumentIDOrSymbol: instrumentIDOrSymbol)
         self.reloadStocks()
     }
-    
-    
+
+
     func addOrUpdateFeed(
         title: String,
         siteURL: String,
@@ -244,14 +961,14 @@ final class CotMemoryStore {
         self.database.upsertFollowedFeed(record)
         self.reloadFeeds()
     }
-    
-    
+
+
     func removeFeed(id: String) {
         self.database.deleteFollowedFeed(id: id)
         self.reloadFeeds()
     }
-    
-    
+
+
     func addOrUpdateCreator(
         platform: String = "x",
         handle: String,
@@ -283,40 +1000,44 @@ final class CotMemoryStore {
         self.database.upsertFollowedCreator(record)
         self.reloadCreators()
     }
-    
-    
+
+
     func removeCreator(id: String) {
         self.database.deleteFollowedCreator(id: id)
         self.reloadCreators()
     }
-    
-    
+
+
     func removePodcast(id: String) {
         self.database.deleteStoredPodcast(id: id)
         self.reloadPodcasts()
     }
-    
-    
+
+
     // MARK: - Compiled Prompt Context
-    
-    /// Renders a compact, structured user KYC & asset summary injected into Pi Bot prompts and `SYSTEM.md`.
-    func compiledKYCContext(maxMemories: Int = 16) -> String {
-        let activeMemories = Array(self.memories.prefix(maxMemories))
+
+    /// Renders the memory a session loads plus a compact asset summary, injected into bot prompts and `SYSTEM.md`.
+    func compiledKYCContext(maxMemories: Int = 16, botID: AIBotID = .butler) -> String {
         var sections: [String] = []
-        
-        if !activeMemories.isEmpty {
-            var lines: [String] = ["## 用户的习惯与偏好"]
-            for dim in KYCDimension.allCases {
-                let dimMemories = activeMemories.filter { $0.dimension == dim }
-                guard !dimMemories.isEmpty else { continue }
-                let joined = dimMemories.map { mem -> String in
-                    mem.detail.isEmpty ? mem.title : "\(mem.title)（\(mem.detail)）"
-                }.joined(separator: "；")
-                lines.append("- [\(dim.label)] \(joined)")
+
+        if let memory = self.memoryPrompt(botID) {
+            sections.append(memory)
+        } else {
+            let activeMemories = Array(self.memories.prefix(maxMemories))
+            if !activeMemories.isEmpty {
+                var lines: [String] = ["## 用户的习惯与偏好"]
+                for dim in KYCDimension.allCases {
+                    let dimMemories = activeMemories.filter { $0.dimension == dim }
+                    guard !dimMemories.isEmpty else { continue }
+                    let joined = dimMemories.map { mem -> String in
+                        mem.detail.isEmpty ? mem.title : "\(mem.title)（\(mem.detail)）"
+                    }.joined(separator: "；")
+                    lines.append("- [\(dim.label)] \(joined)")
+                }
+                sections.append(lines.joined(separator: "\n"))
             }
-            sections.append(lines.joined(separator: "\n"))
         }
-        
+
         var assetLines: [String] = []
         if !self.stocks.isEmpty {
             let names = self.stocks.prefix(8).map { "\($0.name)(\($0.symbol))" }.joined(separator: "、")
@@ -339,11 +1060,160 @@ final class CotMemoryStore {
         if !assetLines.isEmpty {
             sections.append("## 用户的关注内容\n" + assetLines.joined(separator: "\n"))
         }
-        
+
         return sections.joined(separator: "\n\n")
     }
-    
-    
+
+
+    // MARK: - Document plumbing
+
+    /// Applies `transform` to `MEMORY.md` as it is now, as one step and one history row.
+    @discardableResult
+    private func mutate(_ botID: AIBotID, author: String, _ transform: (String) -> String?) -> Bool {
+        guard let url = self.memoryURL(botID) else { return false }
+        for _ in 0..<3 {
+            let current = Self.readText(at: url) ?? BotMemoryLines.seedDocument
+            guard let next = transform(current), next != current else { return false }
+            guard Self.readText(at: url) ?? BotMemoryLines.seedDocument == current else { continue }
+            Self.writeText(next, to: url)
+            self.record(next, for: botID, url: url)
+            let change = BotMemoryLines.change(before: current, after: next)
+            if !change.isEmpty {
+                self.database.appendBotMemoryHistory(
+                    botID: botID.rawValue,
+                    author: author,
+                    beforeText: current,
+                    afterText: next,
+                    addedCount: change.added.count,
+                    removedCount: change.removed.count
+                )
+            }
+            self.applyFacts(BotMemoryLines.parseFacts(next), for: botID)
+            return true
+        }
+        return false
+    }
+
+
+    private func record(_ text: String, for botID: AIBotID, url: URL) {
+        self.recordedMemory[botID.rawValue] = text
+        self.memoryModifiedAt[botID.rawValue] = Self.modificationDate(of: url)
+    }
+
+
+    /// Re-indexes the file's facts into SQLite, matching rows by their words so keys and metadata survive.
+    private func applyFacts(_ facts: [BotMemoryLines.Fact], for botID: AIBotID) {
+        guard botID == .butler else { return }
+        let existing = self.database.fetchKYCMemories()
+        let fileKeys = Set(facts.map { BotMemoryLines.factKey($0.text) })
+        for fact in facts {
+            let key = BotMemoryLines.factKey(fact.text)
+            let prior = existing.first { Self.rowFactKey($0) == key }
+            self.database.upsertKYCMemory(
+                dimension: prior?.dimension ?? .cognition,
+                factKey: prior?.factKey ?? key,
+                title: prior?.title ?? fact.text,
+                detail: prior?.detail ?? "",
+                confidence: prior?.confidence ?? 0.9,
+                source: prior?.source ?? (fact.source ?? "memory_file"),
+                evidenceRef: prior?.evidenceRef,
+                isPinned: prior?.isPinned,
+                actorBot: "Butler"
+            )
+        }
+        for record in existing where !fileKeys.contains(Self.rowFactKey(record)) {
+            self.database.deleteKYCMemory(idOrKey: record.id)
+        }
+        self.reloadMemoriesAndJournal()
+    }
+
+
+    private static func applyingFact(
+        _ next: String,
+        prior: UserKYCMemoryRecord?,
+        source: String,
+        to text: String
+    ) -> String {
+        if let prior {
+            let priorKey = Self.rowFactKey(prior)
+            if let target = BotMemoryLines.parseFacts(text).first(where: { BotMemoryLines.factKey($0.text) == priorKey }) {
+                let edited = BotMemoryLines.edit(fact: target, nextText: next, in: text)
+                return edited == text ? text : BotMemoryLines.tag(before: text, after: edited, label: source)
+            }
+        }
+        let added = BotMemoryLines.add(fact: next, date: BotMemoryLines.date(Date()), to: text)
+        return added == text ? text : BotMemoryLines.tag(before: text, after: added, label: source)
+    }
+
+
+    private func seedSoulDocument(_ botID: AIBotID) -> String {
+        let persona = self.legacyPersona(botID)
+        guard !persona.isEmpty else { return BotSoul.starter(name: botID.displayName) }
+        return "# \(botID.displayName)\n\n\(persona)\n"
+    }
+
+
+    private func legacyPersona(_ botID: AIBotID) -> String {
+        let global = self.database.aiPersona.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard self.database === CotLocalDatabase.shared else { return global }
+        let custom = AIBotStore.shared.config(for: botID).customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? global : custom
+    }
+
+
+    private func seedMemoryDocument() -> String {
+        guard !self.memories.isEmpty else { return BotMemoryLines.seedDocument }
+        var lines = ["# Memory", "", BotMemoryLines.seedIntro, ""]
+        for record in self.memories.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+            let text = Self.factText(title: record.title, detail: record.detail)
+            guard !text.isEmpty else { continue }
+            lines.append(BotMemoryLines.factLine(
+                prefix: "- ",
+                date: BotMemoryLines.date(record.updatedAt),
+                text: text,
+                source: record.source
+            ))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+
+    private static func factText(title: String, detail: String) -> String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanDetail.isEmpty ? cleanTitle : "\(cleanTitle)：\(cleanDetail)"
+    }
+
+
+    private static func rowFactKey(_ record: UserKYCMemoryRecord) -> String {
+        BotMemoryLines.factKey(self.factText(title: record.title, detail: record.detail))
+    }
+
+
+    private func scheduleWorkspaceSyncIfNeeded() {
+        if self.database === CotLocalDatabase.shared {
+            PiKernelManager.shared.scheduleWorkspaceSync()
+        }
+    }
+
+
+    private static func readText(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data, encoding: .utf8)?.replacingOccurrences(of: "\r\n", with: "\n")
+    }
+
+
+    private static func writeText(_ text: String, to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: url, options: .atomic)
+    }
+
+
+    private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+
     private static func normalizedURLString(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }

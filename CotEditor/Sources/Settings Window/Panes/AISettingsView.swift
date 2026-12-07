@@ -324,6 +324,7 @@ struct AIPersonaSettingsView: View {
                             Button(preset.title) {
                                 self.personaText = preset.prompt
                                 CotLocalDatabase.shared.aiPersona = preset.prompt
+                                CotMemoryStore.shared.writeSoul(preset.prompt, for: .butler)
                             }
                             .buttonStyle(.bordered)
                             .tint(isSelected ? .accentColor : nil)
@@ -335,6 +336,7 @@ struct AIPersonaSettingsView: View {
                             Button("清空") {
                                 self.personaText = ""
                                 CotLocalDatabase.shared.aiPersona = ""
+                                CotMemoryStore.shared.writeSoul("", for: .butler)
                             }
                             .controlSize(.small)
                             .fixedSize(horizontal: true, vertical: false)
@@ -356,6 +358,7 @@ struct AIPersonaSettingsView: View {
                         .onChange(of: self.personaText) { _, newValue in
                             guard newValue != CotLocalDatabase.shared.aiPersona else { return }
                             CotLocalDatabase.shared.aiPersona = newValue
+                            CotMemoryStore.shared.writeSoul(newValue, for: .butler)
                         }
                         
                         if self.personaText.isEmpty {

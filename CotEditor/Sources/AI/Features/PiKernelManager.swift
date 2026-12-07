@@ -662,9 +662,11 @@ final class PiKernelManager {
             try self.ensureDirectory(botSessionDir, fileManager: fm)
             
             let customPersona = botCfg.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectivePersona = customPersona.isEmpty ? globalPersona : customPersona
+            let soul = botID == .butler ? CotMemoryStore.shared.soul(.butler) : nil
+            let effectivePersona = soul ?? (customPersona.isEmpty ? globalPersona : customPersona)
             let stagePrompt = resolvedBotStore.systemPrompt(for: botID)
-            let promptParts = [effectivePersona, kycContext, stagePrompt].filter { !$0.isEmpty }
+            let memoryContext = CotMemoryStore.shared.compiledKYCContext(botID: botID)
+            let promptParts = [effectivePersona, memoryContext, stagePrompt].filter { !$0.isEmpty }
             let fullPrompt = promptParts.joined(separator: "\n\n")
             if try self.writeIfChanged(Data(fullPrompt.utf8), to: botDir.appending(path: "SYSTEM.md"), fileManager: fm) {
                 didWriteAnyFile = true

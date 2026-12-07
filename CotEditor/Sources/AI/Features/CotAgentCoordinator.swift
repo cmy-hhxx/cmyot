@@ -384,6 +384,9 @@ final class CotAgentCoordinator {
                 let prompt = (action.prompt ?? action.persona ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !prompt.isEmpty else { return nil }
                 self.database.aiPersona = prompt
+                if self.database === CotLocalDatabase.shared {
+                    CotMemoryStore.shared.writeSoul(prompt, for: .butler)
+                }
                 return AppliedActionReceipt(symbolName: "sparkles", summary: AppLanguage.text("众 Bot 人设已同步", en: "All Bots Updated"))
                 
             case "update_bot":
