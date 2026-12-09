@@ -64,6 +64,10 @@ nonisolated struct CotAgentAction: Codable, Sendable, Equatable {
     var weekday: Int? = nil
     var cron: String? = nil
     var event: String? = nil
+    /// Subagent id for `cancel_subagent` / `steer_subagent` / `read_subagent_transcript`.
+    var subagentID: String? = nil
+    /// Steering message for `steer_subagent`.
+    var message: String? = nil
 }
 
 
@@ -137,6 +141,10 @@ final class CotAgentCoordinator {
     @ObservationIgnored private var lastPolledDBSignature: DBFileSignature?
     private(set) var lastWorkspaceSnapshot: LiveWorkspaceSnapshot?
     @ObservationIgnored private var pendingTurnStickerID: String?
+    /// Runs one subagent command on the butler's main daemon; injectable so tests never spawn a harness.
+    @ObservationIgnored var subagentCommandRunner: @MainActor @Sendable (PiSubagentCommandRequest) async -> PiSubagentCommandOutcome = { request in
+        await PiKernelManager.shared.subagentCommand(request)
+    }
     
     func consumePendingTurnStickerID() -> String? {
         let id = self.pendingTurnStickerID
@@ -538,7 +546,57 @@ final class CotAgentCoordinator {
                 guard !target.isEmpty, BotAutomationService.shared.delete(id: target) else { return nil }
                 return AppliedActionReceipt(symbolName: "trash", summary: target)
                 
+            case "cancel_subagent", "steer_subagent", "read_subagent_transcript":
+                return await self.executeSubagentAction(action)
+                
             default:
+                return nil
+        }
+    }
+    
+    
+    /// Runs one subagent control command on the butler's main daemon and reports what the harness answered.
+    private func executeSubagentAction(_ action: CotAgentAction) async -> AppliedActionReceipt? {
+        let id = (action.subagentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return nil }
+        let kind: PiSubagentCommandRequest.Kind = switch action.type {
+            case "cancel_subagent": .cancel
+            case "steer_subagent": .steer
+            default: .transcript
+        }
+        let message = (action.message ?? action.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard kind != .steer || !message.isEmpty else { return nil }
+        let outcome = await self.subagentCommandRunner(
+            PiSubagentCommandRequest(kind: kind, subagentID: id, message: message)
+        )
+        switch outcome {
+            case .unavailable:
+                return nil
+            case .rejected(let reason):
+                return AppliedActionReceipt(symbolName: "exclamationmark.triangle", summary: "\(id) · \(reason)")
+            case .cancelled(let didCancel):
+                return AppliedActionReceipt(
+                    symbolName: didCancel ? "stop.circle" : "circle.dashed",
+                    summary: didCancel
+                        ? AppLanguage.text("已中止子 Agent \(id)", en: "Cancelled subagent \(id)")
+                        : AppLanguage.text("子 Agent \(id) 不在运行", en: "Subagent \(id) is not running")
+                )
+            case .steered:
+                return AppliedActionReceipt(
+                    symbolName: "arrowshape.turn.up.right",
+                    summary: AppLanguage.text("已向子 Agent \(id) 追加指示", en: "Steered subagent \(id)")
+                )
+            case .transcript(let transcript):
+                // The host already published the rendered transcript as this daemon's marker file, which is
+                // what the tool polls for; the receipt only says how much there was.
+                return AppliedActionReceipt(
+                    symbolName: "text.alignleft",
+                    summary: AppLanguage.text(
+                        "子 Agent \(id) 记录 \(transcript.messages.count) 条",
+                        en: "\(transcript.messages.count) messages from subagent \(id)"
+                    )
+                )
+            case .snapshots:
                 return nil
         }
     }

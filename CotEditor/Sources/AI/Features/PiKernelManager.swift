@@ -127,6 +127,31 @@ protocol AgentHarnessSession: Sendable {
         confirmed: Bool?,
         cancelled: Bool
     ) async -> Bool
+
+    /// Lists the subagents running on one daemon key.
+    func listSubagents(channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome
+
+    /// Hard-kills one running subagent.
+    func cancelSubagent(id: String, channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome
+
+    /// Sends a message to one running subagent as its user.
+    func steerSubagent(id: String, message: String, channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome
+
+    /// Reads one subagent's transcript.
+    func subagentTranscript(id: String, fromByte: Int?, channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome
+}
+
+
+extension AgentHarnessSession {
+
+    /// A session without a subagent surface answers `.unavailable`; `PiRPCRuntime` overrides all four.
+    func listSubagents(channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome { .unavailable }
+
+    func cancelSubagent(id: String, channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome { .unavailable }
+
+    func steerSubagent(id: String, message: String, channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome { .unavailable }
+
+    func subagentTranscript(id: String, fromByte: Int?, channel: PiAgentChannel, slot: Int) async -> PiSubagentCommandOutcome { .unavailable }
 }
 
 
@@ -383,6 +408,304 @@ nonisolated enum PiSubagentFrame {
             default: status
         }
     }
+}
+
+
+/// Host-side control of one daemon's subagents: the four omp commands, their payloads, and their responses.
+///
+/// Shapes come from omp's own RPC schema (`get_subagents` → `{subagents}`, `cancel_subagent` →
+/// `{cancelled}`, `steer_subagent` → no data, `get_subagent_messages` → `{sessionFile, fromByte, nextByte,
+/// reset, entries, messages}`); every parse here is pure, so a shape change fails in one place.
+nonisolated enum PiSubagentControl {
+
+    static let snapshotCommandName = "get_subagents"
+    static let transcriptCommandName = "get_subagent_messages"
+    static let cancelCommandName = "cancel_subagent"
+    static let steerCommandName = "steer_subagent"
+
+    /// Transcript reads keep at most this many messages / characters, and say so when they drop any.
+    static let maxRenderedMessages = 200
+    static let maxRenderedCharacters = 20_000
+
+
+    struct Snapshot: Equatable, Sendable {
+
+        var id: String
+        var agent: String
+        var status: String
+        var detail: String
+        var sessionFile: String?
+    }
+
+
+    struct Message: Equatable, Sendable {
+
+        var role: String
+        var text: String
+    }
+
+
+    struct Transcript: Equatable, Sendable {
+
+        var sessionFile: String
+        var fromByte: Int
+        var nextByte: Int
+        var reset: Bool
+        var messages: [Message]
+    }
+
+
+    static func snapshotPayload() -> [String: Any] {
+        ["type": Self.snapshotCommandName]
+    }
+
+
+    /// `nil` when the request cannot be honored: omp rejects an empty id or an empty message.
+    static func cancelPayload(subagentID: String) -> [String: Any]? {
+        let id = subagentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return nil }
+        return ["type": Self.cancelCommandName, "subagentId": id]
+    }
+
+
+    static func steerPayload(subagentID: String, message: String) -> [String: Any]? {
+        let id = subagentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !text.isEmpty else { return nil }
+        return ["type": Self.steerCommandName, "subagentId": id, "message": text]
+    }
+
+
+    /// `subagentId` wins over `sessionFile` in omp; at least one must be present.
+    static func transcriptPayload(subagentID: String, sessionFile: String? = nil, fromByte: Int? = nil) -> [String: Any]? {
+        let id = subagentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let file = sessionFile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !id.isEmpty || !file.isEmpty else { return nil }
+        var payload: [String: Any] = ["type": Self.transcriptCommandName]
+        if !id.isEmpty { payload["subagentId"] = id } else { payload["sessionFile"] = file }
+        if let fromByte, fromByte >= 0 { payload["fromByte"] = fromByte }
+        return payload
+    }
+
+
+    /// The harness's own rejection text, or `nil` when the command succeeded.
+    static func failureText(_ response: [String: Any]) -> String? {
+        guard (response["success"] as? Bool) != true else { return nil }
+        for key in ["error", "message", "detail"] {
+            if let text = response[key] as? String, !text.isEmpty { return text }
+        }
+        return AppLanguage.text("内核拒绝了该指令", en: "The harness rejected the command")
+    }
+
+
+    static func snapshots(from response: [String: Any]) -> [Snapshot]? {
+        guard Self.failureText(response) == nil,
+              let list = (response["data"] as? [String: Any])?["subagents"] as? [[String: Any]]
+        else { return nil }
+        return list.compactMap { entry in
+            guard let id = entry["id"] as? String, !id.isEmpty else { return nil }
+            let detail = (entry["description"] as? String)
+                ?? (entry["task"] as? String)
+                ?? (entry["assignment"] as? String)
+                ?? ""
+            return Snapshot(
+                id: id,
+                agent: (entry["agent"] as? String) ?? "subagent",
+                status: (entry["status"] as? String) ?? "",
+                detail: detail,
+                sessionFile: entry["sessionFile"] as? String
+            )
+        }
+    }
+
+
+    /// `false` when the subagent was not running, which omp reports as a successful command.
+    static func cancelled(from response: [String: Any]) -> Bool? {
+        guard Self.failureText(response) == nil else { return nil }
+        return ((response["data"] as? [String: Any])?["cancelled"] as? Bool) ?? false
+    }
+
+
+    static func transcript(from response: [String: Any]) -> Transcript? {
+        guard Self.failureText(response) == nil, let data = response["data"] as? [String: Any] else { return nil }
+        let raw = (data["messages"] as? [Any]) ?? []
+        return Transcript(
+            sessionFile: (data["sessionFile"] as? String) ?? "",
+            fromByte: Self.int(data["fromByte"]) ?? 0,
+            nextByte: Self.int(data["nextByte"]) ?? 0,
+            reset: (data["reset"] as? Bool) ?? false,
+            messages: raw.compactMap(Self.message(from:))
+        )
+    }
+
+
+    /// One subagent as the daemon's own lifecycle / progress frame describes it; `nil` without an id.
+    static func snapshot(fromFramePayload payload: [String: Any]) -> Snapshot? {
+        let progress = payload["progress"] as? [String: Any]
+        guard let id = (payload["id"] as? String) ?? (progress?["id"] as? String), !id.isEmpty else { return nil }
+        let detail = (payload["description"] as? String)
+            ?? (progress?["task"] as? String)
+            ?? (progress?["assignment"] as? String)
+            ?? (payload["task"] as? String)
+            ?? (payload["assignment"] as? String)
+            ?? ""
+        return Snapshot(
+            id: id,
+            agent: (payload["agent"] as? String) ?? "subagent",
+            status: (payload["status"] as? String) ?? (progress?["status"] as? String) ?? "",
+            detail: detail,
+            sessionFile: payload["sessionFile"] as? String
+        )
+    }
+
+
+    /// Plain-text transcript for a document: role-headed blocks, newest messages kept, truncation stated.
+    static func render(_ transcript: Transcript, subagentID: String) -> String {
+        var out = ["# " + AppLanguage.text("子 Agent 记录 \(subagentID)", en: "Subagent transcript \(subagentID)")]
+        if !transcript.sessionFile.isEmpty { out.append("sessionFile: \(transcript.sessionFile)") }
+        out.append(AppLanguage.text(
+            "共 \(transcript.messages.count) 条消息",
+            en: "\(transcript.messages.count) messages"
+        ))
+        var kept = Array(transcript.messages.suffix(Self.maxRenderedMessages))
+        if kept.count < transcript.messages.count {
+            out.append(AppLanguage.text(
+                "只保留最后 \(kept.count) 条。",
+                en: "Only the last \(kept.count) messages are kept."
+            ))
+        }
+        var budget = Self.maxRenderedCharacters
+        var blocks: [String] = []
+        for message in kept.reversed() {
+            let text = String(message.text.prefix(max(budget, 0)))
+            guard !text.isEmpty else { break }
+            budget -= text.count
+            blocks.append("## [\(message.role)]\n\n\(text)")
+            if budget <= 0 { break }
+        }
+        if blocks.count < kept.count {
+            out.append(AppLanguage.text(
+                "更早的消息因长度上限未展开。",
+                en: "Earlier messages are omitted by the length cap."
+            ))
+        }
+        out.append(contentsOf: blocks.reversed())
+        return out.joined(separator: "\n\n")
+    }
+
+
+    private static func message(from raw: Any) -> Message? {
+        guard let dict = raw as? [String: Any] else { return nil }
+        let role = (dict["role"] as? String) ?? "unknown"
+        var parts: [String] = []
+        if let content = dict["content"] as? String {
+            parts.append(content)
+        } else if let items = dict["content"] as? [[String: Any]] {
+            for item in items {
+                if let text = item["text"] as? String, !text.isEmpty {
+                    parts.append(text)
+                } else if let type = item["type"] as? String {
+                    let name = (item["name"] as? String) ?? (item["toolName"] as? String)
+                    parts.append(name.map { "[\(type): \($0)]" } ?? "[\(type)]")
+                }
+            }
+        }
+        let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Message(role: role, text: text.isEmpty ? AppLanguage.text("（空消息）", en: "(empty message)") : text)
+    }
+
+
+    private static func int(_ raw: Any?) -> Int? {
+        if let value = raw as? Int { return value }
+        if let value = raw as? Double { return Int(value) }
+        return nil
+    }
+}
+
+
+/// Runtime marker files the host keeps beside one daemon's system prompt, so `cot-tools.ts` can read what the
+/// host knows about that daemon's subagents without a request / response round trip of its own.
+nonisolated enum PiSubagentMarkers {
+
+    /// `<stem>-subagents.json`: the subagents this daemon has reported so far.
+    static func listURL(systemPromptFileURL: URL, key: PiDaemonKey) -> URL {
+        systemPromptFileURL
+            .deletingLastPathComponent()
+            .appending(path: "\(key.fileStem)-subagents.json")
+    }
+
+
+    /// `<stem>-subagent-<slug>.transcript.txt`; `nil` when the id cannot become a safe file name.
+    static func transcriptURL(systemPromptFileURL: URL, key: PiDaemonKey, subagentID: String) -> URL? {
+        guard let slug = Self.slug(subagentID) else { return nil }
+        return systemPromptFileURL
+            .deletingLastPathComponent()
+            .appending(path: "\(key.fileStem)-subagent-\(slug).transcript.txt")
+    }
+
+
+    /// File-name safe form of a subagent id; `nil` for an empty id or one that could leave the runtime directory.
+    static func slug(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 128 else { return nil }
+        var out = ""
+        for character in trimmed {
+            if character.isASCII, character.isLetter || character.isNumber || character == "-" || character == "_" {
+                out.append(character)
+            } else {
+                return nil
+            }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+
+    static func listJSON(_ snapshots: [PiSubagentControl.Snapshot]) -> String {
+        let rows = snapshots.map { snapshot in
+            [
+                "id": snapshot.id,
+                "agent": snapshot.agent,
+                "status": snapshot.status,
+                "detail": snapshot.detail,
+                "sessionFile": snapshot.sessionFile ?? "",
+            ] as [String: Any]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["subagents": rows]),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{\"subagents\":[]}" }
+        return text
+    }
+}
+
+
+/// One subagent command the host runs on the butler's main daemon.
+nonisolated struct PiSubagentCommandRequest: Sendable, Equatable {
+
+    enum Kind: String, Sendable {
+
+        case cancel
+        case steer
+        case transcript
+    }
+
+    var kind: Kind
+    var subagentID: String
+    var message: String = ""
+}
+
+
+/// What one subagent command produced.
+nonisolated enum PiSubagentCommandOutcome: Equatable, Sendable {
+
+    /// No warm daemon on that key, or a family without a subagent surface (pi).
+    case unavailable
+    /// The harness answered `success: false`.
+    case rejected(String)
+    case snapshots([PiSubagentControl.Snapshot])
+    /// `false` when the subagent was not running.
+    case cancelled(Bool)
+    case steered
+    case transcript(PiSubagentControl.Transcript)
 }
 
 
@@ -1556,6 +1879,42 @@ final class PiKernelManager {
     }
     
     
+    // MARK: - Subagent Control
+
+    /// Subagent commands go through the injected harness handle, so tests never spawn a daemon.
+    func listSubagents(channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        await self.harnessSession.listSubagents(channel: channel, slot: slot)
+    }
+
+
+    func cancelSubagent(id: String, channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        await self.harnessSession.cancelSubagent(id: id, channel: channel, slot: slot)
+    }
+
+
+    func steerSubagent(id: String, message: String, channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        await self.harnessSession.steerSubagent(id: id, message: message, channel: channel, slot: slot)
+    }
+
+
+    func subagentTranscript(id: String, fromByte: Int? = nil, channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        await self.harnessSession.subagentTranscript(id: id, fromByte: fromByte, channel: channel, slot: slot)
+    }
+
+
+    /// One entry point for the queued `cancel_subagent` / `steer_subagent` / `read_subagent_transcript` actions.
+    func subagentCommand(_ request: PiSubagentCommandRequest) async -> PiSubagentCommandOutcome {
+        switch request.kind {
+            case .cancel:
+                return await self.cancelSubagent(id: request.subagentID)
+            case .steer:
+                return await self.steerSubagent(id: request.subagentID, message: request.message)
+            case .transcript:
+                return await self.subagentTranscript(id: request.subagentID)
+        }
+    }
+
+
     /// Runs a streaming conversation turn on a warm persistent `pi --mode rpc` daemon
     /// loaded with CotEditor's native `extensions/cot-tools.ts`.
     ///

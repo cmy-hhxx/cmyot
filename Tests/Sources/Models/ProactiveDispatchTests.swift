@@ -1766,3 +1766,1234 @@ struct ProactiveDispatchTests {
         #expect(markers == ["\(failedRow.id)#1", "\(failedRow.id)#2"])
     }
 }
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Automation Master Switch & New-Automation Form
+
+
+    @Test func automationDraftMapsFormFieldsAndRejectsIncompleteInput() throws {
+        let now = self.makeAutomationDate(hour: 8, minute: 0)
+        let schedule = try #require(BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "早间巡检",
+            prompt: "看看工作区"
+        ).makeRecord(now: now))
+        #expect(schedule.triggerKind == BotAutomationTriggerKind.schedule.rawValue)
+        #expect(schedule.scheduleKind == BotAutomationScheduleKind.daily.rawValue)
+        #expect(schedule.hour == 9)
+        #expect(schedule.minute == 0)
+        #expect(schedule.eventKind.isEmpty)
+        #expect(!schedule.isPaused)
+
+        let weekly = try #require(BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "周会素材",
+            prompt: "整理片段",
+            schedule: .weekly,
+            hour: 18,
+            minute: 30,
+            weekday: 4
+        ).makeRecord(now: now))
+        #expect(weekly.scheduleKind == BotAutomationScheduleKind.weekly.rawValue)
+        #expect(weekly.weekday == 4)
+        #expect(weekly.hour == 18)
+        #expect(weekly.minute == 30)
+
+        // The event field of a schedule draft is never persisted, and vice versa.
+        let event = try #require(BotAutomationDraft(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "保存后复盘",
+            prompt: "看看刚保存的文档",
+            trigger: .event,
+            event: .marketRefreshed
+        ).makeRecord(now: now))
+        #expect(event.triggerKind == BotAutomationTriggerKind.event.rawValue)
+        #expect(event.eventKind == ProactiveSignalKind.marketRefreshed.rawValue)
+
+        let cron = try #require(BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "刻钟巡检",
+            prompt: "看看工作区",
+            schedule: .cron,
+            cron: " */15 * * * * "
+        ).makeRecord(now: now))
+        #expect(cron.cron == "*/15 * * * *")
+
+        // Out-of-range picker values are clamped rather than rejected.
+        let clamped = try #require(BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "越界",
+            prompt: "看看",
+            schedule: .weekly,
+            hour: 99,
+            minute: 99,
+            weekday: 9
+        ).makeRecord(now: now))
+        #expect(clamped.hour == 23)
+        #expect(clamped.minute == 59)
+        #expect(clamped.weekday == 7)
+
+        // An incomplete form writes nothing.
+        #expect(BotAutomationDraft(botID: "", title: "巡检", prompt: "看看").makeRecord(now: now) == nil)
+        #expect(BotAutomationDraft(botID: AIBotID.butler.rawValue, title: "   ", prompt: "看看").makeRecord(now: now) == nil)
+        #expect(BotAutomationDraft(botID: AIBotID.butler.rawValue, title: "巡检", prompt: "\n").makeRecord(now: now) == nil)
+        #expect(BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "巡检",
+            prompt: "看看",
+            schedule: .cron,
+            cron: "0 9 * * 1"
+        ).makeRecord(now: now) == nil)
+    }
+
+
+    @Test func automationDraftCreatesThroughTheServiceAndRejectsWithoutWriting() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsDraft-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "draft-automation.sqlite3"))
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: CotButlerManager(database: db),
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+
+        let created = try #require(service.create(draft: BotAutomationDraft(
+            botID: AIBotID.weeklyReport.rawValue,
+            title: "周报素材巡检",
+            prompt: "把本周片段整理成草稿",
+            schedule: .weekdays,
+            hour: 18,
+            minute: 30
+        )))
+        #expect(service.automations.map(\.id) == [created.id])
+        #expect(db.fetchBotAutomations().first?.title == "周报素材巡检")
+        #expect(db.fetchBotAutomations().first?.scheduleKind == BotAutomationScheduleKind.weekdays.rawValue)
+
+        #expect(service.create(draft: BotAutomationDraft(
+            botID: AIBotID.weeklyReport.rawValue,
+            title: "",
+            prompt: "把本周片段整理成草稿"
+        )) == nil)
+        #expect(service.automations.count == 1)
+    }
+
+
+    @Test func automationMasterSwitchIsIndependentOfTheProactiveSwitch() async throws {
+        let now = self.makeAutomationDate(hour: 15, minute: 0)
+        let record = try self.makeScheduleAutomation(schedule: .daily, hour: 9, minute: 0)
+        let subordinate = try self.makeScheduleAutomation(
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            botID: AIBotID.organizeAndMerge.rawValue
+        )
+
+        // The master switch wins over every other gate, including a paused record.
+        #expect(BotAutomationPlanner.blockReason(
+            record: record,
+            now: now,
+            settings: ProactiveDispatchSettings(),
+            isBotEnabled: true,
+            isBusy: false,
+            level: .active,
+            ledger: ProactiveCooldownLedger(),
+            isAutomationEnabled: false
+        ) == .automationsDisabled)
+        var paused = record
+        paused.isPaused = true
+        #expect(BotAutomationPlanner.blockReason(
+            record: paused,
+            now: now,
+            settings: ProactiveDispatchSettings(),
+            isBotEnabled: true,
+            isBusy: false,
+            level: .active,
+            ledger: ProactiveCooldownLedger(),
+            isAutomationEnabled: false
+        ) == .automationsDisabled)
+
+        // Proactive messaging off only stops a round that would reach the user.
+        var disabled = ProactiveDispatchSettings()
+        disabled.enabled = false
+        #expect(BotAutomationPlanner.blockReason(
+            record: record,
+            now: now,
+            settings: disabled,
+            isBotEnabled: true,
+            isBusy: false,
+            level: .active,
+            ledger: ProactiveCooldownLedger()
+        ) == .proactiveDisabled)
+        #expect(BotAutomationPlanner.blockReason(
+            record: subordinate,
+            now: now,
+            settings: disabled,
+            isBotEnabled: true,
+            isBusy: false,
+            level: .off,
+            ledger: ProactiveCooldownLedger()
+        ) == nil)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationsMasterSwitch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "master-switch.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        let service = BotAutomationService(
+            database: db,
+            butler: butler,
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        service.turnRunner = { _ in "已完成。" }
+
+        // On unless the owner turns it off.
+        #expect(service.isEnabled)
+
+        let boardOnly = try #require(service.create(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "归档巡检",
+            prompt: "把未分类文档归档",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: now
+        ))
+        let chief = try #require(service.create(
+            botID: AIBotID.butler.rawValue,
+            title: "下午巡检",
+            prompt: "看看工作区",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: now
+        ))
+
+        // Proactive messaging off: the board-only round still runs, the round that would DM the user does not.
+        db.set("false", forKey: CotLocalDatabase.ConfigKey.proactiveMessagingEnabled)
+        #expect(await service.runDue(now: now) == [boardOnly.id])
+        #expect(service.automations.first(where: { $0.id == chief.id })?.runCount == 0)
+        #expect(butler.sessions.allSatisfy { db.fetchButlerMessages(sessionID: $0.id).isEmpty })
+
+        // Master switch off: nothing runs, and the switch survives a relaunch.
+        service.isEnabled = false
+        let later = try #require(service.create(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "归档巡检二",
+            prompt: "把未分类文档归档",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: now
+        ))
+        let reloaded = BotAutomationService(
+            database: db,
+            butler: butler,
+            botStore: AIBotStore(database: db),
+            now: { now }
+        )
+        #expect(!reloaded.isEnabled)
+        #expect(await service.runDue(now: now).isEmpty)
+        #expect(await reloaded.runDue(now: now).isEmpty)
+        #expect(service.automations.first(where: { $0.id == later.id })?.runCount == 0)
+
+        // Back on: the round that was waiting finally runs.
+        service.isEnabled = true
+        #expect(service.isEnabled)
+        #expect(await service.runDue(now: now) == [later.id])
+    }
+}
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Delegated Worktree Isolation & Inline Diff Notes
+
+
+    @Test func delegatedWorktreePlanStaysBesideTheWorkspaceAndKeepsRefsValid() {
+        let workspace = URL(filePath: "/tmp/cot/BotWorkspaces/translate", directoryHint: .isDirectory)
+        let plan = DelegatedWorktreePlan.make(taskID: "delegation:translate:8F1B-..x", attempt: 2, workspace: workspace)
+
+        // The worktree never lives inside the workspace it is isolated from.
+        #expect(!BotWorkspaceSandbox.isInside(URL(filePath: plan.worktreePath), root: workspace))
+        #expect(plan.worktreePath.contains(".cot-worktrees/translate/"))
+        #expect(plan.branch == "delegation/delegation-translate-8F1B-x-a2")
+        #expect(plan.branch.range(of: #"^[A-Za-z0-9/_-]+$"#, options: .regularExpression) != nil)
+
+        // Every attempt owns its own branch and directory, so a retry never inherits the previous attempt's mess.
+        #expect(DelegatedWorktreePlan.make(taskID: "t", attempt: 1, workspace: workspace)
+            != DelegatedWorktreePlan.make(taskID: "t", attempt: 2, workspace: workspace))
+        #expect(DelegatedWorktreePlan.make(taskID: "t", attempt: 1, workspace: workspace).branch.hasSuffix("-a1"))
+        // An attempt below 1 still yields a usable name.
+        #expect(DelegatedWorktreePlan.make(taskID: "t", attempt: 0, workspace: workspace).branch.hasSuffix("-a1"))
+        // Nothing but separators and non-ASCII still produces a non-empty slug.
+        #expect(!DelegatedWorktreePlan.slug("///···///").isEmpty)
+        #expect(DelegatedWorktreePlan.slug("///···///").range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil)
+    }
+
+
+    @Test func delegatedDiffAnnotationParsesUnifiedDiffAndRaisesDeterministicNotes() throws {
+        let diff = """
+        diff --git a/notes/plan.md b/notes/plan.md
+        index 1111111..2222222 100644
+        --- a/notes/plan.md
+        +++ b/notes/plan.md
+        @@ -1,3 +1,4 @@
+         标题
+        -旧的一行
+        +新的一行
+        +api_key = sk-abcdefghijklmnop1234
+        diff --git a/old.md b/old.md
+        deleted file mode 100644
+        --- a/old.md
+        +++ /dev/null
+        @@ -1,2 +0,0 @@
+        -被删掉
+        -第二行
+        diff --git a/logo.png b/logo.png
+        new file mode 100644
+        Binary files /dev/null and b/logo.png differ
+        """
+        let files = DelegatedDiffAnnotation.parse(diff)
+        #expect(files.count == 3)
+
+        let plan = files[0]
+        #expect(plan.path == "notes/plan.md")
+        #expect(!plan.isDeleted)
+        #expect(!plan.isBinary)
+        #expect(plan.addedCount == 2)
+        #expect(plan.removedCount == 1)
+        #expect(plan.lines.map(\.kind) == [.context, .removed, .added, .added])
+        #expect(plan.lines[0].oldNumber == 1)
+        #expect(plan.lines[0].newNumber == 1)
+        #expect(plan.lines[1].oldNumber == 2)
+        #expect(plan.lines[1].newNumber == nil)
+        #expect(plan.lines[3].newNumber == 3)
+        #expect(plan.lines[3].text == "api_key = sk-abcdefghijklmnop1234")
+
+        let deleted = files[1]
+        #expect(deleted.path == "old.md")
+        #expect(deleted.isDeleted)
+        #expect(deleted.removedCount == 2)
+
+        let binary = files[2]
+        #expect(binary.path == "logo.png")
+        #expect(binary.isNew)
+        #expect(binary.isBinary)
+
+        let notes = DelegatedDiffAnnotation.notes(for: files)
+        #expect(notes.contains { $0.kind == .secret && $0.path == "notes/plan.md" && $0.line == 3 })
+        #expect(notes.contains { $0.kind == .deletedFile && $0.path == "old.md" })
+        #expect(notes.contains { $0.kind == .binary && $0.path == "logo.png" })
+        #expect(!notes.contains { $0.kind == .pathEscape })
+
+        // A secret note never carries the value it found.
+        #expect(notes.allSatisfy { !$0.detail.contains("sk-abcdefghijklmnop1234") })
+
+        // Sandbox escapes and oversized changes are flagged without a model.
+        #expect(DelegatedDiffAnnotation.escapesSandbox("../outside.md"))
+        #expect(DelegatedDiffAnnotation.escapesSandbox("/etc/passwd"))
+        #expect(DelegatedDiffAnnotation.escapesSandbox("~/notes.md"))
+        #expect(!DelegatedDiffAnnotation.escapesSandbox("notes/deep/plan.md"))
+
+        let huge = DelegatedDiffFile(
+            path: "big.md",
+            oldPath: "big.md",
+            isNew: false,
+            isDeleted: false,
+            isBinary: false,
+            lines: (0...DelegatedDiffAnnotation.largeChangeThreshold).map {
+                DelegatedDiffLine(kind: .added, oldNumber: nil, newNumber: $0 + 1, text: "line \($0)")
+            }
+        )
+        #expect(DelegatedDiffAnnotation.notes(for: [huge]).contains { $0.kind == .largeChange && $0.path == "big.md" })
+        #expect(DelegatedDiffAnnotation.looksLikeSecret("password: hunter2hunter2"))
+        #expect(!DelegatedDiffAnnotation.looksLikeSecret("把这段翻译成英文"))
+        #expect(DelegatedDiffAnnotation.redact("api_key = sk-abcdefghijklmnop1234").contains("••••"))
+        #expect(!DelegatedDiffAnnotation.redact("api_key = sk-abcdefghijklmnop1234").contains("sk-abcdefghijklmnop1234"))
+    }
+
+
+    @Test func delegatedDiffReportRendersNotesInlineAndTruncates() {
+        #expect(DelegatedDiffAnnotation.report(files: [], notes: []).isEmpty == false)
+
+        let file = DelegatedDiffFile(
+            path: "notes/plan.md",
+            oldPath: "notes/plan.md",
+            isNew: false,
+            isDeleted: false,
+            isBinary: false,
+            lines: [
+                DelegatedDiffLine(kind: .context, oldNumber: 1, newNumber: 1, text: "标题"),
+                DelegatedDiffLine(kind: .removed, oldNumber: 2, newNumber: nil, text: "旧的一行"),
+                DelegatedDiffLine(kind: .added, oldNumber: nil, newNumber: 2, text: "新的一行"),
+                DelegatedDiffLine(kind: .added, oldNumber: nil, newNumber: 3, text: "token = abcdefgh12345678"),
+            ]
+        )
+        let notes = [
+            DelegatedDiffNote(path: "notes/plan.md", line: 3, kind: .secret, detail: "SECRET-NOTE"),
+            DelegatedDiffNote(path: "notes/plan.md", line: nil, kind: .deletedFile, detail: "FILE-NOTE"),
+        ]
+        let report = DelegatedDiffAnnotation.report(files: [file], notes: notes)
+        #expect(report.contains("notes/plan.md"))
+        #expect(report.contains("+2 −1"))
+        #expect(report.contains("  2 − 旧的一行"))
+        #expect(report.contains("  3 + token = "))
+        // The value the note points at is masked, never echoed.
+        #expect(!report.contains("abcdefgh12345678"))
+        // The line note sits right under the line it belongs to; the file note sits under the header.
+        let lines = report.split(separator: "\n").map(String.init)
+        let secretIndex = try? #require(lines.firstIndex { $0.contains("SECRET-NOTE") })
+        let tokenIndex = try? #require(lines.firstIndex { $0.contains("token = ") })
+        #expect(secretIndex != nil && tokenIndex != nil && secretIndex == tokenIndex.map { $0 + 1 })
+        #expect(lines.firstIndex { $0.contains("FILE-NOTE") } == 2)
+
+        // A long file is capped, and the cap is stated instead of silently dropping lines.
+        let long = DelegatedDiffFile(
+            path: "long.md",
+            oldPath: "long.md",
+            isNew: false,
+            isDeleted: false,
+            isBinary: false,
+            lines: (0...(DelegatedDiffAnnotation.maxReportedLinesPerFile + 5)).map {
+                DelegatedDiffLine(kind: .added, oldNumber: nil, newNumber: $0 + 1, text: "line \($0)")
+            }
+        )
+        let longReport = DelegatedDiffAnnotation.report(files: [long], notes: [])
+        #expect(longReport.contains("…"))
+        #expect(longReport.components(separatedBy: "line ").count - 1 == DelegatedDiffAnnotation.maxReportedLinesPerFile)
+
+        // Only the first files are expanded, and the rest are counted.
+        let many = (0...(DelegatedDiffAnnotation.maxReportedFiles + 2)).map { index in
+            DelegatedDiffFile(
+                path: "f\(index).md",
+                oldPath: "f\(index).md",
+                isNew: true,
+                isDeleted: false,
+                isBinary: false,
+                lines: [DelegatedDiffLine(kind: .added, oldNumber: nil, newNumber: 1, text: "x")]
+            )
+        }
+        let manyReport = DelegatedDiffAnnotation.report(files: many, notes: [])
+        #expect(manyReport.contains("f0.md"))
+        #expect(!manyReport.contains("f\(DelegatedDiffAnnotation.maxReportedFiles + 2).md"))
+    }
+
+
+    @Test func delegatedWorktreeIsolatesWorkerWritesAndProducesADiff() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotWorktree-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let workspace = dir.appending(path: "BotWorkspaces/translate", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try Data("baseline\n".utf8).write(to: workspace.appending(path: "notes.md"))
+
+        let plan = DelegatedWorktreePlan.make(taskID: "delegation:translate:1", attempt: 1, workspace: workspace)
+        let handle = try #require(DelegatedWorktree.add(workspace: workspace, plan: plan))
+        #expect(handle.branch == plan.branch)
+        #expect(handle.worktreePath == plan.worktreePath)
+        #expect(!handle.baseCommit.isEmpty)
+
+        // The worktree starts from the workspace baseline and shares nothing with it afterwards.
+        let worktree = URL(filePath: handle.worktreePath)
+        #expect(try String(contentsOf: worktree.appending(path: "notes.md"), encoding: .utf8) == "baseline\n")
+        try Data("changed\n".utf8).write(to: worktree.appending(path: "notes.md"))
+        try Data("brand new\n".utf8).write(to: worktree.appending(path: "added.md"))
+
+        #expect(try String(contentsOf: workspace.appending(path: "notes.md"), encoding: .utf8) == "baseline\n")
+        #expect(!FileManager.default.fileExists(atPath: workspace.appending(path: "added.md").path(percentEncoded: false)))
+
+        let diff = try #require(DelegatedWorktree.diff(handle))
+        let files = DelegatedDiffAnnotation.parse(diff)
+        #expect(files.map(\.path).sorted() == ["added.md", "notes.md"])
+        #expect(files.first { $0.path == "notes.md" }?.removedCount == 1)
+        #expect(files.first { $0.path == "added.md" }?.isNew == true)
+
+        // A second attempt gets its own branch and its own baseline content.
+        let second = try #require(DelegatedWorktree.add(
+            workspace: workspace,
+            plan: DelegatedWorktreePlan.make(taskID: "delegation:translate:1", attempt: 2, workspace: workspace)
+        ))
+        #expect(second.branch != handle.branch)
+        #expect(try String(contentsOf: URL(filePath: second.worktreePath).appending(path: "notes.md"), encoding: .utf8) == "baseline\n")
+
+        // A path that is not a directory is refused instead of creating anything.
+        #expect(DelegatedWorktree.ensureRepository(workspace: dir.appending(path: "missing")) == false)
+    }
+
+
+    @MainActor
+    @Test func delegatedWorkerRunsInAWorktreeAndTheAnnotatedDiffComesBack() async throws {
+        let fixture = try self.makeDelegationFixture("worktree")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let (db, butler, botStore, engine, log) = (fixture.db, fixture.butler, fixture.botStore, fixture.engine, fixture.log)
+        log.outcome = .delivered("已整理完发布说明")
+        // A worker that really writes: one new file plus a line that trips the secret rule.
+        engine.workerTurnRunner = { request in
+            log.requests.append(request)
+            guard !request.worktreePath.isEmpty else { return log.outcome }
+            let worktree = URL(filePath: request.worktreePath)
+            try? Data("发布说明\n".utf8).write(to: worktree.appending(path: "notes.md"))
+            try? Data("api_key = sk-abcdefghijklmnop1234\n".utf8).write(to: worktree.appending(path: "config.md"))
+            return log.outcome
+        }
+
+        let report = await engine.runDelegatedTask(
+            botID: AIBotID.organizeAndMerge.rawValue,
+            title: "整理发布说明",
+            goal: "把发布说明整理成一页",
+            reportToButler: true,
+            botStore: botStore,
+            butlerManager: butler
+        )
+        let taskID = try #require(report?.missionID)
+        let row = try #require(db.fetchAutonomousTask(id: taskID))
+        #expect(row.status == "completed")
+
+        // The worker was handed an isolated worktree outside the Bot workspace.
+        let request = try #require(log.requests.first)
+        #expect(!request.worktreePath.isEmpty)
+        #expect(request.workspacePath == row.workspacePath)
+        let workspaceURL = URL(filePath: row.workspacePath)
+        #expect(!BotWorkspaceSandbox.isInside(URL(filePath: request.worktreePath), root: workspaceURL))
+
+        // Nothing the worker wrote landed in the workspace itself.
+        for name in ["notes.md", "config.md"] {
+            #expect(!FileManager.default.fileExists(
+                atPath: workspaceURL.appending(path: name).path(percentEncoded: false)
+            ))
+        }
+
+        // The annotated diff reached the Chief Butler session and the delivered document.
+        let messages = self.butlerMessages(db, butler)
+        #expect(messages.count == 1)
+        let text = try #require(messages.first?.content)
+        #expect(text.contains("已整理完发布说明"))
+        #expect(text.contains("notes.md"))
+        #expect(text.contains("config.md"))
+        #expect(text.contains("↳"))
+        // The secret value is never echoed back.
+        #expect(!text.contains("sk-abcdefghijklmnop1234"))
+        let document = try #require(db.fetchDocumentRecord(id: taskID, filePath: nil))
+        #expect(document.content.contains("## 工作区改动"))
+        #expect(document.content.contains("config.md"))
+        #expect(report?.steps.count == 3)
+    }
+}
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Tool-approval cards
+
+
+    @Test func approvalCardAnswersOnlyApproveAndOtherwiseDeny() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotApprovalCards-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "approval-cards.sqlite3"))
+        let butler = CotButlerManager(database: db)
+        butler.startNewSession()
+        let sessionID = butler.activeSessionID
+
+        func makeApproval(_ id: String) -> PiExtensionUIRequest {
+            PiExtensionUIRequest(
+                id: id,
+                channel: .butler,
+                method: "select",
+                question: "Allow tool: bash\nCommand: ls",
+                options: ["Approve", "Approve bash for this session", "Deny"],
+                placeholder: nil,
+                message: nil,
+                createdAtMs: 1_700_000_000_000,
+                isToolApproval: true
+            )
+        }
+
+        // The card is marked as an approval, so the UI can tell it from a question.
+        butler.recordNeedsYouRequest(makeApproval("approve-1"), sessionID: sessionID)
+        #expect(butler.needsYouState(for: "approve-1")?.payload?.isToolApproval == true)
+
+        // An explicit approval reaches the harness as a value.
+        let approving = RecordingHarnessSession(delivers: true)
+        butler.harnessSession = approving
+        await butler.answerNeedsYou(requestID: "approve-1", value: "  Approve  ", cancelled: false)
+        let approved = await approving.answers
+        #expect(approved.map(\.requestID) == ["approve-1"])
+        #expect(approved.first?.value == "Approve")
+        #expect(approved.first?.cancelled == false)
+        #expect(butler.needsYouState(for: "approve-1")?.status == "answered")
+
+        // Deny, free text, and an empty answer all reach the harness as a cancellation.
+        for (index, answer) in ["Deny", "随便写点什么", "   "].enumerated() {
+            let id = "deny-\(index)"
+            butler.recordNeedsYouRequest(makeApproval(id), sessionID: sessionID)
+            let denying = RecordingHarnessSession(delivers: true)
+            butler.harnessSession = denying
+            await butler.answerNeedsYou(requestID: id, value: answer, cancelled: false)
+            let recorded = await denying.answers
+            #expect(recorded.first?.cancelled == true)
+            #expect(recorded.first?.value == nil)
+            #expect(butler.needsYouState(for: id)?.status == "cancelled")
+        }
+
+        // A question card keeps its own semantics: a free-text answer is still an answer.
+        let question = PiExtensionUIRequest(
+            id: "question-1",
+            channel: .butler,
+            method: "select",
+            question: "走句柄吗？",
+            options: ["是", "否"],
+            placeholder: nil,
+            message: nil,
+            createdAtMs: 1_700_000_000_000
+        )
+        butler.recordNeedsYouRequest(question, sessionID: sessionID)
+        #expect(butler.needsYouState(for: "question-1")?.payload?.isToolApproval == nil)
+        let answering = RecordingHarnessSession(delivers: true)
+        butler.harnessSession = answering
+        await butler.answerNeedsYou(requestID: "question-1", value: "是", cancelled: false)
+        #expect(await answering.answers.first?.cancelled == false)
+        #expect(butler.needsYouState(for: "question-1")?.status == "answered")
+    }
+
+
+    @Test func needsYouPayloadKeepsDecodingLegacyCardsWithoutTheApprovalFlag() throws {
+        // A card persisted before approvals existed has no flag and must still decode as a question.
+        let legacy = """
+        {"requestID":"legacy-1","question":"走句柄吗？","options":["是","否"],"method":"select","createdAtMs":1700000000000}
+        """
+        let decoded = try JSONDecoder().decode(ButlerNeedsYouPayload.self, from: Data(legacy.utf8))
+        #expect(decoded.requestID == "legacy-1")
+        #expect(decoded.isToolApproval == nil)
+
+        let approval = ButlerNeedsYouPayload(
+            requestID: "approve-1",
+            question: "Allow tool: bash",
+            options: ["Approve", "Deny"],
+            method: "select",
+            createdAtMs: 1_700_000_000_000,
+            isToolApproval: true
+        )
+        let roundTrip = try JSONDecoder().decode(
+            ButlerNeedsYouPayload.self,
+            from: JSONEncoder().encode(approval)
+        )
+        #expect(roundTrip.isToolApproval == true)
+
+        // A question payload never grows the flag.
+        let question = ButlerNeedsYouPayload(requestID: "q", question: "?", createdAtMs: 0)
+        let encoded = try #require(String(data: JSONEncoder().encode(question), encoding: .utf8))
+        #expect(!encoded.contains("isToolApproval"))
+    }
+}
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Queued subagent control actions
+
+
+    @MainActor
+    @Test func queuedSubagentActionsRunThroughTheInjectedCommandRunner() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotSubagentActions-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "subagent-actions.sqlite3"))
+        let coordinator = CotAgentCoordinator(database: db, memoryStore: CotMemoryStore(database: db))
+        var seen: [PiSubagentCommandRequest] = []
+        var outcome: PiSubagentCommandOutcome = .cancelled(true)
+        coordinator.subagentCommandRunner = { request in
+            seen.append(request)
+            return outcome
+        }
+
+        func run(_ action: CotAgentAction) async -> AppliedActionReceipt? {
+            await coordinator.execute([action]).first
+        }
+
+        // A running subagent is cancelled and the receipt says so.
+        outcome = .cancelled(true)
+        let cancelled = await run(CotAgentAction(type: "cancel_subagent", subagentID: " sub-1 "))
+        #expect(seen.last == PiSubagentCommandRequest(kind: .cancel, subagentID: "sub-1"))
+        #expect(cancelled?.symbolName == "stop.circle")
+        #expect(cancelled?.summary.contains("sub-1") == true)
+
+        // A subagent that was not running is reported as such, not as a failure.
+        outcome = .cancelled(false)
+        let idle = await run(CotAgentAction(type: "cancel_subagent", subagentID: "sub-1"))
+        #expect(idle?.symbolName == "circle.dashed")
+
+        // Steering carries the message; an empty one never reaches the runner.
+        outcome = .steered
+        let steered = await run(CotAgentAction(type: "steer_subagent", subagentID: "sub-1", message: " 先看日志 "))
+        #expect(seen.last == PiSubagentCommandRequest(kind: .steer, subagentID: "sub-1", message: "先看日志"))
+        #expect(steered?.symbolName == "arrowshape.turn.up.right")
+        let before = seen.count
+        #expect(await run(CotAgentAction(type: "steer_subagent", subagentID: "sub-1", message: "  ")) == nil)
+        #expect(seen.count == before)
+
+        // A transcript read reports how much came back.
+        outcome = .transcript(PiSubagentControl.Transcript(
+            sessionFile: "/tmp/a.jsonl",
+            fromByte: 0,
+            nextByte: 10,
+            reset: false,
+            messages: [PiSubagentControl.Message(role: "user", text: "整理")]
+        ))
+        let read = await run(CotAgentAction(type: "read_subagent_transcript", subagentID: "sub-1"))
+        #expect(seen.last?.kind == .transcript)
+        #expect(read?.symbolName == "text.alignleft")
+
+        // A rejection surfaces the harness's own words; nothing to control yields no receipt at all.
+        outcome = .rejected("Unknown subagent or session file unavailable: sub-9")
+        let rejected = await run(CotAgentAction(type: "cancel_subagent", subagentID: "sub-9"))
+        #expect(rejected?.summary.contains("sub-9") == true)
+        outcome = .unavailable
+        #expect(await run(CotAgentAction(type: "cancel_subagent", subagentID: "sub-1")) == nil)
+
+        // An action without an id is dropped before the runner.
+        let seenBefore = seen.count
+        #expect(await run(CotAgentAction(type: "cancel_subagent")) == nil)
+        #expect(seen.count == seenBefore)
+    }
+}
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Policy calibration
+
+
+    @Test func policyKnobFallsBackClampsAndRoundTrips() {
+        let range = 0.3...0.95
+        #expect(PolicyKnob.double(raw: nil, fallback: 0.6, range: range) == 0.6)
+        #expect(PolicyKnob.double(raw: "  ", fallback: 0.6, range: range) == 0.6)
+        #expect(PolicyKnob.double(raw: "abc", fallback: 0.6, range: range) == 0.6)
+        #expect(PolicyKnob.double(raw: "nan", fallback: 0.6, range: range) == 0.6)
+        #expect(PolicyKnob.double(raw: "0.72", fallback: 0.6, range: range) == 0.72)
+        #expect(PolicyKnob.double(raw: "0.01", fallback: 0.6, range: range) == 0.3)
+        #expect(PolicyKnob.double(raw: "5", fallback: 0.6, range: range) == 0.95)
+
+        #expect(PolicyKnob.int(raw: "4", fallback: 3, range: 1...5) == 4)
+        #expect(PolicyKnob.int(raw: "9", fallback: 3, range: 1...5) == 5)
+        #expect(PolicyKnob.int(raw: "0", fallback: 3, range: 1...5) == 1)
+        #expect(PolicyKnob.int(raw: "3.5", fallback: 3, range: 1...5) == 3)
+
+        #expect(PolicyKnob.text(600) == "600")
+        #expect(PolicyKnob.text(0.65) == "0.65")
+    }
+
+
+    @Test func dedupCalibrationGroupsRoundsAndRespectsTheDropBudget() {
+        func message(_ id: String, bot: String, text: String, atMs: Double, role: String = "bot") -> MeetingRoomMessage {
+            MeetingRoomMessage(
+                id: id,
+                role: role,
+                botID: bot,
+                botName: bot,
+                botHandle: nil,
+                botAccentHex: nil,
+                botRoleLabel: nil,
+                botMoodLabel: nil,
+                botAvatarURL: nil,
+                text: text,
+                stickerID: nil,
+                stickerURL: nil,
+                stickerCaption: nil,
+                status: "done",
+                receipts: [],
+                delegatedFromButler: false,
+                createdAtMs: atMs
+            )
+        }
+
+        // Two bots answering within the window form one round; the same bot twice, or a long gap, does not.
+        let messages = [
+            message("1", bot: "a", text: "进度：已整理完发布说明", atMs: 1_000),
+            message("2", bot: "b", text: "进度：发布说明已整理完", atMs: 2_000),
+            message("3", bot: "a", text: "补充一句", atMs: 3_000),
+            message("4", bot: "b", text: "完全不同的第二件事", atMs: 400_000),
+            message("5", bot: "a", text: "第三件事的结论", atMs: 401_000),
+            message("6", bot: "user", text: "下一轮", atMs: 402_000, role: "user"),
+            message("7", bot: "a", text: "第四件事", atMs: 403_000),
+            message("8", bot: "b", text: "第四件事的另一种说法", atMs: 404_000),
+        ]
+        let rounds = MeetingReplyDeduplication.rounds(from: messages)
+        #expect(rounds.count == 3)
+        // A third reply from another bot inside the window still belongs to that round.
+        #expect(rounds[0].count == 3)
+        #expect(rounds[2].count == 2)
+
+        // A thin history recommends nothing.
+        #expect(MeetingReplyDeduplication.calibration(rounds: [["a", "b"]]).recommendedThreshold == nil)
+
+        // With the budget blown at every candidate, the calibration backs off to the most conservative one.
+        let alwaysRepeating = (0..<5).map { index in
+            ["进度：第 \(index) 步已完成", "进度：第 \(index) 步已完成啦"]
+        }
+        let strict = MeetingReplyDeduplication.calibration(rounds: alwaysRepeating)
+        #expect(strict.droppedShare == 0.5)
+        #expect(strict.recommendedThreshold == MeetingReplyDeduplication.calibrationCandidates.last)
+        #expect(!strict.borderline.isEmpty == false || strict.borderline.allSatisfy { abs($0.similarity - 0.6) <= 0.05 })
+
+        // Distinct replies drop nothing at any candidate, so the lowest candidate is recommended.
+        let distinct = (0..<5).map { index in
+            ["第 \(index) 件事的结论完全不同", "另一件毫不相干的事 \(index)"]
+        }
+        let loose = MeetingReplyDeduplication.calibration(rounds: distinct)
+        #expect(loose.droppedShare == 0)
+        #expect(loose.recommendedThreshold == MeetingReplyDeduplication.calibrationCandidates.first)
+    }
+
+
+    @Test func tidyAndAutomationCalibrationsFollowTheirStatedPolicies() {
+        // The quiet window must outlast the longest pause inside a burst, and ignore gaps between bursts.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let writes = [
+            now,
+            now.addingTimeInterval(120),
+            now.addingTimeInterval(120 + 400),
+            now.addingTimeInterval(120 + 400 + 7200),
+            now.addingTimeInterval(120 + 400 + 7200 + 30),
+        ]
+        #expect(BotMemoryTidyPlanner.calibrateQuietInterval(writeTimestamps: writes) == 420)
+        #expect(BotMemoryTidyPlanner.calibrateQuietInterval(writeTimestamps: Array(writes.prefix(2))) == nil)
+        // A rhythm of only long gaps says nothing about bursts.
+        #expect(BotMemoryTidyPlanner.calibrateQuietInterval(writeTimestamps: [
+            now, now.addingTimeInterval(7200), now.addingTimeInterval(14_400),
+        ]) == nil)
+        // The window is rounded up to whole minutes, and clamped so no rhythm can disable it.
+        #expect(BotMemoryTidyPlanner.calibrateQuietInterval(writeTimestamps: [
+            now, now.addingTimeInterval(3500), now.addingTimeInterval(7000),
+        ]) == 3540)
+        #expect(BotMemoryTidyPlanner.calibrateQuietInterval(writeTimestamps: [
+            now, now.addingTimeInterval(3600), now.addingTimeInterval(7200),
+        ]) == 3600)
+
+        // The cooldown swallows the shortest 90% of burst gaps.
+        // Ten burst gaps plus one session gap: the 90th percentile of the bursts is the ninth value.
+        let gaps: [TimeInterval] = [30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 5000]
+        #expect(BotAutomationPlanner.calibrateEventCooldown(gaps: gaps) == 110)
+        #expect(BotAutomationPlanner.calibrateEventCooldown(gaps: Array(gaps.prefix(4))) == nil)
+        #expect(BotAutomationPlanner.calibrateEventCooldown(gaps: [5, 10, 15, 20, 25]) == 60)
+    }
+
+
+    @Test func delegationAttemptCalibrationStopsWhereExtraAttemptsStopPaying() {
+        // Almost everything succeeds on the first attempt, so a second attempt is not worth its cost.
+        let mostlyFirst = (0..<20).map { (attempt: 1, completed: $0 < 19) }
+        #expect(DelegatedTaskStateMachine.calibrateMaxAttempts(attempts: mostlyFirst) == 1)
+
+        // A third attempt still turns a meaningful share of failures around.
+        let needsThird = (0..<20).map { index in
+            (attempt: index < 10 ? 1 : (index < 18 ? 2 : 3), completed: index < 19)
+        }
+        #expect(DelegatedTaskStateMachine.calibrateMaxAttempts(attempts: needsThird) == 3)
+
+        // Nothing finished, or too few tasks: no recommendation.
+        #expect(DelegatedTaskStateMachine.calibrateMaxAttempts(attempts: [(attempt: 3, completed: false)]) == nil)
+        #expect(DelegatedTaskStateMachine.calibrateMaxAttempts(attempts: Array(repeating: (attempt: 2, completed: false), count: 9)) == nil)
+    }
+
+
+    @Test func calibrationSamplesComeFromTheBoardRows() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        func row(_ id: String, mission: String, status: String, at: TimeInterval, attempt: Int = 0) -> CotLocalDatabase.AutonomousTaskRow {
+            CotLocalDatabase.AutonomousTaskRow(
+                id: id,
+                botID: AIBotID.organizeAndMerge.rawValue,
+                missionKey: mission,
+                title: "t",
+                detail: "",
+                deliverableType: "",
+                deliverableID: "",
+                deliverableTitle: "",
+                status: status,
+                createdAt: base.addingTimeInterval(at),
+                attempt: attempt
+            )
+        }
+        let rows = [
+            row("automation:auto-1:100", mission: "automation", status: "completed", at: 0),
+            row("automation:auto-1:160", mission: "automation", status: "completed", at: 60),
+            row("automation:auto-1:400", mission: "automation", status: "completed", at: 300),
+            row("automation:auto-2:100", mission: "automation", status: "completed", at: 10),
+            row("delegation:x", mission: "delegated", status: "completed", at: 0, attempt: 2),
+            row("delegation:y", mission: "delegated", status: "failed", at: 0, attempt: 3),
+            row("delegation:z", mission: "delegated", status: "running", at: 0, attempt: 1),
+            row("patrol:p", mission: "patrol", status: "completed", at: 0),
+        ]
+        let gaps = PolicyCalibrationSamples.automationGaps(from: rows).sorted()
+        #expect(gaps == [60, 240])
+
+        let attempts = PolicyCalibrationSamples.delegationAttempts(from: rows)
+        #expect(attempts.count == 2)
+        #expect(attempts.contains { $0.attempt == 2 && $0.completed })
+        #expect(attempts.contains { $0.attempt == 3 && !$0.completed })
+    }
+
+
+    @Test func calibrationReportShowsCurrentSampleAndRecommendationPerKnob() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let rows = PolicyCalibrationReport.rows(
+            meetingRounds: (0..<4).map { ["第 \($0) 件事的结论", "第 \($0) 件事的结论"] },
+            memoryWrites: [now, now.addingTimeInterval(180), now.addingTimeInterval(420)],
+            automationGaps: [30, 40, 50, 60, 70, 80],
+            delegationAttempts: (0..<20).map { (attempt: 1, completed: $0 < 19) },
+            current: [CotLocalDatabase.ConfigKey.delegationMaxAttempts: "5"]
+        )
+        #expect(rows.map(\.id) == [
+            CotLocalDatabase.ConfigKey.meetingDedupSimilarity,
+            CotLocalDatabase.ConfigKey.memoryTidyUpQuietInterval,
+            CotLocalDatabase.ConfigKey.botAutomationEventInterval,
+            CotLocalDatabase.ConfigKey.delegationMaxAttempts,
+        ])
+        // The persisted cap shows up as the current value, not the shipped default.
+        #expect(rows[3].currentText == "5")
+        #expect(rows[3].recommendedRaw == "1")
+        #expect(rows[3].defaultRaw == "3")
+        // A thin sample recommends nothing and offers no apply action.
+        let thin = PolicyCalibrationReport.rows(
+            meetingRounds: [],
+            memoryWrites: [],
+            automationGaps: [],
+            delegationAttempts: [],
+            current: [:]
+        )
+        #expect(thin.allSatisfy { $0.recommendedRaw == nil })
+        #expect(thin[0].currentText == "60%")
+        #expect(thin[1].currentText.contains("15"))
+        #expect(thin[2].currentText.contains("10"))
+        #expect(thin[3].currentText == "3")
+    }
+}
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Landing & cleaning up an attempt's worktree
+
+
+    @Test func delegatedWorktreeLandsItsChangesAndCleansUpAfterwards() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotWorktreeLanding-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let workspace = dir.appending(path: "BotWorkspaces/translate", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try Data("baseline\n".utf8).write(to: workspace.appending(path: "notes.md"))
+
+        let taskID = "delegation:translate:land-1"
+        let plan = DelegatedWorktreePlan.make(taskID: taskID, attempt: 1, workspace: workspace)
+        let created = try #require(DelegatedWorktree.add(workspace: workspace, plan: plan))
+
+        // The worker changes a file and adds one, all inside its own worktree.
+        let worktree = URL(filePath: created.worktreePath)
+        try Data("changed by worker\n".utf8).write(to: worktree.appending(path: "notes.md"))
+        try Data("brand new\n".utf8).write(to: worktree.appending(path: "added.md"))
+        #expect(try String(contentsOf: workspace.appending(path: "notes.md"), encoding: .utf8) == "baseline\n")
+
+        // The handle can be rebuilt from what the board row stores, with no extra persisted state.
+        let rebuilt = try #require(DelegatedWorktree.handle(
+            taskID: taskID,
+            attempt: 1,
+            workspacePath: workspace.path(percentEncoded: false)
+        ))
+        #expect(rebuilt.branch == created.branch)
+        #expect(rebuilt.worktreePath == created.worktreePath)
+        #expect(rebuilt.baseCommit == created.baseCommit)
+        #expect(DelegatedWorktree.handle(taskID: taskID, attempt: 2, workspacePath: workspace.path(percentEncoded: false)) == nil)
+
+        // Landing applies the attempt's changes to the workspace and reports success with `nil`.
+        #expect(DelegatedWorktree.land(rebuilt) == nil)
+        #expect(try String(contentsOf: workspace.appending(path: "notes.md"), encoding: .utf8) == "changed by worker\n")
+        #expect(try String(contentsOf: workspace.appending(path: "added.md"), encoding: .utf8) == "brand new\n")
+
+        // A dirty workspace is refused, and the refusal leaves it exactly as it was.
+        try Data("local edit\n".utf8).write(to: workspace.appending(path: "notes.md"))
+        let refused = DelegatedWorktree.land(rebuilt)
+        #expect(refused != nil)
+        #expect(try String(contentsOf: workspace.appending(path: "notes.md"), encoding: .utf8) == "local edit\n")
+
+        // Cleanup removes the worktree directory and its branch.
+        #expect(DelegatedWorktree.cleanup(rebuilt))
+        #expect(!FileManager.default.fileExists(atPath: rebuilt.worktreePath))
+        #expect(DelegatedWorktree.handle(
+            taskID: taskID,
+            attempt: 1,
+            workspacePath: workspace.path(percentEncoded: false)
+        ) == nil)
+        // Cleaning up twice is refused rather than crashing.
+        #expect(!DelegatedWorktree.cleanup(rebuilt))
+    }
+
+
+    @Test func delegatedWorktreeLandingRefusesAPatchThatNoLongerApplies() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotWorktreeConflict-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let workspace = dir.appending(path: "BotWorkspaces/translate", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try Data("line one\nline two\nline three\n".utf8).write(to: workspace.appending(path: "notes.md"))
+
+        let plan = DelegatedWorktreePlan.make(taskID: "delegation:translate:conflict", attempt: 1, workspace: workspace)
+        let handle = try #require(DelegatedWorktree.add(workspace: workspace, plan: plan))
+        try Data("line one\nline two changed\nline three\n".utf8)
+            .write(to: URL(filePath: handle.worktreePath).appending(path: "notes.md"))
+
+        // The workspace moves on underneath the attempt: the same line is edited and committed, so the
+        // workspace is clean again but the attempt's patch no longer applies.
+        try Data("line one\nline two edited locally\nline three\n".utf8).write(to: workspace.appending(path: "notes.md"))
+        for arguments in [["add", "-A"], ["commit", "-q", "-m", "local edit"]] {
+            let process = Process()
+            process.executableURL = URL(filePath: "/usr/bin/git")
+            process.arguments = arguments
+            process.currentDirectoryURL = workspace
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+
+        let reason = DelegatedWorktree.land(handle)
+        #expect(reason != nil)
+        // A refused landing leaves the workspace byte-identical.
+        #expect(try String(contentsOf: workspace.appending(path: "notes.md"), encoding: .utf8)
+            == "line one\nline two edited locally\nline three\n")
+    }
+
+
+    @Test func delegatedTaskActionsFollowTheRowAndItsWorktree() {
+        let landed = DelegatedTaskActions.availability(
+            phase: .completed,
+            attempt: 1,
+            workspacePath: "/tmp/ws",
+            worktreeExists: true
+        )
+        #expect(landed.canLand)
+        #expect(landed.canClean)
+        #expect(!landed.canRetry)
+        #expect(landed.canReveal)
+
+        // A running task has nothing to land yet, and no worktree means nothing to clean.
+        let running = DelegatedTaskActions.availability(
+            phase: .running,
+            attempt: 1,
+            workspacePath: "/tmp/ws",
+            worktreeExists: true
+        )
+        #expect(!running.canLand)
+        #expect(running.canClean)
+
+        let gone = DelegatedTaskActions.availability(
+            phase: .completed,
+            attempt: 1,
+            workspacePath: "/tmp/ws",
+            worktreeExists: false
+        )
+        #expect(!gone.canLand)
+        #expect(!gone.canClean)
+
+        // A failed task retries until the cap; a spent budget does not.
+        #expect(DelegatedTaskActions.availability(
+            phase: .failed,
+            attempt: 2,
+            workspacePath: "/tmp/ws",
+            worktreeExists: false
+        ).canRetry)
+        #expect(!DelegatedTaskActions.availability(
+            phase: .failed,
+            attempt: DelegatedTaskStateMachine.maxAttempts,
+            workspacePath: "/tmp/ws",
+            worktreeExists: false
+        ).canRetry)
+        #expect(!DelegatedTaskActions.availability(
+            phase: .failed,
+            attempt: 1,
+            workspacePath: "",
+            worktreeExists: false
+        ).canReveal)
+    }
+}
+
+
+extension ProactiveDispatchTests {
+
+    // MARK: - Automation editing & delegated-task crash recovery
+
+
+    @Test func automationEditKeepsIdentityAndHistoryAndRejectsBadDrafts() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "CotAutomationEdit-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = CotLocalDatabase(customURL: dir.appending(path: "automation-edit.sqlite3"))
+        let created = self.makeAutomationDate(hour: 8, minute: 0)
+        let edited = self.makeAutomationDate(hour: 9, minute: 0)
+        let service = BotAutomationService(
+            database: db,
+            butler: CotButlerManager(database: db),
+            botStore: AIBotStore(database: db),
+            now: { edited }
+        )
+        let original = try #require(service.create(
+            botID: AIBotID.weeklyReport.rawValue,
+            title: "周报素材巡检",
+            prompt: "把本周片段整理成草稿",
+            trigger: .schedule,
+            schedule: .daily,
+            hour: 9,
+            minute: 0,
+            now: created
+        ))
+        // Give it a history an edit must not throw away.
+        var ran = original
+        ran.lastRunKey = "2026-12-07"
+        ran.lastRunAt = created
+        ran.runCount = 4
+        db.upsertBotAutomation(ran)
+        service.reload()
+
+        let updated = try #require(service.update(
+            id: original.id,
+            draft: BotAutomationDraft(
+                botID: AIBotID.butler.rawValue,
+                title: "早间巡检",
+                prompt: "看看工作区",
+                schedule: .weekdays,
+                hour: 7,
+                minute: 30
+            ),
+            now: edited
+        ))
+        #expect(updated.id == original.id)
+        #expect(updated.botID == AIBotID.butler.rawValue)
+        #expect(updated.title == "早间巡检")
+        #expect(updated.scheduleKind == BotAutomationScheduleKind.weekdays.rawValue)
+        #expect(updated.hour == 7)
+        #expect(updated.minute == 30)
+        #expect(updated.runCount == 4)
+        #expect(updated.lastRunKey == "2026-12-07")
+        #expect(updated.lastRunAt == created)
+        #expect(updated.createdAt == created)
+        #expect(updated.updatedAt == edited)
+        #expect(service.automations.count == 1)
+        #expect(db.fetchBotAutomations().first?.title == "早间巡检")
+
+        // A rejected draft writes nothing, and an unknown id is refused.
+        #expect(service.update(id: original.id, draft: BotAutomationDraft(botID: "", title: "x", prompt: "y")) == nil)
+        #expect(service.update(id: "missing", draft: BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "x",
+            prompt: "y"
+        )) == nil)
+        #expect(db.fetchBotAutomations().first?.title == "早间巡检")
+
+        // A paused automation stays paused across an edit.
+        #expect(service.setPaused(true, id: original.id))
+        #expect(service.update(id: original.id, draft: BotAutomationDraft(
+            botID: AIBotID.butler.rawValue,
+            title: "早间巡检",
+            prompt: "看看工作区"
+        ))?.isPaused == true)
+    }
+
+
+    @Test func interruptedDelegatedTasksAreRecoveredOnceAndStayRetryable() async throws {
+        // The pure rule only touches rows that were still in flight.
+        let nowMs: Double = 1_700_000_000_000
+        let queued = DelegatedTaskStateMachine.queued(
+            id: "delegation:translate:1",
+            botID: AIBotID.translate.rawValue,
+            title: "翻译发布说明",
+            goal: "翻成英文",
+            workspacePath: "/tmp/ws",
+            nowMs: nowMs
+        )
+        let running = try #require(DelegatedTaskStateMachine.begin(queued, nowMs: nowMs))
+        let recovered = try #require(DelegatedTaskRecovery.recovered(running, nowMs: nowMs + 1_000))
+        #expect(recovered.phase == .failed)
+        #expect(recovered.failureKind == .interrupted)
+        #expect(!DelegatedTaskFailureKind.interrupted.isAutoRetryable)
+        #expect(DelegatedTaskStateMachine.canRetry(recovered))
+        #expect(DelegatedTaskRecovery.recovered(queued, nowMs: nowMs + 1_000)?.failureKind == .interrupted)
+        #expect(DelegatedTaskRecovery.recovered(recovered, nowMs: nowMs + 2_000) == nil)
+
+        // The engine closes out the rows a relaunch left behind, reports each once, and never touches finished ones.
+        let fixture = try self.makeDelegationFixture("recovery")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let (db, butler, botStore, engine) = (fixture.db, fixture.butler, fixture.botStore, fixture.engine)
+
+        let row = CotLocalDatabase.AutonomousTaskRow(
+            id: "delegation:translate:stuck",
+            botID: AIBotID.translate.rawValue,
+            missionKey: "delegated",
+            title: "翻译发布说明",
+            detail: "执行中",
+            deliverableType: "",
+            deliverableID: "",
+            deliverableTitle: "",
+            status: DelegatedTaskPhase.running.rawValue,
+            createdAt: Date(timeIntervalSince1970: nowMs / 1000),
+            goal: "翻成英文",
+            attempt: 1,
+            workspacePath: fixture.dir.appending(path: "recovery-ws").path(percentEncoded: false)
+        )
+        db.upsertAutonomousTask(row)
+        db.upsertAutonomousTask(CotLocalDatabase.AutonomousTaskRow(
+            id: "delegation:translate:done",
+            botID: AIBotID.translate.rawValue,
+            missionKey: "delegated",
+            title: "已完成的任务",
+            detail: "完成",
+            deliverableType: "",
+            deliverableID: "",
+            deliverableTitle: "",
+            status: DelegatedTaskPhase.completed.rawValue,
+            createdAt: Date(timeIntervalSince1970: nowMs / 1000),
+            goal: "",
+            attempt: 1
+        ))
+
+        #expect(engine.recoverInterruptedDelegatedTasks(butlerManager: butler, botStore: botStore) == 1)
+        let stuck = try #require(db.fetchAutonomousTask(id: "delegation:translate:stuck"))
+        #expect(stuck.status == DelegatedTaskPhase.failed.rawValue)
+        #expect(stuck.failureKind == DelegatedTaskFailureKind.interrupted.rawValue)
+        #expect(stuck.reportedAt != nil)
+        #expect(db.fetchAutonomousTask(id: "delegation:translate:done")?.status == DelegatedTaskPhase.completed.rawValue)
+
+        // One report per attempt, and a second recovery pass changes nothing.
+        let messages = self.butlerMessages(db, butler)
+        #expect(messages.count == 1)
+        #expect(engine.recoverInterruptedDelegatedTasks(butlerManager: butler, botStore: botStore) == 0)
+        #expect(self.butlerMessages(db, butler).count == messages.count)
+
+        // The recovered task can still be retried by hand.
+        fixture.log.outcome = .delivered("第二次成了")
+        let retried = await engine.retryDelegatedTask(id: stuck.id, botStore: botStore, butlerManager: butler)
+        #expect(retried != nil)
+        #expect(db.fetchAutonomousTask(id: stuck.id)?.status == DelegatedTaskPhase.completed.rawValue)
+    }
+}

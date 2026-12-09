@@ -875,6 +875,7 @@ struct AIModelsSettingsView: View {
     @State private var kernelEnabled: Bool = PiKernelManager.shared.isKernelEnabled
     @State private var meetingBotsUseHarness: Bool = ButlerMeetingRoomManager.shared.usesHarnessForBotTurns
     @State private var memoryTidyUpEnabled: Bool = BotMemoryTidyService.shared.isEnabled
+    @State private var automationsEnabled: Bool = BotAutomationService.shared.isEnabled
     
     init() {
         let initial = Self.loadGatewayState()
@@ -1000,6 +1001,7 @@ struct AIModelsSettingsView: View {
                 
                 self.meetingHarnessRow
                 self.memoryTidyUpRow
+                self.automationsRow
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UserProfileManager.activeProfileDidChangeNotification)) { _ in
@@ -1053,6 +1055,31 @@ struct AIModelsSettingsView: View {
                 .controlSize(.small)
                 .onChange(of: self.memoryTidyUpEnabled) { _, enabled in
                     BotMemoryTidyService.shared.isEnabled = enabled
+                }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(minHeight: 40)
+        .background(self.cardSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(self.cardBorder, lineWidth: 1))
+    }
+    
+    
+    /// Master switch of every bot automation round; independent of the proactive messaging switch.
+    private var automationsRow: some View {
+        HStack(spacing: 10) {
+            Text(AppLanguage.text("自动化", en: "Automations"))
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            
+            Spacer()
+            
+            Toggle("", isOn: self.$automationsEnabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .onChange(of: self.automationsEnabled) { _, enabled in
+                    BotAutomationService.shared.isEnabled = enabled
                 }
         }
         .padding(.horizontal, 14)
@@ -1450,6 +1477,7 @@ struct AIModelsSettingsView: View {
         self.kernelEnabled = self.piKernel.isKernelEnabled
         self.meetingBotsUseHarness = ButlerMeetingRoomManager.shared.usesHarnessForBotTurns
         self.memoryTidyUpEnabled = BotMemoryTidyService.shared.isEnabled
+        self.automationsEnabled = BotAutomationService.shared.isEnabled
     }
     
     private func fetchRemoteModels(for id: UUID, silentError: Bool) async {

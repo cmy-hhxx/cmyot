@@ -24,9 +24,38 @@ import Observation
 import SQLite3
 import Defaults
 
+/// One calibrated policy knob: a persisted number with a shipped default and a legal range.
+///
+/// An unset, empty, or unreadable value falls back to the default, and anything outside the range is clamped,
+/// so a bad calibration can never disable or run away with the behavior it tunes.
+nonisolated enum PolicyKnob {
+
+    static func double(raw: String?, fallback: Double, range: ClosedRange<Double>) -> Double {
+        guard let raw else { return fallback }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return fallback }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+
+    static func int(raw: String?, fallback: Int, range: ClosedRange<Int>) -> Int {
+        guard let raw else { return fallback }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let value = Int(trimmed) else { return fallback }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+
+    /// Canonical persisted form: no locale, no trailing zeros that would read back differently.
+    static func text(_ value: Double) -> String {
+        value == value.rounded() && abs(value) < 1e9 ? String(Int(value)) : String(value)
+    }
+}
+
+
 /// A stored document snapshot inside the local SQLite database.
 nonisolated struct StoredDocumentRecord: Identifiable, Codable, Sendable, Equatable {
-    
+
     var id: String
     var title: String
     var filePath: String?
@@ -190,6 +219,13 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         static let memoryTidyUpEnabled = "ai.memoryTidyUp.enabled"
         /// The local day the tidy-up last changed a bot's `MEMORY.md`, so it runs once a night.
         static let memoryTidyUpLastDayKey = "ai.memoryTidyUp.lastDayKey"
+        /// Master switch of every bot automation round; on unless the owner turns it off.
+        static let botAutomationsEnabled = "ai.botAutomations.enabled"
+        /// Calibrated policy knobs; each falls back to the shipped constant when unset or unreadable.
+        static let meetingDedupSimilarity = "ai.meeting.dedupSimilarity"
+        static let memoryTidyUpQuietInterval = "ai.memoryTidyUp.quietIntervalSeconds"
+        static let botAutomationEventInterval = "ai.botAutomations.eventMinIntervalSeconds"
+        static let delegationMaxAttempts = "ai.delegation.maxAttempts"
         static let userPersonalityProfileJSON = "analytics.userPersonalityProfileJSON"
         static let aiPersonalityAutoEnabled = "analytics.personalityAutoEnabled"
         static let cotPassStyleIndex = "pass.styleIndex"

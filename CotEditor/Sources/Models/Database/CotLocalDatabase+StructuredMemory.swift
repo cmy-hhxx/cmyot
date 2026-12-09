@@ -926,6 +926,22 @@ extension CotLocalDatabase {
 
 
     /// The recorded changes of `botID`, newest first, at most `limit` of them.
+    /// Write timestamps of every bot's `MEMORY.md` history, oldest first; the tidy-up calibration reads the
+    /// rhythm of real writes from this.
+    func botMemoryHistoryTimestamps(limit: Int = 500) -> [Date] {
+        let sql = "SELECT created_at FROM bot_memory_history ORDER BY created_at ASC LIMIT ?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+        var dates: [Date] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            dates.append(Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0)))
+        }
+        return dates
+    }
+
+
     func botMemoryHistory(botID: String, limit: Int = 50) -> [BotMemoryHistoryRow] {
         let sql = """
         SELECT id, bot_id, author, created_at, before_text, after_text, added_count, removed_count, undone_at

@@ -726,14 +726,43 @@ nonisolated enum BotMemoryTidyPlanner {
     }
 
 
-    static func shouldRun(now: Date, signals: Signals, calendar: Calendar = .current) -> Bool {
+    static func shouldRun(
+        now: Date,
+        signals: Signals,
+        calendar: Calendar = .current,
+        quietInterval: TimeInterval = Self.quietInterval
+    ) -> Bool {
         guard signals.isEnabled, signals.hasNewConversation, !signals.isBusy else { return false }
         guard calendar.component(.hour, from: now) >= self.earliestHour else { return false }
         guard signals.lastRunDayKey != self.dayKey(for: now, calendar: calendar) else { return false }
-        if let modifiedAt = signals.memoryModifiedAt, now.timeIntervalSince(modifiedAt) < self.quietInterval {
+        if let modifiedAt = signals.memoryModifiedAt, now.timeIntervalSince(modifiedAt) < quietInterval {
             return false
         }
         return true
+    }
+
+
+    // MARK: - Calibration
+
+    /// Gaps longer than this separate two writing bursts rather than one pause inside a burst.
+    static let burstGap: TimeInterval = 60 * 60
+    /// The calibrated quiet window stays inside these bounds whatever the history says.
+    static let quietIntervalRange: ClosedRange<TimeInterval> = 60...3600
+    /// Fewer writes than this say nothing about writing rhythm.
+    static let minCalibrationWrites = 3
+
+
+    /// Recommends a quiet window from the observed `MEMORY.md` write rhythm, or `nil` when the history is thin.
+    ///
+    /// Policy: the window must outlast the longest pause observed **inside** a writing burst, so the tidy-up
+    /// never races a write that is still in progress; it is rounded up to whole minutes and clamped.
+    static func calibrateQuietInterval(writeTimestamps: [Date]) -> TimeInterval? {
+        let sorted = writeTimestamps.sorted()
+        guard sorted.count >= Self.minCalibrationWrites else { return nil }
+        let gaps = zip(sorted, sorted.dropFirst()).map { $1.timeIntervalSince($0) }.filter { $0 > 0 && $0 <= Self.burstGap }
+        guard let longest = gaps.max() else { return nil }
+        let rounded = (longest / 60).rounded(.up) * 60
+        return min(max(rounded, Self.quietIntervalRange.lowerBound), Self.quietIntervalRange.upperBound)
     }
 }
 
@@ -1575,6 +1604,16 @@ final class BotMemoryTidyService {
     }
 
 
+    /// The calibrated quiet window; the shipped 15 minutes unless the owner adopted another one.
+    var quietInterval: TimeInterval {
+        PolicyKnob.double(
+            raw: self.database.string(forKey: CotLocalDatabase.ConfigKey.memoryTidyUpQuietInterval),
+            fallback: BotMemoryTidyPlanner.quietInterval,
+            range: BotMemoryTidyPlanner.quietIntervalRange
+        )
+    }
+
+
     func startBackgroundScheduler() {
         guard !CotLocalDatabase.isRunningUnitTests else { return }
         guard self.schedulerTask == nil else { return }
@@ -1606,7 +1645,7 @@ final class BotMemoryTidyService {
             lastRunDayKey: self.lastRunDayKey,
             memoryModifiedAt: nil
         )
-        guard BotMemoryTidyPlanner.shouldRun(now: now, signals: base, calendar: calendar) else { return [] }
+        guard BotMemoryTidyPlanner.shouldRun(now: now, signals: base, calendar: calendar, quietInterval: self.quietInterval) else { return [] }
 
         var tidied: [AIBotID] = []
         for botID in AIBotID.allCases {
@@ -1617,7 +1656,12 @@ final class BotMemoryTidyService {
 
             var signals = base
             signals.memoryModifiedAt = modifiedAt
-            guard BotMemoryTidyPlanner.shouldRun(now: now, signals: signals, calendar: calendar) else { continue }
+            guard BotMemoryTidyPlanner.shouldRun(
+                now: now,
+                signals: signals,
+                calendar: calendar,
+                quietInterval: self.quietInterval
+            ) else { continue }
             if self.memoryStore.tidyBotMemory(for: botID) { tidied.append(botID) }
         }
 

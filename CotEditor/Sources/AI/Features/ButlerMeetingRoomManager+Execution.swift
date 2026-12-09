@@ -213,25 +213,129 @@ nonisolated enum MeetingReplyDeduplication {
     }
 
 
-    /// Whether `candidate` repeats `earlier` at or above ``similarityThreshold``.
-    static func isDuplicate(_ candidate: String, of earlier: String) -> Bool {
-        self.similarity(candidate, earlier) >= self.similarityThreshold
+    /// Whether `candidate` repeats `earlier` at or above `threshold`.
+    static func isDuplicate(_ candidate: String, of earlier: String, threshold: Double = Self.similarityThreshold) -> Bool {
+        self.similarity(candidate, earlier) >= threshold
     }
 
 
     /// Indices of the replies to drop, in speaking order: the first speaker keeps its text, and every
     /// later reply that repeats a **kept** reply is dropped. Blank replies are always kept.
-    static func droppedIndices(in texts: [String]) -> Set<Int> {
+    static func droppedIndices(in texts: [String], threshold: Double = Self.similarityThreshold) -> Set<Int> {
         var kept: [String] = []
         var dropped: Set<Int> = []
         for (index, text) in texts.enumerated() {
-            if kept.contains(where: { self.isDuplicate(text, of: $0) }) {
+            if kept.contains(where: { self.isDuplicate(text, of: $0, threshold: threshold) }) {
                 dropped.insert(index)
             } else {
                 kept.append(text)
             }
         }
         return dropped
+    }
+
+
+    // MARK: - Calibration
+
+    /// Candidate thresholds the calibration report steps through.
+    static let calibrationCandidates: [Double] = [0.5, 0.55, 0.6, 0.65, 0.7, 0.8, 0.9]
+    /// A calibration never recommends dropping more than this share of the observed replies.
+    static let maxToleratedDropShare: Double = 0.15
+    /// Two replies this close to the current threshold are worth a human look.
+    static let borderlineBand: Double = 0.05
+    /// Fewer rounds than this carry no signal.
+    static let minCalibrationRounds = 3
+
+
+    /// One stored reply pair whose similarity sits close enough to the threshold to deserve a look.
+    nonisolated struct BorderlinePair: Equatable, Sendable {
+
+        var similarity: Double
+        var earlier: String
+        var candidate: String
+    }
+
+
+    /// What the stored meeting history says about the current threshold. There is no ground truth for
+    /// "these two replies said the same thing", so this is decision support, never an automatic change.
+    nonisolated struct Calibration: Equatable, Sendable {
+
+        var roundCount: Int
+        var replyCount: Int
+        /// Share of replies dropped at the current threshold.
+        var droppedShare: Double
+        var borderline: [BorderlinePair]
+        /// `nil` when the history is too thin to say anything.
+        var recommendedThreshold: Double?
+    }
+
+
+    /// Groups stored bot replies into fan-out rounds: consecutive replies from different bots that land
+    /// within `roundWindow` of each other. The room stores no round id, so this is a stated heuristic.
+    static func rounds(from messages: [MeetingRoomMessage], roundWindow: TimeInterval = 120) -> [[String]] {
+        var rounds: [[String]] = []
+        var current: [String] = []
+        var lastBotID: String?
+        var lastAtMs: Double = 0
+
+        func closeRound() {
+            if current.count >= 2 { rounds.append(current) }
+            current = []
+            lastBotID = nil
+        }
+
+        for message in messages.sorted(by: { $0.createdAtMs < $1.createdAtMs }) {
+            guard message.role == "bot", message.status != "error" else {
+                closeRound()
+                continue
+            }
+            let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let botID = message.botID ?? message.botName ?? message.id
+            if let lastBotID, lastBotID == botID || message.createdAtMs - lastAtMs > roundWindow * 1000 {
+                closeRound()
+            }
+            current.append(text)
+            lastBotID = botID
+            lastAtMs = message.createdAtMs
+        }
+        closeRound()
+        return rounds
+    }
+
+
+    /// Measures how much each candidate threshold would drop in the stored rounds.
+    ///
+    /// Policy: recommend the **lowest** candidate that still drops no more than `maxToleratedDropShare`
+    /// of the replies — drop as many repeats as a 15% budget allows, and back off when the budget is blown.
+    static func calibration(rounds: [[String]], currentThreshold: Double = Self.similarityThreshold) -> Calibration {
+        let replies = rounds.flatMap { $0 }
+        guard rounds.count >= Self.minCalibrationRounds, !replies.isEmpty else {
+            return Calibration(roundCount: rounds.count, replyCount: replies.count, droppedShare: 0, borderline: [], recommendedThreshold: nil)
+        }
+        func dropShare(_ threshold: Double) -> Double {
+            let dropped = rounds.reduce(0) { $0 + self.droppedIndices(in: $1, threshold: threshold).count }
+            return Double(dropped) / Double(replies.count)
+        }
+        var borderline: [BorderlinePair] = []
+        for round in rounds {
+            for (index, candidate) in round.enumerated() where index > 0 {
+                for earlier in round[..<index] {
+                    let value = self.similarity(candidate, earlier)
+                    if abs(value - currentThreshold) <= Self.borderlineBand {
+                        borderline.append(BorderlinePair(similarity: value, earlier: earlier, candidate: candidate))
+                    }
+                }
+            }
+        }
+        let recommended = Self.calibrationCandidates.first { dropShare($0) <= Self.maxToleratedDropShare }
+        return Calibration(
+            roundCount: rounds.count,
+            replyCount: replies.count,
+            droppedShare: dropShare(currentThreshold),
+            borderline: borderline.sorted { $0.similarity > $1.similarity }.prefix(5).map { $0 },
+            recommendedThreshold: recommended
+        )
     }
 }
 
@@ -782,6 +886,16 @@ extension ButlerMeetingRoomManager {
     }
 
 
+    /// The calibrated de-duplication threshold; the shipped 0.6 unless the owner adopted another one.
+    var dedupSimilarityThreshold: Double {
+        PolicyKnob.double(
+            raw: self.database.string(forKey: CotLocalDatabase.ConfigKey.meetingDedupSimilarity),
+            fallback: MeetingReplyDeduplication.similarityThreshold,
+            range: 0.3...0.95
+        )
+    }
+
+
     /// Post-hoc de-duplication of one round: concurrent bots never see each other, so a progress check
     /// can produce several near-identical replies. Non-progress rounds and stale generations pass
     /// through untouched, and a dropped reply no longer contributes its sticker spend to the turn.
@@ -792,7 +906,10 @@ extension ButlerMeetingRoomManager {
     ) -> [MeetingTurnFanOut.Outcome] {
         guard self.activeGeneration == generation, turns.allSatisfy({ $0.context.isProgressCheck }) else { return ordered }
         let reportPositions = ordered.indices.filter { ordered[$0].report != nil }
-        let dropped = MeetingReplyDeduplication.droppedIndices(in: reportPositions.map { ordered[$0].report?.text ?? "" })
+        let dropped = MeetingReplyDeduplication.droppedIndices(
+            in: reportPositions.map { ordered[$0].report?.text ?? "" },
+            threshold: self.dedupSimilarityThreshold
+        )
         guard !dropped.isEmpty else { return ordered }
         let droppedPositions = Set(dropped.map { reportPositions[$0] })
         self.discardDroppedReplies(droppedPositions.compactMap { ordered[$0].report })

@@ -2180,7 +2180,8 @@ struct Round35AIBackendAndDashboardHeroTests {
         agentDir: URL,
         tempDir: URL,
         userPrompt: String,
-        sessionKey: String = "omp-needsyou-1"
+        sessionKey: String = "omp-needsyou-1",
+        concurrentSlot: Int? = nil
     ) -> PiRPCTurnRequest {
         PiRPCTurnRequest(
             channel: .butler,
@@ -2196,7 +2197,8 @@ struct Round35AIBackendAndDashboardHeroTests {
             thinkingLevel: nil,
             systemPrompt: "sys",
             userPrompt: userPrompt,
-            priorHistoryContext: nil
+            priorHistoryContext: nil,
+            concurrentSlot: concurrentSlot
         )
     }
 
@@ -2785,7 +2787,7 @@ struct Round35AIBackendAndDashboardHeroTests {
     }
 
 
-    @Test func ompDaemonNegotiatesChunksForwardsSubagentsAndDeniesApprovalDialogs() async throws {
+    @Test func ompDaemonNegotiatesChunksForwardsSubagentsAndEscalatesApprovalDialogs() async throws {
         let tempDir = self.makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -2808,17 +2810,469 @@ struct Round35AIBackendAndDashboardHeroTests {
         #expect(events.contains { if case .toolUpdate(let id, let preview) = $0 { return id == "subagent:OkReply" && preview.contains("half done") } else { return false } })
         #expect(events.contains { if case .toolEnd(let id, _, let isError, _, _) = $0 { return id == "subagent:OkReply" && !isError } else { return false } })
 
-        // The approval dialog never became a host question, and it was denied explicitly.
-        #expect(!events.contains { if case .needsYou = $0 { return true } else { return false } })
+        // On the main daemon the approval became an answerable card, and nothing was denied behind the user's back.
+        #expect(events.contains {
+            if case .needsYou(let request) = $0 {
+                return request.id == "omp-approve-1" && request.isToolApproval && request.question.contains("Allow tool: bash")
+            }
+            return false
+        })
         let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
-        #expect(log.contains("\"id\":\"omp-approve-1\""))
-        #expect(log.contains("\"cancelled\":true"))
-        #expect(!log.contains("\"value\":\"Approve\""))
+        #expect(!log.contains("\"id\":\"omp-approve-1\""))
+
+        // Answering the card sends the approval back on the same dialog channel.
+        #expect(await runtime.respondToExtensionUI(requestID: "omp-approve-1", value: "Approve", confirmed: nil, cancelled: false))
+        // The mock daemon logs stdin lines as it reads them, so wait for it to consume the reply.
+        var answered = ""
+        for _ in 0..<40 {
+            answered = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+            if answered.contains("\"id\":\"omp-approve-1\"") { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(answered.contains("\"id\":\"omp-approve-1\""))
+        #expect(answered.contains("\"value\":\"Approve\""))
+        #expect(!answered.contains("\"cancelled\":true"))
 
         // The daemon was moved onto chunked transport and subscribed to subagent progress.
         #expect(log.contains("\"type\":\"negotiate_protocol\""))
         #expect(log.contains("\"protocolVersion\":2"))
         #expect(log.contains("\"type\":\"set_subagent_subscription\""))
         #expect(log.contains("\"level\":\"progress\""))
+    }
+
+
+    @Test func ompSlotDaemonStillDeniesApprovalDialogsWithoutBlocking() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpWireFeatureScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        let recorder = WireEventRecorder()
+        let result = try await runtime.runTurn(
+            self.makeOmpNeedsYouRequest(
+                mockOmp: mockOmp,
+                agentDir: agentDir,
+                tempDir: tempDir,
+                userPrompt: "WIRE",
+                sessionKey: "omp-needsyou-slot",
+                concurrentSlot: 1
+            )
+        ) { event in recorder.record(event) }
+
+        // Nobody is watching a slot daemon, so its approval is denied outright and the turn still settles.
+        #expect(result.text == "CHUNKED_OK")
+        #expect(!recorder.events.contains { if case .needsYou = $0 { return true } else { return false } })
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler-s1")
+        #expect(log.contains("\"id\":\"omp-approve-1\""))
+        #expect(log.contains("\"cancelled\":true"))
+        #expect(!log.contains("\"value\":\"Approve\""))
+    }
+
+
+    @Test func ompApprovalModeOnlyReachesDaemonsThatAskForIt() {
+        func argv(
+            _ dialect: PiHarnessDialect,
+            allowsHostDialogs: Bool = false,
+            asksToolApproval: Bool = false
+        ) -> [String] {
+            dialect.launchArguments(
+                extensionPath: "/tmp/ext.ts",
+                providerID: "p",
+                modelID: "m",
+                sessionDirectoryPath: "/tmp/s",
+                systemPromptFilePath: "/tmp/sys.md",
+                allowsBuiltinTools: true,
+                allowsHostDialogs: allowsHostDialogs,
+                asksToolApproval: asksToolApproval,
+                thinkingLevel: nil
+            )
+        }
+
+        // The butler's main turn asks; a slot daemon (and every other channel) keeps today's argv.
+        let asking = argv(.omp, allowsHostDialogs: true, asksToolApproval: true)
+        #expect(asking.contains("--approval-mode"))
+        #expect(asking[asking.firstIndex(of: "--approval-mode").map { $0 + 1 } ?? 0] == "always-ask")
+        #expect(!asking.contains("--no-ui"))
+
+        let slot = argv(.omp, allowsHostDialogs: true)
+        #expect(!slot.contains("--approval-mode"))
+        #expect(!slot.contains("--no-ui"))
+
+        // An unattended daemon without host dialogs still runs headless and unapproved.
+        let headless = argv(.omp)
+        #expect(headless.contains("--no-ui"))
+        #expect(!headless.contains("--approval-mode"))
+
+        // pi never raises approvals, so its argv is untouched.
+        #expect(!argv(.pi, allowsHostDialogs: true, asksToolApproval: true).contains("--approval-mode"))
+        #expect(argv(.pi).contains("--no-approve"))
+    }
+
+
+    @Test func toolApprovalAnswersOnlyApproveOnAnExplicitApprove() {
+        #expect(PiToolApprovalAnswer.reply(for: "Approve").cancelled == false)
+        #expect(PiToolApprovalAnswer.reply(for: "Approve").value == "Approve")
+        #expect(PiToolApprovalAnswer.reply(for: "  Approve bash for this session  ").value == "Approve bash for this session")
+        #expect(PiToolApprovalAnswer.reply(for: "approve").cancelled == false)
+
+        // Deny, free text, and silence all deny the tool call.
+        #expect(PiToolApprovalAnswer.reply(for: "Deny").cancelled == true)
+        #expect(PiToolApprovalAnswer.reply(for: "Deny").value == nil)
+        #expect(PiToolApprovalAnswer.reply(for: "好").cancelled == true)
+        #expect(PiToolApprovalAnswer.reply(for: "   ").cancelled == true)
+        #expect(PiToolApprovalAnswer.reply(for: nil).cancelled == true)
+    }
+}
+
+
+extension Round35AIBackendAndDashboardHeroTests {
+
+    // MARK: - Subagent Control (list / cancel / steer / transcript)
+
+
+    @Test func subagentControlBuildsOmpPayloadsAndParsesEveryResponse() throws {
+        // Payloads mirror omp's own schema; an unusable request is refused before it reaches the wire.
+        #expect(PiSubagentControl.snapshotPayload()["type"] as? String == "get_subagents")
+        #expect(PiSubagentControl.cancelPayload(subagentID: " sub-1 ")?.mapValues { "\($0)" } == [
+            "type": "cancel_subagent", "subagentId": "sub-1",
+        ])
+        #expect(PiSubagentControl.cancelPayload(subagentID: "   ") == nil)
+        #expect(PiSubagentControl.steerPayload(subagentID: "sub-1", message: " 先看日志 ")?["message"] as? String == "先看日志")
+        #expect(PiSubagentControl.steerPayload(subagentID: "sub-1", message: "  ") == nil)
+        #expect(PiSubagentControl.steerPayload(subagentID: "", message: "go") == nil)
+        #expect(PiSubagentControl.transcriptPayload(subagentID: "sub-1", fromByte: 12)?["fromByte"] as? Int == 12)
+        #expect(PiSubagentControl.transcriptPayload(subagentID: "sub-1")?["fromByte"] == nil)
+        #expect(PiSubagentControl.transcriptPayload(subagentID: "", sessionFile: "/tmp/s.jsonl")?["sessionFile"] as? String == "/tmp/s.jsonl")
+        #expect(PiSubagentControl.transcriptPayload(subagentID: "  ") == nil)
+
+        // Snapshots.
+        let listResponse: [String: Any] = [
+            "success": true,
+            "data": ["subagents": [
+                ["id": "sub-1", "agent": "task", "status": "running", "task": "整理发布说明", "sessionFile": "/tmp/a.jsonl"],
+                ["id": "sub-2", "agent": "review", "status": "completed", "description": "复查"],
+                ["agent": "no-id"],
+            ]],
+        ]
+        let snapshots = try #require(PiSubagentControl.snapshots(from: listResponse))
+        #expect(snapshots.map(\.id) == ["sub-1", "sub-2"])
+        #expect(snapshots[0].detail == "整理发布说明")
+        #expect(snapshots[0].sessionFile == "/tmp/a.jsonl")
+        #expect(snapshots[1].status == "completed")
+        #expect(snapshots[1].sessionFile == nil)
+
+        // Cancel: `false` is a successful answer meaning "it was not running".
+        #expect(PiSubagentControl.cancelled(from: ["success": true, "data": ["cancelled": true]]) == true)
+        #expect(PiSubagentControl.cancelled(from: ["success": true, "data": ["cancelled": false]]) == false)
+        #expect(PiSubagentControl.cancelled(from: ["success": false, "error": "Unknown subagent"]) == nil)
+
+        // Rejections carry the harness's own words.
+        #expect(PiSubagentControl.failureText(["success": true]) == nil)
+        #expect(PiSubagentControl.failureText(["success": false, "error": "`message` is required for steer_subagent."])
+            == "`message` is required for steer_subagent.")
+        #expect(PiSubagentControl.failureText(["success": false]) != nil)
+
+        // Transcript.
+        let transcriptResponse: [String: Any] = [
+            "success": true,
+            "data": [
+                "sessionFile": "/tmp/a.jsonl",
+                "fromByte": 0,
+                "nextByte": 128,
+                "reset": false,
+                "entries": [["any": true]],
+                "messages": [
+                    ["role": "user", "content": "整理发布说明"],
+                    ["role": "assistant", "content": [["type": "text", "text": "已整理"], ["type": "tool_use", "name": "read"]]],
+                    ["role": "assistant", "content": []],
+                    "not a message",
+                ],
+            ],
+        ]
+        let transcript = try #require(PiSubagentControl.transcript(from: transcriptResponse))
+        #expect(transcript.sessionFile == "/tmp/a.jsonl")
+        #expect(transcript.nextByte == 128)
+        #expect(!transcript.reset)
+        #expect(transcript.messages.count == 3)
+        #expect(transcript.messages[1].text == "已整理\n[tool_use: read]")
+        #expect(transcript.messages[2].text.isEmpty == false)
+        #expect(PiSubagentControl.transcript(from: ["success": false, "error": "x"]) == nil)
+
+        // Frame-derived snapshots feed the marker file the tools read.
+        let fromFrame = try #require(PiSubagentControl.snapshot(fromFramePayload: [
+            "id": "sub-9", "agent": "task", "status": "started", "description": "跑一遍", "sessionFile": "/tmp/b.jsonl",
+        ]))
+        #expect(fromFrame.id == "sub-9")
+        #expect(fromFrame.status == "started")
+        #expect(fromFrame.detail == "跑一遍")
+        #expect(PiSubagentControl.snapshot(fromFramePayload: ["agent": "task"]) == nil)
+
+        // Rendering keeps the newest messages and says what it dropped.
+        let many = PiSubagentControl.Transcript(
+            sessionFile: "/tmp/a.jsonl",
+            fromByte: 0,
+            nextByte: 0,
+            reset: false,
+            messages: (0...(PiSubagentControl.maxRenderedMessages + 3)).map {
+                PiSubagentControl.Message(role: "assistant", text: "message \($0)")
+            }
+        )
+        let rendered = PiSubagentControl.render(many, subagentID: "sub-1")
+        #expect(rendered.contains("sub-1"))
+        #expect(rendered.contains("message \(PiSubagentControl.maxRenderedMessages + 3)"))
+        #expect(!rendered.contains("message 0\n"))
+        #expect(rendered.contains("\(PiSubagentControl.maxRenderedMessages)"))
+    }
+
+
+    @Test func subagentMarkersStayInsideTheRuntimeDirectory() {
+        let promptFile = URL(filePath: "/tmp/agent/runtime/butler-system.md")
+        let key = PiDaemonKey.main(.butler)
+        #expect(PiSubagentMarkers.listURL(systemPromptFileURL: promptFile, key: key).path(percentEncoded: false)
+            == "/tmp/agent/runtime/butler-subagents.json")
+        #expect(PiSubagentMarkers.transcriptURL(systemPromptFileURL: promptFile, key: key, subagentID: "sub-1")?
+            .path(percentEncoded: false) == "/tmp/agent/runtime/butler-subagent-sub-1.transcript.txt")
+        #expect(PiSubagentMarkers.transcriptURL(
+            systemPromptFileURL: promptFile,
+            key: PiDaemonKey(channel: .butler, slot: 2),
+            subagentID: "sub-1"
+        )?.lastPathComponent == "butler-s2-subagent-sub-1.transcript.txt")
+
+        // Nothing that could leave the runtime directory or collide with another file becomes a marker name.
+        for unsafe in ["../escape", "a/b", "a.b", "", "   ", String(repeating: "a", count: 129)] {
+            #expect(PiSubagentMarkers.slug(unsafe) == nil)
+            #expect(PiSubagentMarkers.transcriptURL(systemPromptFileURL: promptFile, key: key, subagentID: unsafe) == nil)
+        }
+        #expect(PiSubagentMarkers.slug("Ok_reply-1") == "Ok_reply-1")
+
+        let json = PiSubagentMarkers.listJSON([
+            PiSubagentControl.Snapshot(id: "sub-1", agent: "task", status: "running", detail: "跑一遍", sessionFile: nil),
+        ])
+        let parsed = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        let rows = (parsed?["subagents"] as? [[String: Any]]) ?? []
+        #expect(rows.first?["id"] as? String == "sub-1")
+        #expect(rows.first?["sessionFile"] as? String == "")
+    }
+
+
+    @Test func generatedExtensionExposesTheFourSubagentTools() {
+        let source = PiCotToolsExtension.source
+        for name in ["list_subagents", "cancel_subagent", "steer_subagent", "read_subagent_transcript"] {
+            #expect(PiCotToolsExtension.toolNames.contains(name))
+            #expect(source.contains("name: \"\(name)\""))
+        }
+        // The tools read the host's markers and queue the three host-side commands.
+        #expect(source.contains("-subagents.json"))
+        #expect(source.contains("-subagent-"))
+        #expect(source.contains("mtimeMs >= startedAt"))
+        #expect(source.contains("SUBAGENT_TRANSCRIPT_TIMEOUT_MS = 6000"))
+        #expect(source.contains("enqueueEditorAction(\"cancel_subagent\""))
+        #expect(source.contains("enqueueEditorAction(\"steer_subagent\""))
+        #expect(source.contains("enqueueEditorAction(\"read_subagent_transcript\""))
+        // An id that could escape the runtime directory is refused before any file is touched.
+        #expect(source.contains("SUBAGENT_ID_PATTERN"))
+        // The registered tools and the published names stay the same list.
+        let registered = source.components(separatedBy: "pi.registerTool({").count - 1
+        #expect(registered == PiCotToolsExtension.toolNames.count)
+    }
+}
+
+
+extension Round35AIBackendAndDashboardHeroTests {
+
+    /// Mock `omp --mode rpc` daemon answering the four subagent control commands with omp's own payload shapes.
+    private func writeMockOmpSubagentControlScript(in dir: URL) throws -> URL {
+        let scriptURL = dir.appending(path: "mock-omp-subagent-rpc.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, threading
+
+        args = sys.argv[1:]
+        HERE = os.path.dirname(os.path.abspath(__file__))
+        session_dir = ""
+        for i, a in enumerate(args):
+            if a == "--session-dir" and i + 1 < len(args):
+                session_dir = args[i + 1]
+        TAG = os.path.basename(session_dir.rstrip("/")) or "main"
+        LOG = os.path.join(HERE, "cmds-" + TAG + ".log")
+        lock = threading.Lock()
+
+        def emit(obj):
+            with lock:
+                sys.stdout.write(json.dumps(obj) + "\\n")
+                sys.stdout.flush()
+
+        def log_cmd(raw):
+            with lock:
+                with open(LOG, "a") as fh:
+                    fh.write(raw + "\\n")
+
+        def ok(cmd, data=None):
+            payload = {"type": "response", "id": cmd.get("id"), "command": cmd.get("type"), "success": True}
+            if data is not None:
+                payload["data"] = data
+            emit(payload)
+
+        def fail(cmd, message):
+            emit({"type": "response", "id": cmd.get("id"), "command": cmd.get("type"),
+                  "success": False, "error": message})
+
+        def handle_prompt(cmd):
+            cid = cmd.get("id")
+            emit({"type": "response", "id": cid, "command": "prompt", "success": True})
+            emit({"type": "agent_start"})
+            emit({"type": "message_update", "assistantMessageEvent": {"type": "text_end", "contentIndex": 0,
+                                                                      "content": "SUBAGENT_HOST_OK"}})
+            emit({"type": "agent_end", "messages": [], "isTerminal": True, "yielded": True})
+            emit({"type": "prompt_result", "id": cid, "agentInvoked": True, "status": "completed",
+                  "sessionSettled": True})
+            emit({"type": "session_settled"})
+
+        def handle(cmd):
+            ctype = cmd.get("type")
+            if ctype == "prompt":
+                threading.Thread(target=handle_prompt, args=(cmd,), daemon=True).start()
+                return
+            if ctype == "get_available_models":
+                ok(cmd, {"models": [{"id": "mock-model", "provider": "mock-provider"}]})
+                return
+            if ctype == "get_subagents":
+                ok(cmd, {"subagents": [
+                    {"id": "sub-1", "index": 0, "agent": "task", "agentSource": "builtin", "status": "running",
+                     "task": "整理发布说明", "sessionFile": "/tmp/sub-1.jsonl", "lastUpdate": 1},
+                ]})
+                return
+            if ctype == "cancel_subagent":
+                sub = cmd.get("subagentId")
+                if not isinstance(sub, str) or not sub:
+                    fail(cmd, "`subagentId` must be a non-empty string.")
+                    return
+                ok(cmd, {"cancelled": sub == "sub-1"})
+                return
+            if ctype == "steer_subagent":
+                sub = cmd.get("subagentId")
+                message = cmd.get("message")
+                if not isinstance(sub, str) or not sub:
+                    fail(cmd, "`subagentId` must be a non-empty string.")
+                    return
+                if not isinstance(message, str) or not message.strip():
+                    fail(cmd, "`message` is required for steer_subagent.")
+                    return
+                if sub != "sub-1":
+                    fail(cmd, "Unknown subagent or session file unavailable: " + sub)
+                    return
+                ok(cmd)
+                return
+            if ctype == "get_subagent_messages":
+                sub = cmd.get("subagentId")
+                if sub != "sub-1":
+                    fail(cmd, "Unknown subagent or session file unavailable: " + str(sub))
+                    return
+                ok(cmd, {
+                    "sessionFile": "/tmp/sub-1.jsonl",
+                    "fromByte": int(cmd.get("fromByte") or 0),
+                    "nextByte": 256,
+                    "reset": False,
+                    "entries": [{"kind": "message"}],
+                    "messages": [
+                        {"role": "user", "content": "整理发布说明"},
+                        {"role": "assistant", "content": [{"type": "text", "text": "已整理"}]},
+                    ],
+                })
+                return
+            ok(cmd)
+
+        emit({"type": "ready", "protocolVersion": 1, "supportedProtocolVersions": [1, 2],
+              "maxFrameBytes": 1048576, "maxReassembledFrameBytes": 67108864})
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            log_cmd(raw)
+            try:
+                cmd = json.loads(raw)
+            except Exception:
+                continue
+            handle(cmd)
+        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path(percentEncoded: false))
+        return scriptURL
+    }
+
+
+    @Test func ompSubagentControlListsCancelsSteersAndReadsTranscripts() async throws {
+        let tempDir = self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mockOmp = try self.writeMockOmpSubagentControlScript(in: tempDir)
+        let agentDir = try self.makeOmpNeedsYouDirectory(in: tempDir)
+        let runtime = self.makeOmpRuntime()
+        defer { Task { await runtime.shutdownAll() } }
+
+        let result = try await runtime.runTurn(
+            self.makeOmpNeedsYouRequest(mockOmp: mockOmp, agentDir: agentDir, tempDir: tempDir, userPrompt: "SUBAGENTS")
+        ) { _ in }
+        #expect(result.text == "SUBAGENT_HOST_OK")
+
+        // The host's own snapshot of the daemon's subagents, published for the tools.
+        let listed = await runtime.listSubagents()
+        guard case .snapshots(let snapshots) = listed else {
+            Issue.record("expected snapshots, got \(listed)")
+            return
+        }
+        #expect(snapshots.map(\.id) == ["sub-1"])
+        #expect(snapshots.first?.status == "running")
+        #expect(snapshots.first?.detail == "整理发布说明")
+        let listMarker = agentDir.appending(path: "runtime/butler-subagents.json")
+        let markerText = try String(contentsOf: listMarker, encoding: .utf8)
+        #expect(markerText.contains("sub-1"))
+        #expect(markerText.contains("整理发布说明"))
+
+        // Cancel: a running subagent is killed; anything else is a successful answer meaning "not running".
+        #expect(await runtime.cancelSubagent(id: "sub-1") == .cancelled(true))
+        #expect(await runtime.cancelSubagent(id: "nope") == .cancelled(false))
+        // An empty id never reaches the wire.
+        guard case .rejected = await runtime.cancelSubagent(id: "   ") else {
+            Issue.record("an empty id must be rejected locally")
+            return
+        }
+
+        // Steer: a message is delivered, an empty one is refused before the wire.
+        #expect(await runtime.steerSubagent(id: "sub-1", message: "先看日志") == .steered)
+        guard case .rejected = await runtime.steerSubagent(id: "sub-1", message: "   ") else {
+            Issue.record("an empty message must be rejected locally")
+            return
+        }
+        let unknownSteer = await runtime.steerSubagent(id: "nope", message: "go")
+        guard case .rejected = unknownSteer else {
+            Issue.record("expected rejection, got \(unknownSteer)")
+            return
+        }
+
+        // Transcript: parsed, and published as the marker file the tool polls for.
+        let read = await runtime.subagentTranscript(id: "sub-1")
+        guard case .transcript(let transcript) = read else {
+            Issue.record("expected a transcript, got \(read)")
+            return
+        }
+        #expect(transcript.messages.map(\.role) == ["user", "assistant"])
+        #expect(transcript.messages.last?.text == "已整理")
+        #expect(transcript.nextByte == 256)
+        let transcriptMarker = agentDir.appending(path: "runtime/butler-subagent-sub-1.transcript.txt")
+        let transcriptText = try String(contentsOf: transcriptMarker, encoding: .utf8)
+        #expect(transcriptText.contains("已整理"))
+        #expect(transcriptText.contains("sub-1"))
+
+        // The commands reached the daemon with the ids and messages the host was asked for.
+        let log = self.commandLog(in: tempDir, daemonTag: "rpc-butler")
+        #expect(log.contains("\"type\":\"get_subagents\""))
+        #expect(log.contains("\"type\":\"cancel_subagent\""))
+        #expect(log.contains("\"type\":\"steer_subagent\""))
+        #expect(log.contains("\"message\":\"先看日志\""))
+        #expect(log.contains("\"type\":\"get_subagent_messages\""))
     }
 }

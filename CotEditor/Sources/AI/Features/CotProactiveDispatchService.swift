@@ -606,6 +606,7 @@ nonisolated enum BotAutomationScheduleKind: String, Sendable, CaseIterable {
 
 /// Why an automation round must not run right now.
 nonisolated enum BotAutomationBlockReason: String, Sendable {
+    case automationsDisabled
     case paused
     case proactiveDisabled
     case doNotDisturb
@@ -739,6 +740,34 @@ nonisolated enum BotAutomationPlanner {
     }
 
 
+    /// Edits one existing automation from a form draft; `nil` when the draft is rejected or the id is unknown.
+    ///
+    /// Identity and history survive an edit: id, creation time, run count, and the last-run slot stay as they
+    /// were, so editing a schedule never re-fires a slot that already ran.
+    static func updatedRecord(existing: BotAutomationRecord, draft: BotAutomationDraft, now: Date) -> BotAutomationRecord? {
+        guard let rebuilt = draft.makeRecord(now: now) else { return nil }
+        return BotAutomationRecord(
+            id: existing.id,
+            botID: rebuilt.botID,
+            title: rebuilt.title,
+            prompt: rebuilt.prompt,
+            triggerKind: rebuilt.triggerKind,
+            scheduleKind: rebuilt.scheduleKind,
+            hour: rebuilt.hour,
+            minute: rebuilt.minute,
+            weekday: rebuilt.weekday,
+            cron: rebuilt.cron,
+            eventKind: rebuilt.eventKind,
+            isPaused: existing.isPaused,
+            lastRunKey: existing.lastRunKey,
+            lastRunAt: existing.lastRunAt,
+            runCount: existing.runCount,
+            createdAt: existing.createdAt,
+            updatedAt: now
+        )
+    }
+
+
     /// Slot the schedule currently occupies, or `nil` when this moment is outside every slot it may fire in.
     static func slotKey(
         for record: BotAutomationRecord,
@@ -801,10 +830,37 @@ nonisolated enum BotAutomationPlanner {
     }
 
 
+    // MARK: - Calibration
+
+    /// Gaps longer than this are separate working sessions, not one burst of the same signal.
+    static let burstGap: TimeInterval = 60 * 60
+    /// The calibrated cooldown stays inside these bounds whatever the history says.
+    static let eventIntervalRange: ClosedRange<TimeInterval> = 60...3600
+    /// Fewer observed gaps than this say nothing about burst rhythm.
+    static let minCalibrationGaps = 5
+    /// Share of the observed burst gaps a cooldown is meant to swallow.
+    static let burstCoverage = 0.9
+
+
+    /// Recommends an event cooldown from the observed gaps between two runs of the same automation, or
+    /// `nil` when the history is thin.
+    ///
+    /// Policy: swallow the shortest 90% of burst gaps (so one signal burst runs once) while never reaching
+    /// into gaps that belong to separate sessions; rounded up to 10 seconds and clamped.
+    static func calibrateEventCooldown(gaps: [TimeInterval]) -> TimeInterval? {
+        let bursts = gaps.filter { $0 > 0 && $0 <= Self.burstGap }.sorted()
+        guard bursts.count >= Self.minCalibrationGaps else { return nil }
+        let index = min(bursts.count - 1, Int((Double(bursts.count) * Self.burstCoverage).rounded(.up)) - 1)
+        let rounded = (bursts[max(index, 0)] / 10).rounded(.up) * 10
+        return min(max(rounded, Self.eventIntervalRange.lowerBound), Self.eventIntervalRange.upperBound)
+    }
+
+
     /// The reason a round must not run right now; `nil` means it may.
     ///
-    /// Frequency control is only spent by a round that reaches the user: a board-only round never interrupts,
-    /// so it neither consumes nor bypasses the proactive budget.
+    /// Automations have their own master switch. The proactive messaging switch only gates a round that
+    /// actually reaches the user: a board-only round never interrupts, so it is neither blocked by nor spends
+    /// the proactive budget.
     static func blockReason(
         record: BotAutomationRecord,
         now: Date,
@@ -813,10 +869,13 @@ nonisolated enum BotAutomationPlanner {
         isBusy: Bool,
         level: BotProactiveLevel,
         ledger: ProactiveCooldownLedger,
+        isAutomationEnabled: Bool = true,
         calendar: Calendar = .current
     ) -> BotAutomationBlockReason? {
+        guard isAutomationEnabled else { return .automationsDisabled }
         if record.isPaused { return .paused }
-        guard settings.enabled else { return .proactiveDisabled }
+        let reachesUser = Self.canMessageUserDirectly(botID: record.botID)
+        if reachesUser, !settings.enabled { return .proactiveDisabled }
         if settings.dndEnabled,
            ProactiveDispatchPlanner.isWithinDND(
                hour: calendar.component(.hour, from: now),
@@ -828,7 +887,7 @@ nonisolated enum BotAutomationPlanner {
         }
         guard isBotEnabled else { return .botDisabled }
         guard !isBusy else { return .busy }
-        if Self.canMessageUserDirectly(botID: record.botID),
+        if reachesUser,
            !ProactiveDispatchPlanner.canSend(
                botID: record.botID,
                level: level,
@@ -906,6 +965,40 @@ nonisolated enum BotAutomationPlanner {
 }
 
 
+/// What the "New Automation" form collects; `makeRecord(now:)` is the single place its fields become a record.
+nonisolated struct BotAutomationDraft: Equatable, Sendable {
+
+    var botID: String = ""
+    var title: String = ""
+    var prompt: String = ""
+    var trigger: BotAutomationTriggerKind = .schedule
+    var schedule: BotAutomationScheduleKind = .daily
+    var hour: Int = 9
+    var minute: Int = 0
+    var weekday: Int = 2
+    var cron: String = ""
+    var event: ProactiveSignalKind = .documentSaved
+
+
+    /// `nil` when the draft cannot be honored; the schedule fields are only read by a schedule trigger.
+    func makeRecord(now: Date = Date()) -> BotAutomationRecord? {
+        BotAutomationPlanner.makeRecord(
+            botID: self.botID,
+            title: self.title,
+            prompt: self.prompt,
+            trigger: self.trigger,
+            schedule: self.schedule,
+            hour: self.hour,
+            minute: self.minute,
+            weekday: self.weekday,
+            cron: self.cron,
+            event: self.trigger == .event ? self.event : nil,
+            now: now
+        )
+    }
+}
+
+
 /// One unattended round an automation asks the harness to run.
 nonisolated struct BotAutomationTurnRequest: Sendable {
     var automationID: String
@@ -972,6 +1065,20 @@ final class BotAutomationService {
 
     // MARK: - CRUD
 
+    /// Master switch of every automation round; independent of the proactive messaging switch.
+    var isEnabled: Bool {
+        get {
+            let raw = self.database.string(forKey: CotLocalDatabase.ConfigKey.botAutomationsEnabled, default: "true")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return raw != "false" && raw != "0"
+        }
+        set {
+            self.database.set(newValue ? "true" : "false", forKey: CotLocalDatabase.ConfigKey.botAutomationsEnabled)
+        }
+    }
+
+
     func reload() {
         let fetched = self.database.fetchBotAutomations()
         guard fetched != self.automations else { return }
@@ -994,7 +1101,7 @@ final class BotAutomationService {
         event: ProactiveSignalKind? = nil,
         now: Date? = nil
     ) -> BotAutomationRecord? {
-        guard let record = BotAutomationPlanner.makeRecord(
+        self.create(draft: BotAutomationDraft(
             botID: botID,
             title: title,
             prompt: prompt,
@@ -1004,9 +1111,32 @@ final class BotAutomationService {
             minute: minute,
             weekday: weekday,
             cron: cron,
-            event: event,
-            now: now ?? self.nowProvider()
-        ) else { return nil }
+            event: event ?? .documentSaved
+        ), now: now)
+    }
+
+
+    /// Persists a form draft; `nil` when the draft is rejected, in which case nothing is written.
+    @discardableResult
+    func create(draft: BotAutomationDraft, now: Date? = nil) -> BotAutomationRecord? {
+        guard let record = draft.makeRecord(now: now ?? self.nowProvider()) else { return nil }
+        self.database.upsertBotAutomation(record)
+        self.reload()
+        return record
+    }
+
+
+    /// Persists an edited draft over an existing automation; `nil` when the id is unknown or the draft is rejected,
+    /// in which case nothing is written.
+    @discardableResult
+    func update(id: String, draft: BotAutomationDraft, now: Date? = nil) -> BotAutomationRecord? {
+        guard let existing = self.automations.first(where: { $0.id == id }),
+              let record = BotAutomationPlanner.updatedRecord(
+                  existing: existing,
+                  draft: draft,
+                  now: now ?? self.nowProvider()
+              )
+        else { return nil }
         self.database.upsertBotAutomation(record)
         self.reload()
         return record
@@ -1115,7 +1245,7 @@ final class BotAutomationService {
         var ran: [String] = []
         for record in self.automations
         where BotAutomationPlanner.matchesEvent(record, kind: kind)
-            && BotAutomationPlanner.isEventCooledDown(record, now: now)
+            && BotAutomationPlanner.isEventCooledDown(record, now: now, interval: self.eventMinInterval)
         {
             if await self.execute(record, now: now) { ran.append(record.id) }
         }
@@ -1134,6 +1264,7 @@ final class BotAutomationService {
             isBusy: self.isBusy,
             level: self.level(for: record.botID),
             ledger: ledger,
+            isAutomationEnabled: self.isEnabled,
             calendar: calendar
         )
         guard reason == nil else { return false }
@@ -1188,6 +1319,16 @@ final class BotAutomationService {
 
 
     // MARK: - Gates
+
+    /// The calibrated event cooldown; the shipped 600 seconds unless the owner adopted another one.
+    var eventMinInterval: TimeInterval {
+        PolicyKnob.double(
+            raw: self.database.string(forKey: CotLocalDatabase.ConfigKey.botAutomationEventInterval),
+            fallback: BotAutomationPlanner.eventMinInterval,
+            range: BotAutomationPlanner.eventIntervalRange
+        )
+    }
+
 
     /// A turn in flight, or a Needs-you question still waiting for an answer.
     private var isBusy: Bool {

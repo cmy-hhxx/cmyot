@@ -157,6 +157,7 @@ nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
         systemPromptFilePath: String,
         allowsBuiltinTools: Bool,
         allowsHostDialogs: Bool = false,
+        asksToolApproval: Bool = false,
         thinkingLevel: String?
     ) -> [String] {
         var args: [String] = ["--mode", "rpc", "--offline", "--no-extensions", "-e", extensionPath]
@@ -177,9 +178,14 @@ nonisolated enum PiHarnessDialect: String, Sendable, CaseIterable {
                 // immediately on a `--model` it does not know, so no model is passed here: it is resolved exactly
                 // against `get_available_models` and applied with `set_model` after the handshake.
                 args += ["--no-skills", "--no-context-files"]
+                // Without this flag omp follows its own `tools.approvalMode` and runs `bash` unapproved; with it
+                // every tool call raises an `extension_ui_request` the host can turn into an answerable card.
+                if asksToolApproval {
+                    args += ["--approval-mode", "always-ask"]
+                }
                 // `--no-ui` runs extensions headless (`ctx.hasUI == false`), which silences `ask_user` entirely;
-                // it is only kept where the host never answers a dialog.
-                if !allowsHostDialogs {
+                // it is only kept where the host never answers a dialog. An approval prompt needs a UI to reach.
+                if !allowsHostDialogs, !asksToolApproval {
                     args.append("--no-ui")
                 }
         }
@@ -268,7 +274,21 @@ nonisolated enum PiAgentStreamEvent: Sendable {
 }
 
 
-/// One blocking extension-UI dialog raised by the `ask_user` tool.
+/// Pure mapping of one user answer on a tool-approval card onto the `extension_ui_response` the harness expects.
+///
+/// Only an answer that starts with `Approve` (omp's own option label, including its "for this session" variant)
+/// approves; everything else — `Deny`, free text, an empty answer — is denied, so a stray reply can never run a tool.
+nonisolated enum PiToolApprovalAnswer {
+
+    static func reply(for answer: String?) -> (value: String?, cancelled: Bool) {
+        let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard trimmed.lowercased().hasPrefix("approve") else { return (nil, true) }
+        return (trimmed, false)
+    }
+}
+
+
+/// One blocking extension-UI dialog raised by the `ask_user` tool, or one tool-approval prompt.
 nonisolated struct PiExtensionUIRequest: Sendable, Equatable {
 
     var id: String
@@ -280,6 +300,8 @@ nonisolated struct PiExtensionUIRequest: Sendable, Equatable {
     var placeholder: String?
     var message: String?
     var createdAtMs: Double
+    /// A tool-approval prompt rather than a question: only an `Approve…` answer allows the tool to run.
+    var isToolApproval: Bool = false
 }
 
 
@@ -611,6 +633,8 @@ actor PiRPCRuntime {
     /// Blocking extension-UI dialogs awaiting a host answer, keyed by the host-side request id (unique across
     /// daemon keys) and owned by exactly one daemon key: main and opt-in slots alike.
     private var pendingExtensionUI: [String: PendingExtensionUIEntry] = [:]
+    /// Subagents each daemon key has reported, newest state per id; mirrored into that daemon's marker file.
+    private var subagentSnapshots: [PiDaemonKey: [String: PiSubagentControl.Snapshot]] = [:]
     /// Monotonic "last activity" stamp per daemon key feeding the pure idle-reclaim rule.
     private var lastDaemonActivityUptime: [PiDaemonKey: TimeInterval] = [:]
     /// The single armed one-shot reclaim timer per daemon key (never a resident poll).
@@ -1322,6 +1346,9 @@ actor PiRPCRuntime {
             allowsBuiltinTools: key.channel.allowsBuiltinTools,
             // Only the butler channel ever escalates a dialog into the host's Needs-you queue.
             allowsHostDialogs: key.channel == .butler,
+            // Approvals are answerable only where a user is watching: the butler's own main turn. Slot daemons
+            // (meeting fan-out, automations, delegated workers) keep running unapproved and deny any stray prompt.
+            asksToolApproval: key.channel == .butler && key.isMain,
             thinkingLevel: Self.normalizedPiThinkingLevel(request.thinkingLevel)
         )
 
@@ -1702,9 +1729,11 @@ actor PiRPCRuntime {
     ) {
         let title = (json["title"] as? String) ?? ""
         let options = (json["options"] as? [String]) ?? []
-        // A tool-approval prompt shares this channel with questions, and the host has no way to answer one:
-        // denying it keeps the tool from running on an answer meant for an `ask_user` question.
-        if daemon.dialect.isToolApprovalDialog(title: title, options: options) {
+        let isApproval = daemon.dialect.isToolApprovalDialog(title: title, options: options)
+        // A tool-approval prompt shares this channel with questions. Only the channel's main daemon has a user
+        // watching it, so an approval there becomes an answerable card; every other daemon (meeting slots,
+        // unattended automation / delegation rounds) still denies it outright rather than blocking on nobody.
+        if isApproval, !(key.channel == .butler && key.isMain) {
             self.writeExtensionUICancel(requestID: requestID, to: daemon)
             return
         }
@@ -1712,10 +1741,12 @@ actor PiRPCRuntime {
             self.writeExtensionUICancel(requestID: requestID, to: daemon)
             return
         }
-        let attributed = turn.inFlightAskUser.first { $0.value == title } ?? turn.inFlightAskUser.first
-        guard attributed != nil else {
-            self.writeExtensionUICancel(requestID: requestID, to: daemon)
-            return
+        if !isApproval {
+            let attributed = turn.inFlightAskUser.first { $0.value == title } ?? turn.inFlightAskUser.first
+            guard attributed != nil else {
+                self.writeExtensionUICancel(requestID: requestID, to: daemon)
+                return
+            }
         }
         turn.lastActivityUptime = ProcessInfo.processInfo.systemUptime
         self.setTurn(turn, for: key)
@@ -1735,7 +1766,8 @@ actor PiRPCRuntime {
             options: options,
             placeholder: json["placeholder"] as? String,
             message: json["message"] as? String,
-            createdAtMs: Date().timeIntervalSince1970 * 1000
+            createdAtMs: Date().timeIntervalSince1970 * 1000,
+            isToolApproval: isApproval
         )
         let onEvent = turn.onEvent
         Task { @MainActor in onEvent(.needsYou(request)) }
@@ -1951,8 +1983,24 @@ actor PiRPCRuntime {
         guard let turn = self.turn(for: key), turn.daemonID == daemonID else { return }
         let nowMs = Date().timeIntervalSince1970 * 1000
         guard let event = PiSubagentFrame.streamEvent(frame: json, nowMs: nowMs) else { return }
+        if let payload = json["payload"] as? [String: Any], let snapshot = PiSubagentControl.snapshot(fromFramePayload: payload) {
+            self.recordSubagentSnapshot(snapshot, key: key, daemonID: daemonID)
+        }
         let onEvent = turn.onEvent
         Task { @MainActor in onEvent(event) }
+    }
+
+
+    /// Keeps the per-daemon subagent list the `cot-tools.ts` marker file exposes, so a tool can see ids and
+    /// statuses without asking the host over a channel it does not have.
+    private func recordSubagentSnapshot(_ snapshot: PiSubagentControl.Snapshot, key: PiDaemonKey, daemonID: UUID) {
+        guard let daemon = self.daemon(for: key), daemon.id == daemonID else { return }
+        var list = self.subagentSnapshots[key] ?? [:]
+        list[snapshot.id] = snapshot
+        self.subagentSnapshots[key] = list
+        let ordered = list.values.sorted { $0.id < $1.id }
+        let url = PiSubagentMarkers.listURL(systemPromptFileURL: daemon.systemPromptFileURL, key: key)
+        try? Data(PiSubagentMarkers.listJSON(ordered).utf8).write(to: url, options: .atomic)
     }
 
 
@@ -2651,6 +2699,118 @@ actor PiRPCRuntime {
     }
     
     
+    // MARK: - Subagent Control
+
+    /// Sends one subagent command to a daemon key; `nil` when that key has no warm daemon or its family has
+    /// no subagent surface (pi).
+    private func sendSubagentCommand(
+        key: PiDaemonKey,
+        payload: [String: Any],
+        timeoutSec: Double
+    ) async -> [String: Any]? {
+        guard let daemon = self.daemon(for: key),
+              daemon.process.isRunning,
+              daemon.dialect.subagentSubscriptionLevel != nil
+        else { return nil }
+        return try? await self.sendCommand(to: daemon, payload: payload, timeoutSec: timeoutSec)
+    }
+
+
+    func listSubagents(channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        let key = PiDaemonKey(channel: channel, slot: slot)
+        guard let response = await self.sendSubagentCommand(
+            key: key,
+            payload: PiSubagentControl.snapshotPayload(),
+            timeoutSec: 5
+        ) else { return .unavailable }
+        if let failure = PiSubagentControl.failureText(response) { return .rejected(failure) }
+        self.refreshSubagentSnapshots(key: key, response: response)
+        return .snapshots(PiSubagentControl.snapshots(from: response) ?? [])
+    }
+
+
+    func cancelSubagent(id: String, channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        guard let payload = PiSubagentControl.cancelPayload(subagentID: id) else {
+            return .rejected(AppLanguage.text("缺少子 Agent id", en: "Missing subagent id"))
+        }
+        guard let response = await self.sendSubagentCommand(
+            key: PiDaemonKey(channel: channel, slot: slot),
+            payload: payload,
+            timeoutSec: 8
+        ) else { return .unavailable }
+        if let failure = PiSubagentControl.failureText(response) { return .rejected(failure) }
+        return .cancelled(PiSubagentControl.cancelled(from: response) ?? false)
+    }
+
+
+    func steerSubagent(id: String, message: String, channel: PiAgentChannel = .butler, slot: Int = 0) async -> PiSubagentCommandOutcome {
+        guard let payload = PiSubagentControl.steerPayload(subagentID: id, message: message) else {
+            return .rejected(AppLanguage.text("缺少子 Agent id 或指示内容", en: "Missing subagent id or message"))
+        }
+        guard let response = await self.sendSubagentCommand(
+            key: PiDaemonKey(channel: channel, slot: slot),
+            payload: payload,
+            timeoutSec: 8
+        ) else { return .unavailable }
+        if let failure = PiSubagentControl.failureText(response) { return .rejected(failure) }
+        return .steered
+    }
+
+
+    func subagentTranscript(
+        id: String,
+        fromByte: Int? = nil,
+        channel: PiAgentChannel = .butler,
+        slot: Int = 0
+    ) async -> PiSubagentCommandOutcome {
+        guard let payload = PiSubagentControl.transcriptPayload(subagentID: id, fromByte: fromByte) else {
+            return .rejected(AppLanguage.text("缺少子 Agent id", en: "Missing subagent id"))
+        }
+        guard let response = await self.sendSubagentCommand(
+            key: PiDaemonKey(channel: channel, slot: slot),
+            payload: payload,
+            timeoutSec: 10
+        ) else { return .unavailable }
+        if let failure = PiSubagentControl.failureText(response) { return .rejected(failure) }
+        guard let transcript = PiSubagentControl.transcript(from: response) else {
+            return .rejected(AppLanguage.text("内核没有返回可读的记录", en: "The harness returned no readable transcript"))
+        }
+        self.writeTranscriptMarker(transcript, subagentID: id, channel: channel, slot: slot)
+        return .transcript(transcript)
+    }
+
+
+    /// Publishes one transcript as `<stem>-subagent-<slug>.transcript.txt` next to the daemon's system prompt,
+    /// which is what the `read_subagent_transcript` tool polls for.
+    private func writeTranscriptMarker(
+        _ transcript: PiSubagentControl.Transcript,
+        subagentID: String,
+        channel: PiAgentChannel,
+        slot: Int
+    ) {
+        let key = PiDaemonKey(channel: channel, slot: slot)
+        guard let daemon = self.daemon(for: key),
+              let url = PiSubagentMarkers.transcriptURL(
+                  systemPromptFileURL: daemon.systemPromptFileURL,
+                  key: key,
+                  subagentID: subagentID
+              )
+        else { return }
+        try? Data(PiSubagentControl.render(transcript, subagentID: subagentID).utf8).write(to: url, options: .atomic)
+    }
+
+
+    /// Refreshes the marker list from the harness's own snapshot, so ids the host never saw a frame for still show up.
+    private func refreshSubagentSnapshots(key: PiDaemonKey, response: [String: Any]) {
+        guard let daemon = self.daemon(for: key), let snapshots = PiSubagentControl.snapshots(from: response) else { return }
+        var list = self.subagentSnapshots[key] ?? [:]
+        for snapshot in snapshots { list[snapshot.id] = snapshot }
+        self.subagentSnapshots[key] = list
+        let url = PiSubagentMarkers.listURL(systemPromptFileURL: daemon.systemPromptFileURL, key: key)
+        try? Data(PiSubagentMarkers.listJSON(list.values.sorted { $0.id < $1.id }).utf8).write(to: url, options: .atomic)
+    }
+
+
     private static func normalizedPiThinkingLevel(_ raw: String?) -> String? {
         guard let raw else { return nil }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {

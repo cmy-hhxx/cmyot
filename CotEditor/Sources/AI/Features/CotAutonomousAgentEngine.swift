@@ -163,6 +163,8 @@ nonisolated enum DelegatedTaskFailureKind: String, Sendable, Equatable, CaseIter
     /// An artifact path escaped the Bot's own workspace, so the write was refused.
     case workspaceViolation
     case cancelled
+    /// The app went away while this task was queued or running, so no attempt can still be in flight.
+    case interrupted
     case unknown
 
 
@@ -171,7 +173,7 @@ nonisolated enum DelegatedTaskFailureKind: String, Sendable, Equatable, CaseIter
         switch self {
             case .workerUnavailable, .emptyResult, .unknown:
                 true
-            case .botUnavailable, .workspaceViolation, .cancelled:
+            case .botUnavailable, .workspaceViolation, .cancelled, .interrupted:
                 false
         }
     }
@@ -203,8 +205,10 @@ nonisolated struct DelegatedTaskRecord: Sendable, Equatable, Identifiable {
 /// one task may spend, how a failure is classified, and when a result may be reported back.
 nonisolated enum DelegatedTaskStateMachine {
 
-    /// Total attempts one task may spend, retries included.
+    /// Total attempts one task may spend, retries included; the calibrated cap may replace it per run.
     static let maxAttempts = 3
+    /// The calibrated cap stays inside these bounds whatever the history says.
+    static let maxAttemptsRange: ClosedRange<Int> = 1...5
 
 
     static func canTransition(from: DelegatedTaskPhase, to: DelegatedTaskPhase) -> Bool {
@@ -244,8 +248,12 @@ nonisolated enum DelegatedTaskStateMachine {
 
 
     /// Starts the next attempt; `nil` when the task is not queued or already spent every attempt.
-    static func begin(_ record: DelegatedTaskRecord, nowMs: Double) -> DelegatedTaskRecord? {
-        guard self.canTransition(from: record.phase, to: .running), record.attempt < Self.maxAttempts else { return nil }
+    static func begin(
+        _ record: DelegatedTaskRecord,
+        nowMs: Double,
+        maxAttempts: Int = Self.maxAttempts
+    ) -> DelegatedTaskRecord? {
+        guard self.canTransition(from: record.phase, to: .running), record.attempt < maxAttempts else { return nil }
         var next = record
         next.phase = .running
         next.attempt += 1
@@ -283,8 +291,12 @@ nonisolated enum DelegatedTaskStateMachine {
 
 
     /// Puts a failed task back in the queue; `nil` once the attempt budget is spent.
-    static func requeue(_ record: DelegatedTaskRecord, nowMs: Double) -> DelegatedTaskRecord? {
-        guard self.canTransition(from: record.phase, to: .queued), record.attempt < Self.maxAttempts else { return nil }
+    static func requeue(
+        _ record: DelegatedTaskRecord,
+        nowMs: Double,
+        maxAttempts: Int = Self.maxAttempts
+    ) -> DelegatedTaskRecord? {
+        guard self.canTransition(from: record.phase, to: .queued), record.attempt < maxAttempts else { return nil }
         var next = record
         next.phase = .queued
         // The failure trace stays on the record; only the report marker is released for the next outcome.
@@ -295,16 +307,41 @@ nonisolated enum DelegatedTaskStateMachine {
 
 
     /// Whether the engine may spend another attempt without being asked to.
-    static func shouldAutoRetry(_ record: DelegatedTaskRecord) -> Bool {
+    static func shouldAutoRetry(_ record: DelegatedTaskRecord, maxAttempts: Int = Self.maxAttempts) -> Bool {
         record.phase == .failed
             && (record.failureKind?.isAutoRetryable ?? false)
-            && record.attempt < Self.maxAttempts
+            && record.attempt < maxAttempts
     }
 
 
     /// Whether the user may still retry this failed task by hand.
-    static func canRetry(_ record: DelegatedTaskRecord) -> Bool {
-        record.phase == .failed && record.attempt < Self.maxAttempts
+    static func canRetry(_ record: DelegatedTaskRecord, maxAttempts: Int = Self.maxAttempts) -> Bool {
+        record.phase == .failed && record.attempt < maxAttempts
+    }
+
+
+    // MARK: - Calibration
+
+    /// Fewer finished tasks than this say nothing about whether extra attempts pay off.
+    static let minCalibrationTasks = 5
+    /// An attempt beyond the recommended cap may contribute at most this share of the successes.
+    static let maxMarginalSuccessShare = 0.05
+
+
+    /// Recommends an attempt cap from finished delegated tasks, or `nil` when the history is thin.
+    ///
+    /// Policy: the smallest cap whose later attempts contributed less than 5% of the successes — stop paying
+    /// for attempts that almost never turn a failure around — clamped to `maxAttemptsRange`.
+    static func calibrateMaxAttempts(attempts: [(attempt: Int, completed: Bool)]) -> Int? {
+        guard attempts.count >= Self.minCalibrationTasks else { return nil }
+        let successes = attempts.filter(\.completed)
+        guard !successes.isEmpty else { return nil }
+        let total = Double(successes.count)
+        for cap in Self.maxAttemptsRange {
+            let beyond = successes.filter { $0.attempt > cap }.count
+            if Double(beyond) / total < Self.maxMarginalSuccessShare { return cap }
+        }
+        return Self.maxAttemptsRange.upperBound
     }
 
 
@@ -392,6 +429,60 @@ nonisolated enum DelegatedTaskStateMachine {
 }
 
 
+/// Pure rule for delegated rows left in flight by a process that is no longer running.
+nonisolated enum DelegatedTaskRecovery {
+
+    /// What a row that was still queued or running when the app went away becomes.
+    ///
+    /// This deliberately bypasses `canTransition`: a relaunch is not a lifecycle transition of a running
+    /// attempt, and a queued row never entered `running` at all, yet both must end up closed out.
+    static func recovered(_ record: DelegatedTaskRecord, nowMs: Double) -> DelegatedTaskRecord? {
+        guard record.phase == .queued || record.phase == .running else { return nil }
+        var next = record
+        next.phase = .failed
+        next.failureKind = .interrupted
+        next.failureDetail = AppLanguage.text(
+            "应用退出时任务仍在进行，已标记为中断",
+            en: "The app exited while this task was in flight; marked interrupted"
+        )
+        next.updatedAtMs = nowMs
+        return next
+    }
+}
+
+
+/// Pure extraction of the calibration samples the board rows already hold.
+nonisolated enum PolicyCalibrationSamples {
+
+    /// Gaps between consecutive runs of the same automation, from `autonomous_agent_tasks` rows.
+    ///
+    /// Automation rounds land as `automation:<recordID>:<epoch>`, so the middle field groups one automation.
+    static func automationGaps(from rows: [CotLocalDatabase.AutonomousTaskRow]) -> [TimeInterval] {
+        var byAutomation: [String: [Date]] = [:]
+        for row in rows where row.missionKey == "automation" {
+            let parts = row.id.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count >= 3 else { continue }
+            byAutomation[String(parts[1]), default: []].append(row.createdAt)
+        }
+        return byAutomation.values.flatMap { dates -> [TimeInterval] in
+            let sorted = dates.sorted()
+            return zip(sorted, sorted.dropFirst()).map { $1.timeIntervalSince($0) }.filter { $0 > 0 }
+        }
+    }
+
+
+    /// Attempt number and outcome of every delegated task that reached a terminal phase.
+    static func delegationAttempts(from rows: [CotLocalDatabase.AutonomousTaskRow]) -> [(attempt: Int, completed: Bool)] {
+        rows.compactMap { row in
+            guard row.missionKey == "delegated",
+                  row.status == DelegatedTaskPhase.completed.rawValue || row.status == DelegatedTaskPhase.failed.rawValue
+            else { return nil }
+            return (attempt: max(row.attempt, 1), completed: row.status == DelegatedTaskPhase.completed.rawValue)
+        }
+    }
+}
+
+
 /// Pure workspace confinement of a delegated worker: every path it may write stays inside its own Bot workspace.
 nonisolated enum BotWorkspaceSandbox {
 
@@ -434,14 +525,593 @@ nonisolated enum BotWorkspaceSandbox {
 }
 
 
+// MARK: - Isolated Worktree & Diff Annotation
+
+
+/// Pure plan of one attempt's isolated worktree: which branch it owns and where it lives.
+nonisolated struct DelegatedWorktreePlan: Equatable, Sendable {
+
+    var worktreePath: String
+    var branch: String
+
+
+    /// The worktree always sits beside the Bot workspace, never inside it, so a worker's writes cannot
+    /// reach the workspace it is isolated from. Every attempt owns its own branch.
+    static func make(taskID: String, attempt: Int, workspace: URL) -> DelegatedWorktreePlan {
+        let name = "\(Self.slug(taskID))-a\(max(attempt, 1))"
+        let root = workspace.deletingLastPathComponent()
+            .appending(path: ".cot-worktrees/\(workspace.lastPathComponent)/\(name)", directoryHint: .isDirectory)
+        return DelegatedWorktreePlan(
+            worktreePath: root.standardizedFileURL.path(percentEncoded: false),
+            branch: "delegation/\(name)"
+        )
+    }
+
+
+    /// Git-ref safe: letters, digits, `-` and `_` only, so no branch name can be rejected or escape its namespace.
+    static func slug(_ raw: String) -> String {
+        var out = ""
+        for character in raw {
+            if character.isASCII, character.isLetter || character.isNumber {
+                out.append(character)
+            } else if !out.hasSuffix("-") {
+                out.append("-")
+            }
+        }
+        while out.hasPrefix("-") { out.removeFirst() }
+        while out.hasSuffix("-") { out.removeLast() }
+        let trimmed = String(out.prefix(48))
+        return trimmed.isEmpty ? "task" : trimmed
+    }
+}
+
+
+/// One attempt's worktree once it exists.
+nonisolated struct DelegatedWorktreeHandle: Equatable, Sendable {
+
+    var repositoryPath: String
+    var worktreePath: String
+    var branch: String
+    var baseCommit: String
+}
+
+
+/// Thin `/usr/bin/git` layer behind one delegated attempt: baseline the Bot workspace, cut a worktree, read its diff.
+nonisolated enum DelegatedWorktree {
+
+    static let gitPath = "/usr/bin/git"
+
+
+    /// Makes the Bot workspace a git repository with at least one commit, so a worktree can be cut from it.
+    static func ensureRepository(workspace: URL) -> Bool {
+        let path = workspace.standardizedFileURL.path(percentEncoded: false)
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        if Self.head(workspace) != nil { return true }
+        if !Self.isOwnRepository(workspace) {
+            guard Self.run(["init", "-q"], in: workspace)?.status == 0 else { return false }
+            _ = Self.run(["config", "user.email", "cot@localhost"], in: workspace)
+            _ = Self.run(["config", "user.name", "CotEditor"], in: workspace)
+            _ = Self.run(["config", "commit.gpgsign", "false"], in: workspace)
+        }
+        guard Self.run(["add", "-A"], in: workspace)?.status == 0 else { return false }
+        return Self.run(["commit", "-q", "--allow-empty", "-m", "cot: workspace baseline"], in: workspace)?.status == 0
+            && Self.head(workspace) != nil
+    }
+
+
+    /// Cuts this attempt's worktree from the workspace's baseline commit; `nil` when git cannot do it.
+    static func add(workspace: URL, plan: DelegatedWorktreePlan) -> DelegatedWorktreeHandle? {
+        guard Self.ensureRepository(workspace: workspace), let base = Self.head(workspace) else { return nil }
+        let target = URL(filePath: plan.worktreePath)
+        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let added = Self.run(["worktree", "add", "-q", "-b", plan.branch, plan.worktreePath, base], in: workspace)
+        guard added?.status == 0 else { return nil }
+        return DelegatedWorktreeHandle(
+            repositoryPath: workspace.standardizedFileURL.path(percentEncoded: false),
+            worktreePath: plan.worktreePath,
+            branch: plan.branch,
+            baseCommit: base
+        )
+    }
+
+
+    /// Everything the worker changed in its worktree against the baseline commit, new files included.
+    static func diff(_ handle: DelegatedWorktreeHandle) -> String? {
+        let worktree = URL(filePath: handle.worktreePath)
+        guard Self.run(["add", "-A"], in: worktree)?.status == 0,
+              let result = Self.run(
+                  ["diff", "--cached", "--no-color", "--no-ext-diff", "-U3", handle.baseCommit],
+                  in: worktree
+              ),
+              result.status == 0
+        else { return nil }
+        return result.stdout
+    }
+
+
+    /// The workspace is its own repository, not a subdirectory of somebody else's.
+    private static func isOwnRepository(_ workspace: URL) -> Bool {
+        guard let result = Self.run(["rev-parse", "--show-toplevel"], in: workspace), result.status == 0 else {
+            return false
+        }
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            == workspace.standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
+    }
+
+
+    private static func head(_ workspace: URL) -> String? {
+        guard let result = Self.run(["rev-parse", "HEAD"], in: workspace), result.status == 0 else { return nil }
+        let commit = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return commit.isEmpty ? nil : commit
+    }
+
+
+    private static func run(
+        _ arguments: [String],
+        in directory: URL,
+        stdin: String? = nil
+    ) -> (status: Int32, stdout: String, stderr: String)? {
+        guard FileManager.default.isExecutableFile(atPath: Self.gitPath) else { return nil }
+        let process = Process()
+        process.executableURL = URL(filePath: Self.gitPath)
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        process.environment = {
+            var environment = ProcessInfo.processInfo.environment
+            environment["GIT_TERMINAL_PROMPT"] = "0"
+            return environment
+        }()
+        let pipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = errorPipe
+        let inputPipe = Pipe()
+        process.standardInput = inputPipe
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        if let stdin {
+            try? inputPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
+        }
+        try? inputPipe.fileHandleForWriting.close()
+        // Read to end before waiting, so a large diff cannot fill the pipe and deadlock the child.
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (
+            process.terminationStatus,
+            String(data: data, encoding: .utf8) ?? "",
+            String(data: errorData, encoding: .utf8) ?? ""
+        )
+    }
+
+
+    // MARK: - Landing & Cleanup
+
+    /// Rebuilds one attempt's handle from what the board row already stores: the plan is a pure function of
+    /// the task id, the attempt number and the workspace path, and the branch tip is still the baseline.
+    static func handle(taskID: String, attempt: Int, workspacePath: String) -> DelegatedWorktreeHandle? {
+        guard !workspacePath.isEmpty else { return nil }
+        let workspace = URL(filePath: workspacePath)
+        let plan = DelegatedWorktreePlan.make(taskID: taskID, attempt: attempt, workspace: workspace)
+        guard FileManager.default.fileExists(atPath: plan.worktreePath),
+              let base = Self.run(["rev-parse", plan.branch], in: workspace),
+              base.status == 0
+        else { return nil }
+        let commit = base.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !commit.isEmpty else { return nil }
+        return DelegatedWorktreeHandle(
+            repositoryPath: workspace.standardizedFileURL.path(percentEncoded: false),
+            worktreePath: plan.worktreePath,
+            branch: plan.branch,
+            baseCommit: commit
+        )
+    }
+
+
+    /// Whether the workspace has changes git has not committed; landing refuses on top of them.
+    static func hasUncommittedChanges(workspace: URL) -> Bool {
+        guard let result = Self.run(["status", "--porcelain"], in: workspace), result.status == 0 else { return true }
+        return !result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+
+    /// Applies one attempt's patch inside its Bot workspace; `nil` on success, otherwise why it was refused.
+    ///
+    /// The patch is checked first, so a refused landing leaves the workspace byte-identical. There is no
+    /// three-way fallback on purpose: a conflict must be resolved by a human, not half-applied by the host.
+    static func land(_ handle: DelegatedWorktreeHandle) -> String? {
+        let workspace = URL(filePath: handle.repositoryPath)
+        guard let patch = Self.diff(handle), !patch.isEmpty else {
+            return AppLanguage.text("隔离工作区里没有可落地的改动", en: "Nothing to land from the isolated worktree")
+        }
+        guard !Self.hasUncommittedChanges(workspace: workspace) else {
+            return AppLanguage.text("工作区有未提交的改动，已拒绝落地", en: "The workspace has uncommitted changes; landing refused")
+        }
+        let check = Self.run(["apply", "--check", "--whitespace=nowarn", "-"], in: workspace, stdin: patch)
+        guard let check, check.status == 0 else {
+            let reason = check?.stderr.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return reason.isEmpty
+                ? AppLanguage.text("补丁无法干净应用", en: "The patch does not apply cleanly")
+                : reason
+        }
+        let applied = Self.run(["apply", "--whitespace=nowarn", "-"], in: workspace, stdin: patch)
+        guard applied?.status == 0 else {
+            return applied?.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? AppLanguage.text("补丁应用失败", en: "Applying the patch failed")
+        }
+        return nil
+    }
+
+
+    /// Removes one attempt's worktree directory and its branch; `false` when git refuses.
+    static func cleanup(_ handle: DelegatedWorktreeHandle) -> Bool {
+        let workspace = URL(filePath: handle.repositoryPath)
+        if FileManager.default.fileExists(atPath: handle.worktreePath) {
+            let removed = Self.run(["worktree", "remove", "--force", handle.worktreePath], in: workspace)
+            guard removed?.status == 0 else { return false }
+        } else {
+            _ = Self.run(["worktree", "prune"], in: workspace)
+        }
+        let deleted = Self.run(["branch", "-D", handle.branch], in: workspace)
+        return deleted?.status == 0
+    }
+}
+
+
+nonisolated enum DelegatedDiffLineKind: String, Sendable, Equatable {
+
+    case context
+    case added
+    case removed
+}
+
+
+nonisolated struct DelegatedDiffLine: Equatable, Sendable {
+
+    var kind: DelegatedDiffLineKind
+    var oldNumber: Int?
+    var newNumber: Int?
+    var text: String
+}
+
+
+nonisolated struct DelegatedDiffFile: Equatable, Sendable {
+
+    var path: String
+    var oldPath: String?
+    var isNew: Bool
+    var isDeleted: Bool
+    var isBinary: Bool
+    var lines: [DelegatedDiffLine]
+
+
+    var addedCount: Int { self.lines.filter { $0.kind == .added }.count }
+
+
+    var removedCount: Int { self.lines.filter { $0.kind == .removed }.count }
+}
+
+
+nonisolated enum DelegatedDiffNoteKind: String, Sendable, Equatable {
+
+    /// An added line looks like a credential; the value itself is never echoed.
+    case secret
+    case pathEscape
+    case deletedFile
+    case binary
+    case largeChange
+}
+
+
+nonisolated struct DelegatedDiffNote: Equatable, Sendable {
+
+    var path: String
+    /// New-side line number when the note belongs to one line; `nil` for a whole-file note.
+    var line: Int?
+    var kind: DelegatedDiffNoteKind
+    var detail: String
+}
+
+
+/// Pure parsing of a unified diff plus the deterministic inline notes the Chief Butler receives with it.
+nonisolated enum DelegatedDiffAnnotation {
+
+    /// A file whose change is too big to read inline gets one note instead of a wall of lines.
+    static let largeChangeThreshold = 400
+    static let maxReportedFiles = 20
+    static let maxReportedLinesPerFile = 60
+    static let maxLineTextLength = 160
+
+    /// Compiled once; `nil` only if the pattern itself is rejected, in which case no secret note is raised.
+    /// Group 2 is the value of a `key = value` credential; groups 3 and 4 are whole-token credentials.
+    private nonisolated(unsafe) static let secretRegex = try? NSRegularExpression(
+        pattern: #"(?i)((?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*["']?)([A-Za-z0-9_\-]{8,})|(sk-[A-Za-z0-9]{16,})|(-----BEGIN [A-Z ]*PRIVATE KEY-----)"#
+    )
+
+
+    static func parse(_ diff: String) -> [DelegatedDiffFile] {
+        var files: [DelegatedDiffFile] = []
+        var current: DelegatedDiffFile?
+        var oldNumber = 0
+        var newNumber = 0
+
+        func flush() {
+            if let file = current { files.append(file) }
+            current = nil
+        }
+
+        for rawLine in diff.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if line.hasPrefix("diff --git ") {
+                flush()
+                let paths = Self.parseHeaderPaths(line)
+                current = DelegatedDiffFile(
+                    path: paths.new ?? paths.old ?? "",
+                    oldPath: paths.old,
+                    isNew: false,
+                    isDeleted: false,
+                    isBinary: false,
+                    lines: []
+                )
+                continue
+            }
+            guard current != nil else { continue }
+            if line.hasPrefix("new file mode") { current?.isNew = true; continue }
+            if line.hasPrefix("deleted file mode") { current?.isDeleted = true; continue }
+            if line.hasPrefix("--- ") {
+                let path = Self.cleanPath(String(line.dropFirst(4)))
+                current?.oldPath = path
+                if current?.path.isEmpty == true { current?.path = path }
+                continue
+            }
+            if line.hasPrefix("+++ ") {
+                let path = Self.cleanPath(String(line.dropFirst(4)))
+                if path != "/dev/null" { current?.path = path }
+                continue
+            }
+            if line.hasPrefix("Binary files ") || line.hasPrefix("GIT binary patch") {
+                current?.isBinary = true
+                continue
+            }
+            if line.hasPrefix("@@") {
+                if let header = Self.parseHunkHeader(line) {
+                    oldNumber = header.oldStart
+                    newNumber = header.newStart
+                }
+                continue
+            }
+            if line.hasPrefix("\\") { continue }
+            switch line.first {
+                case "+":
+                    current?.lines.append(DelegatedDiffLine(kind: .added, oldNumber: nil, newNumber: newNumber, text: String(line.dropFirst())))
+                    newNumber += 1
+                case "-":
+                    current?.lines.append(DelegatedDiffLine(kind: .removed, oldNumber: oldNumber, newNumber: nil, text: String(line.dropFirst())))
+                    oldNumber += 1
+                case " ":
+                    current?.lines.append(DelegatedDiffLine(
+                        kind: .context,
+                        oldNumber: oldNumber,
+                        newNumber: newNumber,
+                        text: String(line.dropFirst())
+                    ))
+                    oldNumber += 1
+                    newNumber += 1
+                default:
+                    break
+            }
+        }
+        flush()
+        return files.filter { !$0.path.isEmpty || !$0.lines.isEmpty }
+    }
+
+
+    /// Deterministic notes: nothing here needs a model, a clock, or a network call.
+    static func notes(for files: [DelegatedDiffFile]) -> [DelegatedDiffNote] {
+        var notes: [DelegatedDiffNote] = []
+        for file in files {
+            if Self.escapesSandbox(file.path) {
+                notes.append(DelegatedDiffNote(
+                    path: file.path,
+                    line: nil,
+                    kind: .pathEscape,
+                    detail: AppLanguage.text("路径越出工作区", en: "Path leaves the workspace")
+                ))
+            }
+            if file.isDeleted {
+                notes.append(DelegatedDiffNote(
+                    path: file.path,
+                    line: nil,
+                    kind: .deletedFile,
+                    detail: AppLanguage.text("整份文件被删除", en: "Whole file deleted")
+                ))
+            }
+            if file.isBinary {
+                notes.append(DelegatedDiffNote(
+                    path: file.path,
+                    line: nil,
+                    kind: .binary,
+                    detail: AppLanguage.text("二进制改动", en: "Binary change")
+                ))
+            }
+            if file.addedCount + file.removedCount > Self.largeChangeThreshold {
+                notes.append(DelegatedDiffNote(
+                    path: file.path,
+                    line: nil,
+                    kind: .largeChange,
+                    detail: AppLanguage.text(
+                        "改动过大（+\(file.addedCount) −\(file.removedCount)）",
+                        en: "Large change (+\(file.addedCount) −\(file.removedCount))"
+                    )
+                ))
+            }
+            for line in file.lines where line.kind == .added && Self.looksLikeSecret(line.text) {
+                notes.append(DelegatedDiffNote(
+                    path: file.path,
+                    line: line.newNumber,
+                    kind: .secret,
+                    detail: AppLanguage.text("疑似密钥", en: "Looks like a secret")
+                ))
+            }
+        }
+        return notes
+    }
+
+
+    /// The text injected back into the Chief Butler session: one block per file, notes inline with the line they belong to.
+    static func report(files: [DelegatedDiffFile], notes: [DelegatedDiffNote]) -> String {
+        guard !files.isEmpty else {
+            return AppLanguage.text("隔离工作区里没有文件改动", en: "No file changes in the isolated worktree")
+        }
+        let added = files.reduce(0) { $0 + $1.addedCount }
+        let removed = files.reduce(0) { $0 + $1.removedCount }
+        var out = [AppLanguage.text(
+            "改动 \(files.count) 个文件（+\(added) −\(removed)）",
+            en: "\(files.count) files changed (+\(added) −\(removed))"
+        )]
+        let notesByPath = Dictionary(grouping: notes, by: \.path)
+
+        for file in files.prefix(Self.maxReportedFiles) {
+            out.append("\(file.path)  +\(file.addedCount) −\(file.removedCount)")
+            let fileNotes = notesByPath[file.path] ?? []
+            for note in fileNotes where note.line == nil {
+                out.append("  ↳ \(note.detail)")
+            }
+            for line in file.lines.prefix(Self.maxReportedLinesPerFile) {
+                let marker = switch line.kind {
+                    case .added: "+"
+                    case .removed: "−"
+                    case .context: " "
+                }
+                let number = line.newNumber ?? line.oldNumber ?? 0
+                let rendered = line.kind == .added && Self.looksLikeSecret(line.text)
+                    ? Self.redact(line.text)
+                    : line.text
+                out.append("  \(number) \(marker) \(Self.clip(rendered))")
+                guard line.kind == .added else { continue }
+                for note in fileNotes where note.line == number {
+                    out.append("      ↳ \(note.detail)")
+                }
+            }
+            if file.lines.count > Self.maxReportedLinesPerFile {
+                let hidden = file.lines.count - Self.maxReportedLinesPerFile
+                out.append(AppLanguage.text("  … 还有 \(hidden) 行未展开", en: "  … \(hidden) more lines not shown"))
+            }
+        }
+        if files.count > Self.maxReportedFiles {
+            let hidden = files.count - Self.maxReportedFiles
+            out.append(AppLanguage.text("另有 \(hidden) 个文件未展开", en: "\(hidden) more files not shown"))
+        }
+        return out.joined(separator: "\n")
+    }
+
+
+    static func escapesSandbox(_ path: String) -> Bool {
+        path.hasPrefix("/") || path.hasPrefix("~") || path.split(separator: "/").contains("..")
+    }
+
+
+    static func looksLikeSecret(_ text: String) -> Bool {
+        guard let regex = Self.secretRegex else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+
+    /// Masks the credential itself, keeping the key that named it, so an annotated diff can be reported
+    /// without leaking the value.
+    static func redact(_ text: String) -> String {
+        guard let regex = Self.secretRegex else { return text }
+        let full = NSRange(text.startIndex..<text.endIndex, in: text)
+        var masked: [NSRange] = []
+        regex.enumerateMatches(in: text, range: full) { match, _, _ in
+            guard let match else { return }
+            for group in 2...4 where match.range(at: group).location != NSNotFound {
+                masked.append(match.range(at: group))
+            }
+        }
+        guard !masked.isEmpty else { return text }
+        var out = ""
+        var cursor = text.startIndex
+        for range in masked.sorted(by: { $0.location < $1.location }) {
+            guard let swiftRange = Range(range, in: text) else { continue }
+            out += text[cursor..<swiftRange.lowerBound] + "••••"
+            cursor = swiftRange.upperBound
+        }
+        return out + text[cursor...]
+    }
+
+
+    private static func clip(_ text: String) -> String {
+        text.count <= Self.maxLineTextLength ? text : String(text.prefix(Self.maxLineTextLength)) + "…"
+    }
+
+
+    private static func parseHeaderPaths(_ line: String) -> (old: String?, new: String?) {
+        let fields = Self.splitHeaderFields(String(line.dropFirst("diff --git ".count)))
+        guard fields.count >= 2 else { return (nil, nil) }
+        return (Self.cleanPath(fields[0]), Self.cleanPath(fields[1]))
+    }
+
+
+    /// Splits `a/x b/y` (or the quoted form git uses for odd characters) into its two paths.
+    private static func splitHeaderFields(_ raw: String) -> [String] {
+        var fields: [String] = []
+        var current = ""
+        var inQuotes = false
+        for character in raw {
+            if character == "\"" {
+                inQuotes.toggle()
+            } else if character == " ", !inQuotes {
+                if !current.isEmpty { fields.append(current) }
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { fields.append(current) }
+        return fields
+    }
+
+
+    private static func cleanPath(_ raw: String) -> String {
+        var path = raw.trimmingCharacters(in: .whitespaces)
+        if path.hasPrefix("\""), path.hasSuffix("\""), path.count >= 2 {
+            path = String(path.dropFirst().dropLast())
+        }
+        if path == "/dev/null" { return path }
+        if path.hasPrefix("a/") || path.hasPrefix("b/") { path = String(path.dropFirst(2)) }
+        return path
+    }
+
+
+    private static func parseHunkHeader(_ line: String) -> (oldStart: Int, newStart: Int)? {
+        let fields = line.split(separator: " ")
+        guard fields.count >= 3, fields[1].hasPrefix("-"), fields[2].hasPrefix("+") else { return nil }
+        func start(_ field: Substring) -> Int? {
+            Int(field.dropFirst().split(separator: ",").first ?? "")
+        }
+        guard let oldStart = start(fields[1]), let newStart = start(fields[2]) else { return nil }
+        return (oldStart, newStart)
+    }
+}
+
+
 /// Prompts of one delegated worker turn.
 nonisolated enum DelegatedWorkerPrompt {
 
-    static func systemPrompt(botName: String, title: String, workspacePath: String) -> String {
+    static func systemPrompt(botName: String, title: String, workspacePath: String, worktreePath: String = "") -> String {
+        let isolation = worktreePath.isEmpty ? "" : """
+        - 本次运行在隔离的 git worktree 里：\(worktreePath)。你的文件改动不会直接落到主工作区，会以 diff 形式回注给总管审阅。
         """
+        return """
         你是 CotEditor 里的 Bot「\(botName)」。总管把任务「\(title)」交给你后台完成，用户此刻没有在等你回复。
         - 直接完成下面的任务，给出结论与实际结果；不寒暄、不反问。
         - 你只能在你自己的工作区里读写文件：\(workspacePath.isEmpty ? "（本次未分配工作区，不要写任何文件）" : workspacePath)
+        \(isolation)
         - 不要联系用户，不要调用 ask_user 提问；拿不准就按现有信息继续，并写明原本需要用户拍板。
         - 你的回复会原样回注给总管，由总管决定怎么告诉用户。
         """
@@ -485,6 +1155,8 @@ nonisolated struct DelegatedWorkerTurnRequest: Sendable {
     var title: String
     var goal: String
     var workspacePath: String
+    /// This attempt's isolated worktree; empty when the worker runs in the Bot workspace itself.
+    var worktreePath: String = ""
 }
 
 
@@ -637,6 +1309,33 @@ final class CotAutonomousAgentEngine {
     }
 
 
+    /// Marks every delegated row still queued or running as interrupted; nothing can be in flight after a
+    /// relaunch, and an interrupted task stays retryable by hand. Returns how many rows were recovered.
+    @discardableResult
+    func recoverInterruptedDelegatedTasks(
+        butlerManager: CotButlerManager = .shared,
+        botStore: AIBotStore = .shared
+    ) -> Int {
+        var recovered = 0
+        for row in self.database.fetchRecentAutonomousTasks(limit: 200) {
+            guard let record = DelegatedTaskStateMachine.record(from: row),
+                  let failed = DelegatedTaskRecovery.recovered(record, nowMs: Self.nowMs)
+            else { continue }
+            self.persistDelegation(failed, deliverable: nil)
+            CotButlerProactiveEngine.shared.finishWorker(
+                id: failed.id,
+                title: AppLanguage.text("委派任务已中断", en: "Delegated task interrupted"),
+                detail: failed.failureDetail,
+                isError: true
+            )
+            let botName = botStore.unifiedBot(id: failed.botID)?.name ?? failed.botID
+            self.reportFailureIfNeeded(failed, botName: botName, reportToButler: true, butlerManager: butlerManager)
+            recovered += 1
+        }
+        return recovered
+    }
+
+
     /// Retries a failed delegated task by hand; `nil` when the task is unknown, not delegated, or out of attempts.
     @discardableResult
     func retryDelegatedTask(
@@ -646,8 +1345,8 @@ final class CotAutonomousAgentEngine {
     ) async -> AutonomousWorkReportPayload? {
         guard let row = self.database.fetchAutonomousTask(id: id),
               let record = DelegatedTaskStateMachine.record(from: row),
-              DelegatedTaskStateMachine.canRetry(record),
-              let requeued = DelegatedTaskStateMachine.requeue(record, nowMs: Self.nowMs)
+              DelegatedTaskStateMachine.canRetry(record, maxAttempts: self.maxAttempts),
+              let requeued = DelegatedTaskStateMachine.requeue(record, nowMs: Self.nowMs, maxAttempts: self.maxAttempts)
         else { return nil }
         let botName = botStore.unifiedBot(id: requeued.botID)?.name ?? requeued.botID
         return await self.runDelegation(requeued, botName: botName, reportToButler: true, butlerManager: butlerManager)
@@ -664,7 +1363,7 @@ final class CotAutonomousAgentEngine {
     ) async -> AutonomousWorkReportPayload? {
         var record = initial
         self.persistDelegation(record, deliverable: nil)
-        while let running = DelegatedTaskStateMachine.begin(record, nowMs: Self.nowMs) {
+        while let running = DelegatedTaskStateMachine.begin(record, nowMs: Self.nowMs, maxAttempts: self.maxAttempts) {
             record = running
             self.persistDelegation(record, deliverable: nil)
             CotButlerProactiveEngine.shared.startWorker(
@@ -672,27 +1371,31 @@ final class CotAutonomousAgentEngine {
                 title: AppLanguage.text("\(botName) 正在执行委派任务", en: "\(botName) is working on a delegated task"),
                 detail: record.title
             )
+            let isolation = self.prepareWorktree(for: record)
             let outcome = await self.workerTurnRunner(DelegatedWorkerTurnRequest(
                 taskID: record.id,
                 botID: record.botID,
                 botName: botName,
                 title: record.title,
                 goal: record.goal,
-                workspacePath: record.workspacePath
+                workspacePath: record.workspacePath,
+                worktreePath: isolation?.worktreePath ?? ""
             ))
             switch outcome {
                 case .delivered(let text):
                     return self.completeDelegation(
                         record,
                         text: text,
+                        isolation: isolation,
+                        diffReport: self.diffReport(isolation),
                         botName: botName,
                         reportToButler: reportToButler,
                         butlerManager: butlerManager
                     )
                 case .failed(let kind, let detail):
                     record = self.failDelegation(record, kind: kind, detail: detail, botName: botName)
-                    guard DelegatedTaskStateMachine.shouldAutoRetry(record),
-                          let requeued = DelegatedTaskStateMachine.requeue(record, nowMs: Self.nowMs)
+                    guard DelegatedTaskStateMachine.shouldAutoRetry(record, maxAttempts: self.maxAttempts),
+                          let requeued = DelegatedTaskStateMachine.requeue(record, nowMs: Self.nowMs, maxAttempts: self.maxAttempts)
                     else {
                         self.reportFailureIfNeeded(record, botName: botName, reportToButler: reportToButler, butlerManager: butlerManager)
                         return nil
@@ -705,9 +1408,40 @@ final class CotAutonomousAgentEngine {
     }
 
 
+    /// The calibrated attempt cap; the shipped 3 unless the owner adopted another one.
+    var maxAttempts: Int {
+        PolicyKnob.int(
+            raw: self.database.string(forKey: CotLocalDatabase.ConfigKey.delegationMaxAttempts),
+            fallback: DelegatedTaskStateMachine.maxAttempts,
+            range: DelegatedTaskStateMachine.maxAttemptsRange
+        )
+    }
+
+
+    /// Cuts this attempt's isolated worktree; `nil` means the worker runs in the Bot workspace as before.
+    private func prepareWorktree(for record: DelegatedTaskRecord) -> DelegatedWorktreeHandle? {
+        guard !record.workspacePath.isEmpty else { return nil }
+        let workspace = URL(filePath: record.workspacePath)
+        return DelegatedWorktree.add(
+            workspace: workspace,
+            plan: DelegatedWorktreePlan.make(taskID: record.id, attempt: record.attempt, workspace: workspace)
+        )
+    }
+
+
+    /// The inline-annotated diff of one attempt's worktree; `nil` when the attempt was not isolated.
+    private func diffReport(_ handle: DelegatedWorktreeHandle?) -> String? {
+        guard let handle, let diff = DelegatedWorktree.diff(handle) else { return nil }
+        let files = DelegatedDiffAnnotation.parse(diff)
+        return DelegatedDiffAnnotation.report(files: files, notes: DelegatedDiffAnnotation.notes(for: files))
+    }
+
+
     private func completeDelegation(
         _ running: DelegatedTaskRecord,
         text: String,
+        isolation: DelegatedWorktreeHandle?,
+        diffReport: String?,
         botName: String,
         reportToButler: Bool,
         butlerManager: CotButlerManager
@@ -724,27 +1458,41 @@ final class CotAutonomousAgentEngine {
             return nil
         }
         guard let completed = DelegatedTaskStateMachine.complete(running, summary: cleanText, nowMs: Self.nowMs) else { return nil }
-        let deliverable = self.saveDelegationDocument(completed, botName: botName, text: cleanText)
+        let deliverable = self.saveDelegationDocument(completed, botName: botName, text: cleanText, diffReport: diffReport)
         self.persistDelegation(completed, deliverable: deliverable)
         CotButlerProactiveEngine.shared.finishWorker(
             id: completed.id,
             title: AppLanguage.text("\(botName) 已交付", en: "\(botName) delivered"),
             detail: completed.title
         )
+        var steps = [
+            AppLanguage.text("接收总管指派：\(completed.title)", en: "Assigned by the butler: \(completed.title)"),
+            AppLanguage.text("在自有工作区完成第 \(completed.attempt) 次尝试", en: "Attempt \(completed.attempt) finished in its own workspace"),
+        ]
+        if let isolation {
+            steps.append(AppLanguage.text(
+                "隔离 worktree 分支 \(isolation.branch)，改动以 diff 回注",
+                en: "Isolated worktree branch \(isolation.branch), changes reported as a diff"
+            ))
+        }
         let report = AutonomousWorkReportPayload(
             missionID: completed.id,
             botID: completed.botID,
             botName: botName,
             title: completed.title,
             summary: cleanText,
-            steps: [
-                AppLanguage.text("接收总管指派：\(completed.title)", en: "Assigned by the butler: \(completed.title)"),
-                AppLanguage.text("在自有工作区完成第 \(completed.attempt) 次尝试", en: "Attempt \(completed.attempt) finished in its own workspace"),
-            ],
+            steps: steps,
             deliverables: [deliverable],
             completedAtMs: Self.nowMs
         )
-        self.reportBackIfNeeded(completed, report: report, botName: botName, reportToButler: reportToButler, butlerManager: butlerManager)
+        self.reportBackIfNeeded(
+            completed,
+            report: report,
+            diffReport: diffReport,
+            botName: botName,
+            reportToButler: reportToButler,
+            butlerManager: butlerManager
+        )
         return report
     }
 
@@ -771,6 +1519,7 @@ final class CotAutonomousAgentEngine {
     private func reportBackIfNeeded(
         _ record: DelegatedTaskRecord,
         report: AutonomousWorkReportPayload,
+        diffReport: String?,
         botName: String,
         reportToButler: Bool,
         butlerManager: CotButlerManager
@@ -779,10 +1528,13 @@ final class CotAutonomousAgentEngine {
         let marker = DelegatedTaskStateMachine.reportMarker(for: record)
         guard !self.hasReported(marker: marker, butlerManager: butlerManager) else { return }
         let deliverableNames = report.deliverables.map { "《\($0.title)》" }.joined(separator: "、")
-        let text = AppLanguage.text(
+        var text = AppLanguage.text(
             "刚替你盯着办完了「\(record.title)」，\(report.summary)" + (deliverableNames.isEmpty ? "" : " 结果放在\(deliverableNames)里了。"),
             en: "Finished \"\(record.title)\": \(report.summary)"
         )
+        if let diffReport, !diffReport.isEmpty {
+            text += "\n\n" + diffReport
+        }
         _ = butlerManager.receiveProactiveMessage(
             fromBotID: AIBotID.butler.rawValue,
             text: text,
@@ -874,14 +1626,23 @@ final class CotAutonomousAgentEngine {
     }
 
 
-    private func saveDelegationDocument(_ record: DelegatedTaskRecord, botName: String, text: String) -> AutonomousDeliverable {
+    private func saveDelegationDocument(
+        _ record: DelegatedTaskRecord,
+        botName: String,
+        text: String,
+        diffReport: String?
+    ) -> AutonomousDeliverable {
         let docTitle = "\(record.title) · \(Self.shortDayFormatter.string(from: Date()))"
+        var content = DelegatedWorkerPrompt.artifactBody(record: record, botName: botName, text: text)
+        if let diffReport, !diffReport.isEmpty {
+            content += "\n\n## 工作区改动\n\n" + diffReport
+        }
         self.database.saveDocument(
             id: record.id,
             title: docTitle,
             filePath: nil,
             syntax: "Markdown",
-            content: DelegatedWorkerPrompt.artifactBody(record: record, botName: botName, text: text),
+            content: content,
             highlights: [],
             groupName: "AI交付件"
         )
@@ -915,18 +1676,20 @@ final class CotAutonomousAgentEngine {
             return .failed(kind: .botUnavailable, detail: AppLanguage.text("执行 Bot 未配置可用网关", en: "Worker bot has no usable endpoint"))
         }
         do {
+            let workingDirectory = request.worktreePath.isEmpty ? request.workspacePath : request.worktreePath
             let result = try await kernel.runRPCTurn(
                 channel: .butler,
                 logicalSessionKey: "delegation:\(request.botID):\(request.taskID)",
                 systemPrompt: DelegatedWorkerPrompt.systemPrompt(
                     botName: request.botName,
                     title: request.title,
-                    workspacePath: request.workspacePath
+                    workspacePath: request.workspacePath,
+                    worktreePath: request.worktreePath
                 ),
                 userPrompt: DelegatedWorkerPrompt.userPrompt(goal: request.goal),
                 endpointProfile: endpoint,
                 configuration: configuration,
-                workingDirectory: request.workspacePath.isEmpty ? nil : URL(filePath: request.workspacePath),
+                workingDirectory: workingDirectory.isEmpty ? nil : URL(filePath: workingDirectory),
                 concurrentSlot: CotAutonomousAgentEngine.harnessSlot,
                 botID: AIBotID(rawValue: request.botID),
                 onEvent: { _ in }

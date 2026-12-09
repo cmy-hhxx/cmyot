@@ -111,6 +111,8 @@ nonisolated struct ButlerNeedsYouPayload: Codable, Sendable, Equatable {
     var askerBotID: String? = nil
     var askerName: String? = nil
     var askerSlot: Int? = nil
+    /// A tool-approval prompt rather than a question; absent from legacy payloads, which are all questions.
+    var isToolApproval: Bool? = nil
 }
 
 
@@ -2440,7 +2442,8 @@ final class CotButlerManager {
             createdAtMs: Int(request.createdAtMs),
             askerBotID: askerBotID,
             askerName: askerName,
-            askerSlot: askerSlot
+            askerSlot: askerSlot,
+            isToolApproval: request.isToolApproval ? true : nil
         )
         self.needsYouStates[request.id] = ButlerNeedsYouState(status: "pending", answer: nil, payload: payload)
         let message = ButlerChatMessage(
@@ -2468,19 +2471,25 @@ final class CotButlerManager {
         guard let state = self.needsYouStates[requestID], state.status == "pending" else { return }
         let payload = state.payload
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isApproval = payload?.isToolApproval == true
+        // An approval card only approves on an explicit `Approve…` answer; anything else denies the tool call.
+        // A question card keeps its existing semantics: an empty answer still counts as answered.
+        let effective: (value: String?, cancelled: Bool) = isApproval
+            ? PiToolApprovalAnswer.reply(for: value)
+            : (trimmed, cancelled || (trimmed?.isEmpty ?? true))
         let delivered = await self.harnessSession.respondToExtensionUI(
             requestID: requestID,
-            value: trimmed,
+            value: effective.value,
             confirmed: nil,
-            cancelled: cancelled || (trimmed?.isEmpty ?? true)
+            cancelled: effective.cancelled
         )
         if !delivered {
             self.needsYouStates[requestID] = ButlerNeedsYouState(status: "expired", answer: nil, payload: payload)
             return
         }
         self.needsYouStates[requestID] = ButlerNeedsYouState(
-            status: cancelled ? "cancelled" : "answered",
-            answer: cancelled ? nil : trimmed,
+            status: isApproval ? (effective.cancelled ? "cancelled" : "answered") : (cancelled ? "cancelled" : "answered"),
+            answer: isApproval ? (effective.cancelled ? nil : effective.value) : (cancelled ? nil : trimmed),
             payload: payload
         )
     }

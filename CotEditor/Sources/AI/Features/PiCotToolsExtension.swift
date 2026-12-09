@@ -48,6 +48,10 @@ nonisolated enum PiCotToolsExtension {
         "ask_user",
         "read_topic_note",
         "write_topic_note",
+        "list_subagents",
+        "cancel_subagent",
+        "steer_subagent",
+        "read_subagent_transcript",
     ]
 
     static let source: String = #"""
@@ -179,6 +183,37 @@ const TOPIC_NOTE_MAX_BYTES = 256 * 1024;
 interface BotNotesIdentity {
   botID: string;
   memoryDir: string;
+}
+
+// Subagent markers the app keeps next to this daemon's system prompt: the live list, and one rendered
+// transcript per subagent. Mirrors `PiSubagentMarkers` on the app side.
+interface SubagentMarker {
+  dir: string;
+  stem: string;
+}
+
+const SUBAGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const SUBAGENT_TRANSCRIPT_TIMEOUT_MS = 6000;
+const SUBAGENT_TRANSCRIPT_POLL_MS = 250;
+
+function subagentMarker(): SubagentMarker | null {
+  const promptFile = (process.env.COT_DYNAMIC_SYSTEM_PROMPT_FILE || "").trim();
+  if (!promptFile) return null;
+  const promptName = path.basename(promptFile);
+  const stem = promptName.endsWith("-system.md")
+    ? promptName.slice(0, -"-system.md".length)
+    : path.basename(promptName, ".md");
+  return { dir: path.dirname(promptFile), stem };
+}
+
+function subagentTranscriptFile(marker: SubagentMarker, subagentID: string): string | null {
+  const id = String(subagentID || "").trim();
+  if (!SUBAGENT_ID_PATTERN.test(id)) return null;
+  return path.join(marker.dir, `${marker.stem}-subagent-${id}.transcript.txt`);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // The app names the bot of the current turn in a marker next to the dynamic system prompt; a warm daemon
@@ -1442,6 +1477,126 @@ export default function (pi: ExtensionAPI) {
       } catch {
         return { content: [{ type: "text", text: "写入主题笔记失败。" }], details: { ok: false } };
       }
+    },
+  });
+
+  // 15. List The Subagents Of This Daemon
+  pi.registerTool({
+    name: "list_subagents",
+    label: "列出子 Agent",
+    description:
+      "列出本回合内核里的子 Agent（id、类型、状态、任务）。要中止、追加指示或读记录，先用它拿到 id。仅 omp 内核支持。",
+    parameters: Type.Object({}),
+    async execute(_id, _params, _signal) {
+      const marker = subagentMarker();
+      if (!marker) {
+        return { content: [{ type: "text", text: "无法读取子 Agent 列表（缺少本回合的运行时标记）。" }], details: { ok: false } };
+      }
+      const file = path.join(marker.dir, marker.stem + "-subagents.json");
+      if (!existsSync(file)) {
+        return { content: [{ type: "text", text: "当前没有子 Agent。" }], details: { ok: true, count: 0 } };
+      }
+      try {
+        const parsed = JSON.parse(readFileSync(file, "utf8")) as { subagents?: Array<Record<string, any>> };
+        const rows = parsed.subagents ?? [];
+        if (!rows.length) {
+          return { content: [{ type: "text", text: "当前没有子 Agent。" }], details: { ok: true, count: 0 } };
+        }
+        const lines = rows.map((row) => {
+          const id = String(row.id || "");
+          const agent = String(row.agent || "subagent");
+          const status = String(row.status || "");
+          const detail = String(row.detail || "");
+          return `- ${id}（${agent} · ${status}）${detail ? "：" + detail : ""}`;
+        });
+        return { content: [{ type: "text", text: lines.join("\n") }], details: { ok: true, count: rows.length } };
+      } catch {
+        return { content: [{ type: "text", text: "读取子 Agent 列表失败。" }], details: { ok: false } };
+      }
+    },
+  });
+
+  // 16. Cancel One Running Subagent
+  pi.registerTool({
+    name: "cancel_subagent",
+    label: "中止子 Agent",
+    description: "硬中止一个正在运行的子 Agent（id 取自 list_subagents）。已经结束或不在运行的子 Agent 不会报错。",
+    parameters: Type.Object({
+      subagentId: Type.String({ description: "子 Agent id" }),
+    }),
+    async execute(_id, params, signal) {
+      const id = String(params.subagentId || "").trim();
+      if (!id) {
+        return { content: [{ type: "text", text: "缺少 subagentId。" }], details: { ok: false } };
+      }
+      const ok = await enqueueEditorAction("cancel_subagent", { subagentID: id }, signal);
+      return ok
+        ? { content: [{ type: "text", text: `已下发中止子 Agent：${id}。` }], details: { ok: true, subagentID: id } }
+        : { content: [{ type: "text", text: `未能下发中止指令（COT_DB_PATH 不可用）。` }], details: { ok: false, subagentID: id } };
+    },
+  });
+
+  // 17. Steer One Running Subagent
+  pi.registerTool({
+    name: "steer_subagent",
+    label: "向子 Agent 追加指示",
+    description: "把一条消息作为用户输入追加给正在运行的子 Agent（id 取自 list_subagents），用于纠偏或补充要求。",
+    parameters: Type.Object({
+      subagentId: Type.String({ description: "子 Agent id" }),
+      message: Type.String({ description: "要追加给子 Agent 的指示" }),
+    }),
+    async execute(_id, params, signal) {
+      const id = String(params.subagentId || "").trim();
+      const message = String(params.message || "").trim();
+      if (!id || !message) {
+        return { content: [{ type: "text", text: "subagentId 与 message 都不能为空。" }], details: { ok: false } };
+      }
+      const ok = await enqueueEditorAction("steer_subagent", { subagentID: id, message }, signal);
+      return ok
+        ? { content: [{ type: "text", text: `已向子 Agent ${id} 下发追加指示。` }], details: { ok: true, subagentID: id } }
+        : { content: [{ type: "text", text: `未能下发追加指示（COT_DB_PATH 不可用）。` }], details: { ok: false, subagentID: id } };
+    },
+  });
+
+  // 18. Read One Subagent's Transcript
+  pi.registerTool({
+    name: "read_subagent_transcript",
+    label: "读子 Agent 记录",
+    description:
+      "读取一个子 Agent 的对话记录（id 取自 list_subagents）。CotEditor 会向内核取回记录并写到本回合的运行时标记里，本工具等它出现后返回正文。",
+    parameters: Type.Object({
+      subagentId: Type.String({ description: "子 Agent id" }),
+    }),
+    async execute(_id, params, signal) {
+      const marker = subagentMarker();
+      const id = String(params.subagentId || "").trim();
+      const file = marker ? subagentTranscriptFile(marker, id) : null;
+      if (!marker || !file) {
+        return { content: [{ type: "text", text: "已拒绝：subagentId 只能由字母、数字、下划线与连字符组成。" }], details: { ok: false } };
+      }
+      const startedAt = Date.now();
+      const ok = await enqueueEditorAction("read_subagent_transcript", { subagentID: id }, signal);
+      if (!ok) {
+        return { content: [{ type: "text", text: "未能下发读取请求（COT_DB_PATH 不可用）。" }], details: { ok: false } };
+      }
+      while (Date.now() - startedAt < SUBAGENT_TRANSCRIPT_TIMEOUT_MS) {
+        if (signal?.aborted) {
+          return { content: [{ type: "text", text: "读取子 Agent 记录被中止。" }], details: { ok: false } };
+        }
+        try {
+          if (existsSync(file) && statSync(file).mtimeMs >= startedAt) {
+            const text = readFileSync(file, "utf8");
+            return { content: [{ type: "text", text: text.length > 0 ? text : "（记录是空的。）" }], details: { ok: true, subagentID: id } };
+          }
+        } catch {
+          // The file may be mid-write; the next poll reads it.
+        }
+        await sleep(SUBAGENT_TRANSCRIPT_POLL_MS);
+      }
+      return {
+        content: [{ type: "text", text: `等待子 Agent ${id} 的记录超时（${SUBAGENT_TRANSCRIPT_TIMEOUT_MS / 1000} 秒）。它可能已经结束，或当前内核不支持子 Agent。` }],
+        details: { ok: false, subagentID: id, timedOut: true },
+      };
     },
   });
 }

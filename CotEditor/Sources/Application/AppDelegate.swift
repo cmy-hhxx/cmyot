@@ -212,6 +212,8 @@ extension Logger {
         ButlerDailyReportService.shared.startBackgroundScheduler()
         BotMemoryTidyService.shared.startBackgroundScheduler()
         BotAutomationService.shared.startBackgroundScheduler()
+        // Nothing delegated can still be running after a relaunch: close out the rows left in flight.
+        CotAutonomousAgentEngine.shared.recoverInterruptedDelegatedTasks()
         AppIconManager.shared.applySavedAppIconOnLaunch()
         
         if !CotLocalDatabase.isRunningUnitTests {
