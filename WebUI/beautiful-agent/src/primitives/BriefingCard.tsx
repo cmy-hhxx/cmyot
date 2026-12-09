@@ -2,7 +2,7 @@ import { memo, useState } from "react";
 import { postToNative } from "../bridge";
 import type { BriefingAction, ButlerBriefing } from "../types";
 
-const VISIBLE_CHECKS = 5;
+const VISIBLE_CHECKS = 3;
 
 const DONE_LABELS: Record<string, { zh: string; en: string }> = {
   follow: { zh: "已跟进", en: "Following" },
@@ -44,10 +44,12 @@ const BriefingCard = memo(function BriefingCard({
   messageId,
   briefing,
   locale,
+  index = 0,
 }: {
   messageId: string;
   briefing: ButlerBriefing;
   locale: "zh" | "en";
+  index?: number;
 }) {
   const [firedKinds, setFiredKinds] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -88,10 +90,17 @@ const BriefingCard = memo(function BriefingCard({
 
   return (
     <div className="bui-briefing">
-      <div className={`bf-card${isCompact ? " is-compact" : ""}`}>
+      <div
+        className={`bf-card${isCompact ? " is-compact" : ""}${pip ? ` is-${pip}` : ""}`}
+        style={{ animationDelay: `${Math.min(index, 8) * 55}ms` }}
+      >
         <div className="bf-head">
+          {briefing.botAvatarURL && (
+            <img className="bf-avatar" src={briefing.botAvatarURL} alt={briefing.botName ?? ""} />
+          )}
           <span className={`bf-pip${pip ? ` is-${pip}` : ""}`} />
           <span className="bf-cat">{briefing.category}</span>
+          {briefing.botName && <span className="bf-bot">{briefing.botName}</span>}
           {time && <span className="bf-time">{time}</span>}
         </div>
 
@@ -167,20 +176,27 @@ const BriefingCard = memo(function BriefingCard({
             <span className="bf-src is-static">{briefing.sourceTitle}</span>
           ))}
 
+        {briefing.suggestion && <p className="bf-suggest">{briefing.suggestion}</p>}
+
         {actions.length > 0 && (
           <div className="bf-acts">
-            {actions.map((action) => {
+            {actions.map((action, actionIdx) => {
               const fired = firedKinds.includes(action.kind) || resolvedKind === action.kind;
               const doneLabel = DONE_LABELS[action.kind];
+              const isPrimaryOffer = !fired && actionIdx === 0 && (action.kind === "follow" || action.kind === "report");
               return (
                 <button
                   key={action.id}
                   type="button"
-                  className="bf-btn"
+                  className={`bf-btn${isPrimaryOffer ? " is-secondary" : ""}`}
                   disabled={fired && action.kind !== "done"}
                   onClick={() => fire(action)}
                 >
-                  {fired && doneLabel ? doneLabel[locale] : action.title}
+                  {fired && doneLabel
+                    ? doneLabel[locale]
+                    : action.assignee
+                      ? `${action.title} · ${action.assignee}`
+                      : action.title}
                 </button>
               );
             })}

@@ -281,17 +281,18 @@ nonisolated enum ProactiveJournalComposer {
             return ButlerBriefingPayload(
                 category: tip.category,
                 headline: cleanTitle,
-                body: reason.isEmpty ? advice : reason + advice,
+                body: reason,
                 urgency: Self.normalizedUrgency(pending.urgency),
                 sourceTitle: source.isEmpty ? nil : source,
                 sourceDocumentID: pending.sourceDocumentID,
                 actions: [
-                    Self.cardAction(id: "follow", title: "跟进", kind: "follow"),
+                    Self.cardAction(id: "follow", title: "跟进", kind: "follow", assignee: Self.followAssignee),
                     Self.cardAction(id: "later", title: "延后", kind: "later"),
                     Self.cardAction(id: "done", title: "完成", kind: "done"),
                 ],
                 createdAtMs: createdAtMs,
-                dedupKey: key
+                dedupKey: key,
+                suggestion: advice
             )
         }
         
@@ -410,12 +411,17 @@ nonisolated enum ProactiveJournalComposer {
         id: String,
         title: String,
         kind: String,
-        payload: String? = nil
+        payload: String? = nil,
+        assignee: String? = nil
     ) -> ButlerBriefingAction {
-        ButlerBriefingAction(id: id, title: title, kind: kind, payload: payload)
+        ButlerBriefingAction(id: id, title: title, kind: kind, payload: payload, assignee: assignee)
     }
     
     
+    /// Who a "跟进" action hands the work to: the Chief Butler follows up on its own cards.
+    private static let followAssignee = AppLanguage.text("总管", en: "Butler")
+
+
     private static func priceText(_ value: Double) -> String {
         Self.priceFormatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
     }

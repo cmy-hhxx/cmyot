@@ -98,14 +98,14 @@ private struct UserAvatarToolbarBadgeLabel: View {
         ZStack {
             Circle()
                 .strokeBorder(
-                    Color(red: 0.18, green: 0.56, blue: 0.40).opacity(self.isHovered ? 0.55 : 0),
-                    lineWidth: 1.5
+                    Color.primary.opacity(self.isHovered ? 0.24 : 0.08),
+                    lineWidth: 0.75
                 )
                 .frame(width: 28, height: 28)
             
             UserAvatarCircleView(profile: self.manager.activeProfile, size: 24)
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: self.isHovered)
+        .animation(.easeOut(duration: 0.14), value: self.isHovered)
         .onHover { self.isHovered = $0 }
         .frame(width: 28, height: 28)
         .contentShape(Circle())
@@ -1052,7 +1052,7 @@ private struct ToolbarCapsuleTodoTriggerView: View {
                         .frame(width: 12, height: 12)
                         
                         Text(top.title)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -1071,8 +1071,8 @@ private struct ToolbarCapsuleTodoTriggerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
                     .background(
                         Capsule()
                             .fill(self.pillFill(isHovered: self.isHovered))
@@ -1080,25 +1080,29 @@ private struct ToolbarCapsuleTodoTriggerView: View {
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                urgency >= 3 ? badgeColor.opacity(0.45) : Color.clear,
-                                lineWidth: 0.75
+                                urgency >= 3 ? badgeColor.opacity(0.45) : self.pillBorder,
+                                lineWidth: 0.5
                             )
                     )
                     .fixedSize()
                 } else {
                     HStack(spacing: 5) {
                         Image(systemName: "checklist")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Text(AppLanguage.text("待办", en: "Todo"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
+                        Text(AppLanguage.text("待办", en: "Todo"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
                     .background(
                         Capsule()
                             .fill(self.pillFill(isHovered: self.isHovered))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(self.pillBorder, lineWidth: 0.5)
                     )
                     .fixedSize()
                 }
@@ -1106,9 +1110,7 @@ private struct ToolbarCapsuleTodoTriggerView: View {
             .buttonStyle(.plain)
             .pointerStyle(.link)
             .onHover { hovering in
-                withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.14)) {
-                    self.isHovered = hovering
-                }
+                self.isHovered = hovering
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
                 self.onWidthChange(w)
@@ -1120,12 +1122,14 @@ private struct ToolbarCapsuleTodoTriggerView: View {
     
     
     private func pillFill(isHovered: Bool) -> Color {
-        guard isHovered else { return .clear }
-        return self.colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+        if self.colorScheme == .dark {
+            return Color.white.opacity(isHovered ? 0.14 : 0.08)
+        }
+        return Color.primary.opacity(isHovered ? 0.09 : 0.05)
     }
     
     private var pillBorder: Color {
-        self.colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+        Color.primary.opacity(self.colorScheme == .dark ? 0.14 : 0.08)
     }
     
     private func urgencyColor(_ level: Int, fallback: Color) -> Color {

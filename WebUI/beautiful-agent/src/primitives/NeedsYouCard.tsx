@@ -61,8 +61,13 @@ const NeedsYouCard = memo(function NeedsYouCard({
 
         {isPending && !freeOpen && (
           <div className="bf-acts">
-            {options.map((option) => (
-              <button key={option} type="button" className="bf-btn" onClick={() => send(option)}>
+            {options.map((option, idx) => (
+              <button
+                key={option}
+                type="button"
+                className={`bf-btn${idx === 0 ? " is-primary" : " is-secondary"}`}
+                onClick={() => send(option)}
+              >
                 {option}
               </button>
             ))}
@@ -88,7 +93,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
                 if (event.key === "Enter") submitDraft();
               }}
             />
-            <button type="button" className="bf-btn" onClick={submitDraft}>
+            <button type="button" className="bf-btn is-primary" onClick={submitDraft}>
               {locale === "zh" ? "发送" : "Send"}
             </button>
           </div>

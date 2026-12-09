@@ -862,10 +862,15 @@ private struct ButlerToolbarCapsuleLabel: View {
     
     var body: some View {
         let _ = self.journalService.revision
-        let tokens = self.studioPalette.tokens(isDark: self.colorScheme == .dark)
+        let isDark = (self.colorScheme == .dark)
+        let tokens = self.studioPalette.tokens(isDark: isDark)
         let artwork = self.butler.resolvedArtwork()
         let portrait = self.butler.customAvatarImage ?? self.imageLoader.thumbnail(for: artwork, maxPixelSize: 64)
         let shownLabel = self.butler.nickname.isEmpty ? self.butler.name : self.butler.nickname
+        let pillFill = isDark
+            ? Color.white.opacity(self.isHovered ? 0.14 : 0.08)
+            : Color.primary.opacity(self.isHovered ? 0.09 : 0.05)
+        let pillStroke = Color.primary.opacity(isDark ? 0.14 : 0.08)
         
         HStack(spacing: 6) {
             ZStack {
@@ -875,10 +880,10 @@ private struct ButlerToolbarCapsuleLabel: View {
                         .scaledToFill()
                 } else {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(tokens.accent.opacity(0.16))
+                        .fill(Color.accentColor.opacity(0.14))
                     Text(String(shownLabel.prefix(1)))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(tokens.accent)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
                 }
             }
             .frame(width: 20, height: 20)
@@ -886,7 +891,7 @@ private struct ButlerToolbarCapsuleLabel: View {
             
             Text(shownLabel)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(tokens.primaryInk)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
             
             let unreadTotal = self.butler.totalUnreadCount
@@ -902,28 +907,25 @@ private struct ButlerToolbarCapsuleLabel: View {
                 Text(unreadTotal > 99 ? "99+" : "\(unreadTotal)")
                     .font(.system(size: 10.5, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(tokens.canvasTop)
+                    .foregroundStyle(isDark ? Color.black : Color.white)
                     .padding(.horizontal, 5)
                     .frame(minWidth: 16)
                     .frame(height: 16)
                     .background(
                         Capsule()
-                            .fill(tokens.primaryInk.opacity(0.85))
+                            .fill(Color.primary.opacity(0.82))
                     )
             } else if self.journalService.unreadCount > 0 {
                 Circle()
-                    .fill(tokens.accent)
+                    .fill(Color.accentColor)
                     .frame(width: 6, height: 6)
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .background(
-            self.isHovered ? tokens.insetHover : tokens.inset,
-            in: Capsule()
-        )
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(pillFill, in: Capsule())
         .overlay(
-            Capsule().strokeBorder(tokens.hairlineStrong, lineWidth: 0.7)
+            Capsule().strokeBorder(pillStroke, lineWidth: 0.5)
         )
         .contentShape(Capsule())
         .onHover { self.isHovered = $0 }
@@ -932,6 +934,51 @@ private struct ButlerToolbarCapsuleLabel: View {
 
 
 // MARK: - Unified Beautiful UI Butler Command Hub (Powered by Pi 1.6+ RPC Kernel)
+
+/// The four home counters; "done this week" counts board rows completed in the last seven days.
+@MainActor private func cotHomeStatsPayload(needsYou: Int, inProgress: Int, todayReports: Int) -> BeautifulAgentHomeStatsPayload {
+    let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
+    let weekCompleted = CotLocalDatabase.shared.fetchRecentAutonomousTasks(limit: 500)
+        .filter { $0.status == "completed" && $0.createdAt >= weekAgo }
+        .count
+    return BeautifulAgentHomeStatsPayload(
+        needsYou: needsYou,
+        inProgress: inProgress,
+        todayReports: todayReports,
+        weekCompleted: weekCompleted
+    )
+}
+
+
+/// Meeting rows with a real last-message preview; older payloads simply had none.
+@MainActor private func cotMeetingSessionPayloads(_ sessions: [MeetingRoomSession]) -> [MeetingRoomSessionPayload] {
+    sessions.map { session in
+        MeetingRoomSessionPayload(
+            id: session.id,
+            title: session.title,
+            isPinned: session.isPinned,
+            updatedAt: session.updatedAtMs,
+            participantIDs: session.participantIDs,
+            ownerID: session.ownerID,
+            lastMessagePreview: cotMeetingPreview(forSessionID: session.id)
+        )
+    }
+}
+
+
+/// Last message of one meeting room, trimmed to a one-line preview; `nil` when the room has no messages yet.
+@MainActor private func cotMeetingPreview(forSessionID sessionID: String) -> String? {
+    let payloads = CotLocalDatabase.shared.fetchMeetingRoomMessagePayloads(sessionID: sessionID)
+    guard let last = payloads.last,
+          let message = try? JSONDecoder().decode(MeetingRoomMessage.self, from: Data(last.utf8))
+    else { return nil }
+    let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    let speaker = message.role == "bot" ? (message.botName ?? "") : ""
+    let line = speaker.isEmpty ? text : "\(speaker)：\(text)"
+    return String(line.prefix(60))
+}
+
 
 struct ButlerCommandHubView: View {
     
@@ -1284,22 +1331,18 @@ struct ButlerCommandHubView: View {
                     lastRunAtMs: $0.lastRunAt.map { Int($0.timeIntervalSince1970 * 1000) }
                 )
             }
+        let homeStats = cotHomeStatsPayload(
+            needsYou: homeNeedsYou.count,
+            inProgress: self.proactiveEngine.workers.filter { $0.status == "running" }.count,
+            todayReports: homeHistory.count
+        )
         let avatarRev = self.botStore.avatarRevision &+ self.botStore.customBotsRevision
         let rawUserHash = (self.userProfile.activeProfile.avatarData?.hashValue ?? 0)
             ^ self.userProfile.activeProfile.id.hashValue
         let userAvatarRev = Int(bitPattern: UInt(bitPattern: rawUserHash) & 0x7FFF_FFFF)
         let workers = self.proactiveEngine.workers
         let meetingBots = self.meetingRoom.participantRoster(botStore: self.botStore)
-        let meetingSessions = self.meetingRoom.sessions.map {
-            MeetingRoomSessionPayload(
-                id: $0.id,
-                title: $0.title,
-                isPinned: $0.isPinned,
-                updatedAt: $0.updatedAtMs,
-                participantIDs: $0.participantIDs,
-                ownerID: $0.ownerID
-            )
-        }
+        let meetingSessions = cotMeetingSessionPayloads(self.meetingRoom.sessions)
         let refreshedMeetingMessages: [MeetingRoomMessage] = self.meetingRoom.messages.map { msg in
             guard msg.role == "bot", let bid = msg.botID, !bid.isEmpty else { return msg }
             var copy = msg
@@ -1372,6 +1415,7 @@ struct ButlerCommandHubView: View {
             homeNeedsYou: homeNeedsYou.isEmpty ? nil : homeNeedsYou,
             homeHistory: homeHistory.isEmpty ? nil : homeHistory,
             homeAutomations: homeAutomations.isEmpty ? nil : homeAutomations,
+            homeStats: homeStats,
             sessions: sessions,
             activeSessionID: self.butler.activeSessionID,
             messages: payloadMessages,

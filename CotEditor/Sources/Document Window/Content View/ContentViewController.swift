@@ -42,7 +42,7 @@ enum WorkspaceCenterIcons {
     
     /// One optical size and one weight for every toolbar glyph, so all of them share the same
     /// line width and visual weight instead of drifting apart symbol by symbol.
-    private static let symbolPointSize: CGFloat = 14.5
+    private static let symbolPointSize: CGFloat = 14.0
     private static let symbolWeight: NSFont.Weight = .medium
     
     
@@ -168,6 +168,18 @@ enum WorkspaceCenterIcons {
     static func settingsIcon(size: NSSize = defaultSize) -> NSImage {
         self.appleSystemSymbol(
             "gearshape",
+            isActive: false,
+            size: size
+        )
+    }
+    
+    
+    /// Apple system icon for 排版与视图 (`textformat.size`).
+    @MainActor
+    static func displayOptionsIcon(size: NSSize = defaultSize) -> NSImage {
+        self.appleSystemSymbol(
+            "textformat.size",
+            fallback: "textformat",
             isActive: false,
             size: size
         )

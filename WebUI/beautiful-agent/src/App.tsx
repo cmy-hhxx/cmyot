@@ -181,12 +181,14 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
   onOpenBotConfig,
   onOpenDeliverable,
   onPreviewSticker,
+  messageIndex = 0,
 }: {
   message: AgentMessage;
   locale: "zh" | "en";
   botAvatarURL?: string | null;
   botName: string;
   statusLabel?: string;
+  messageIndex?: number;
   onRetry?: () => void;
   onInsert?: (text: string) => void;
   onOpenNote?: (text: string) => void;
@@ -247,7 +249,12 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
           {message.needsYou ? (
             <NeedsYouCard needsYou={message.needsYou} locale={locale} />
           ) : message.briefing ? (
-            <BriefingCard messageId={message.id} briefing={message.briefing} locale={locale} />
+            <BriefingCard
+              messageId={message.id}
+              briefing={message.briefing}
+              locale={locale}
+              index={messageIndex}
+            />
           ) : hasText ? (
             <div className={message.isError ? "rounded-card bg-red-tint px-3.5 py-2.5 text-[13.5px] text-red" : ""}>
               <MarkdownProse
@@ -437,6 +444,7 @@ const ChatMessageList = memo(function ChatMessageList({
             onOpenBotConfig={onOpenBotConfig}
             onOpenDeliverable={onOpenDeliverable}
             onPreviewSticker={onPreviewSticker}
+            messageIndex={idx}
           />
         );
       })}
@@ -491,6 +499,7 @@ export default function App() {
   const [localQuote, setLocalQuote] = useState<string | null>(null);
   const [revealStage, setRevealStage] = useState(4);
   const [composerH, setComposerH] = useState(118);
+  const [showScrollPill, setShowScrollPill] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -665,7 +674,10 @@ export default function App() {
   }, [hasMessages, effectiveQuote, state.mode]);
 
   useEffect(() => {
-    if (!hasMessages) return;
+    if (!hasMessages || mainView !== "chat") {
+      setShowScrollPill(false);
+      return;
+    }
     const el = scrollRef.current;
     const content = el?.firstElementChild;
     if (!el || !content) return;
@@ -673,7 +685,10 @@ export default function App() {
     let stick = true;
     let raf = 0;
     const onScroll = () => {
-      stick = el.scrollHeight - el.scrollTop - el.clientHeight < 110;
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      stick = dist < 110;
+      const away = dist > 140;
+      setShowScrollPill((prev) => (prev === away ? prev : away));
     };
     const pin = () => {
       if (!stick) return;
@@ -699,7 +714,7 @@ export default function App() {
       mutate.disconnect();
       cancelAnimationFrame(raf);
     };
-  }, [hasMessages, state.activeSessionID]);
+  }, [hasMessages, state.activeSessionID, mainView]);
 
   const handleSend = useCallback((text: string, documents: AttachedDocumentRef[] = [], botId: string | null = null, stickerId: string | null = null) => {
     const quote = effectiveQuote;
@@ -876,6 +891,9 @@ export default function App() {
     postToNative("openDeliverable", { kind: d.kind, targetId: d.targetID, title: d.title });
   }, []);
 
+  const pendingNeedsYouCount = (state.homeNeedsYou ?? []).filter(
+    (item) => (item.status ?? "pending") === "pending",
+  ).length;
   const activeContactName = activeContact?.name || state.botName;
   const butlerEmptyHeading =
     activeSession?.workspaceName && activeSession.workspaceName !== activeContactName
@@ -902,6 +920,7 @@ export default function App() {
           meetingRoomIsConvening={Boolean(state.meetingRoomIsConvening)}
           meetingRoomSessions={state.meetingRoomSessions ?? []}
           activeMeetingSessionID={state.activeMeetingSessionID ?? ""}
+          homeNeedsYouCount={pendingNeedsYouCount}
           onToggleCollapse={handleToggleCollapse}
           onSelectSidebarTab={setSidebarTab}
           onSelectBoardFilter={(filter) => {
@@ -936,9 +955,9 @@ export default function App() {
         className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-page"
         style={{ contain: "layout paint" }}
       >
-        {/* Clean aligned top header bar */}
+        {/* Clean aligned Apple-native top header bar */}
         <header
-          className={`flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 ${
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-line bg-page/90 px-4 ${
             isNews ? "h-10" : "h-12"
           }`}
         >
@@ -951,6 +970,23 @@ export default function App() {
               <span className="truncate text-[14px] font-semibold text-ink">
                 {state.locale === "zh" ? "Bot 看板" : "Bot Board"}
               </span>
+            ) : mainView === "home" ? (
+              <>
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-inset text-ink-2 shadow-hairline">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 10.5L12 3l9 7.5" />
+                    <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+                  </svg>
+                </span>
+                <span className="truncate text-[14px] font-semibold text-ink">
+                  {state.locale === "zh" ? "总管主页" : "Butler Home"}
+                </span>
+                {pendingNeedsYouCount > 0 && (
+                  <span className="hidden text-[12px] text-ink-3 tabular-nums sm:inline">
+                    · {state.locale === "zh" ? `${pendingNeedsYouCount} 项待拍板` : `${pendingNeedsYouCount} pending`}
+                  </span>
+                )}
+              </>
             ) : isMeetingRoom ? (
               <>
                 <span className="truncate text-[14px] font-semibold text-ink">
@@ -983,16 +1019,56 @@ export default function App() {
                   {activeContact?.name || state.botName}
                 </span>
                 {activeSession?.title &&
-                  activeSession.title !== (activeContact?.name || state.botName) && (
-                    <span className="hidden max-w-[200px] truncate text-[12px] text-ink-3 sm:inline">
-                      · {activeSession.title}
-                    </span>
-                  )}
+                activeSession.title !== (activeContact?.name || state.botName) ? (
+                  <span className="hidden max-w-[200px] truncate text-[12px] text-ink-3 sm:inline">
+                    · {activeSession.title}
+                  </span>
+                ) : state.selectedModelTitle ? (
+                  <span className="hidden max-w-[200px] truncate text-[12px] text-ink-3 sm:inline">
+                    · {state.selectedModelTitle}
+                  </span>
+                ) : null}
               </>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {!isNews && !isMeetingRoom && mainView !== "board" && (
+              <>
+                <div
+                  role="tablist"
+                  aria-label={state.locale === "zh" ? "视图切换" : "View switch"}
+                  className="flex items-center rounded-[8px] bg-inset p-[2.5px] shadow-hairline"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mainView === "chat"}
+                    onClick={() => setSidebarTab("messages")}
+                    className={`flex h-6 items-center rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${
+                      mainView === "chat" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+                    }`}
+                  >
+                    {state.locale === "zh" ? "会话" : "Chat"}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mainView === "home"}
+                    onClick={() => setSidebarTab("home")}
+                    className={`flex h-6 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${
+                      mainView === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+                    }`}
+                  >
+                    <span>{state.locale === "zh" ? "主页" : "Home"}</span>
+                    {pendingNeedsYouCount > 0 && (
+                      <span className="size-1.5 rounded-full bg-accent" />
+                    )}
+                  </button>
+                </div>
+                <span className="mx-1 h-3.5 w-px bg-line" />
+              </>
+            )}
             {!isNews && mainView === "chat" && isMeetingRoom && (
               <>
                 <button
@@ -1357,6 +1433,8 @@ export default function App() {
             inProgress={(state.botActivities ?? []).filter((bot) => bot.status === "working")}
             history={state.homeHistory ?? []}
             automations={state.homeAutomations ?? []}
+            contacts={contacts}
+            stats={state.homeStats}
             locale={state.locale}
           />
         ) : !isNews && mainView === "board" ? (
@@ -1407,7 +1485,7 @@ export default function App() {
           />
         ) : !hasMessages ? (
           <div className="bui-scroll flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-5 py-6">
-            <div className="mx-auto flex w-full max-w-[820px] flex-col">
+            <div className="mx-auto flex w-full max-w-[680px] flex-col">
               {!isNews && (
                 <div className="mb-5" style={homeRevealStyle(revealStage >= 1)}>
                   <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-ink">
@@ -1452,7 +1530,7 @@ export default function App() {
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div ref={scrollRef} className="bui-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div
-                className="mx-auto flex w-full max-w-[820px] flex-col gap-6 px-5 pt-5"
+                className="mx-auto flex w-full max-w-[680px] flex-col gap-5 px-5 pt-5"
                 style={{ paddingBottom: composerH + 24 }}
               >
                 <ChatMessageList
@@ -1476,6 +1554,21 @@ export default function App() {
               </div>
             </div>
 
+            {showScrollPill && (
+              <button
+                type="button"
+                className="bf-scroll-pill"
+                style={{ bottom: composerH + 14 }}
+                onClick={() => {
+                  const el = scrollRef.current;
+                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                }}
+              >
+                <span>{state.locale === "zh" ? "回到底部" : "Jump to latest"}</span>
+                <span aria-hidden="true">↓</span>
+              </button>
+            )}
+
             {/* Soft gradient fade into floating PromptBar */}
             <div
               className="pointer-events-none absolute inset-x-0 bottom-0"
@@ -1487,7 +1580,7 @@ export default function App() {
 
             {/* Floating PromptBar */}
             <div ref={composerRef} className="absolute inset-x-0 bottom-0 px-4 pb-3.5">
-              <div className="mx-auto max-w-[820px]">
+              <div className="mx-auto max-w-[680px]">
                 <PromptBar
                   ref={promptBarRef}
                   placeholder={state.placeholder}

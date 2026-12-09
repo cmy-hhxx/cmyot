@@ -83,6 +83,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     private var pendingTitleVisibility: NSWindow.TitleVisibility?
     private var syntaxListObserver: AnyCancellable?
     private weak var syntaxPopUpButton: NSPopUpButton?
+    private weak var displayOptionsToolbarItem: NSToolbarItem?
+    private var displayOptionsPopover: NSPopover?
     private var toolbarClusterObservers: Set<AnyCancellable> = []
     
     
@@ -766,7 +768,7 @@ private extension NSViewController {
 
 private extension NSToolbar.Identifier {
     
-    static let document = Self("Document.personal.14")
+    static let document = Self("Document.personal.15")
     static let directoryDocument = Self("DirectoryDocument.v2")
 }
 
@@ -776,6 +778,7 @@ private extension NSToolbarItem.Identifier {
     private static let prefix = "com.coteditor.CotEditor.ToolbarItem."
     
     static let syntax = Self(Self.prefix + "syntaxStyle")
+    static let displayOptions = Self(Self.prefix + "displayOptions")
     static let analyticsDashboard = Self(Self.prefix + "analyticsDashboard")
     static let appearanceMode = Self(Self.prefix + "appearanceMode")
     static let weeklyReportCenter = Self(Self.prefix + "weeklyReportCenter")
@@ -836,11 +839,10 @@ extension DocumentWindowController: NSToolbarDelegate {
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
         
         Set(self.directoryIdentifiers).union([
-            .editable,
-            .appearanceMode,
-            .analyticsDashboard,
-            .weeklyReportCenter,
             .documentCenter,
+            .weeklyReportCenter,
+            .analyticsDashboard,
+            .displayOptions,
             .terminal,
             .settings,
             .flexibleSpace,
@@ -854,15 +856,12 @@ extension DocumentWindowController: NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         
         self.directoryIdentifiers + [
-            .editable,
-            .appearanceMode,
-            .space,
-            .analyticsDashboard,
-            .weeklyReportCenter,
             .documentCenter,
+            .weeklyReportCenter,
+            .analyticsDashboard,
             .space,
             .syntax,
-            .textScale,
+            .displayOptions,
             .space,
             .terminal,
             .settings,
@@ -877,12 +876,13 @@ extension DocumentWindowController: NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         
         var identifiers = self.directoryIdentifiers + [
+            .documentCenter,
+            .weeklyReportCenter,
+            .analyticsDashboard,
+            .syntax,
+            .displayOptions,
             .editable,
             .appearanceMode,
-            .analyticsDashboard,
-            .weeklyReportCenter,
-            .documentCenter,
-            .syntax,
             .textScale,
             .textSize,
             .terminal,
@@ -910,7 +910,7 @@ extension DocumentWindowController: NSToolbarDelegate {
                 item.autovalidates = true
                 return item
                 
-            case .syntax, .textScale:
+            case .syntax, .displayOptions, .textScale:
                 return self.textFormatControlsToolbarItem(for: itemIdentifier, willBeInsertedIntoToolbar: flag)
                 
             case .analyticsDashboard, .butlerBot, .pinnedTodos, .userProfile, .appearanceMode, .weeklyReportCenter, .documentCenter, .settings, .terminal:
@@ -1218,7 +1218,7 @@ extension DocumentWindowController: NSToolbarDelegate {
     }
     
     
-    /// Builds the text-format toolbar items (syntax pop-up button and text scale slider).
+    /// Builds the text-format toolbar items (syntax pop-up button, display options popover, and legacy text scale slider).
     private func textFormatControlsToolbarItem(for itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         
         switch itemIdentifier {
@@ -1227,7 +1227,7 @@ extension DocumentWindowController: NSToolbarDelegate {
                 popUpButton.bezelStyle = .toolbar
                 // match the weight and the height of the monochrome glyphs next to it
                 popUpButton.controlSize = .small
-                popUpButton.font = NSFont.systemFont(ofSize: 13)
+                popUpButton.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
                 popUpButton.isEnabled = (self.fileDocument is Document)
                 // store the reference only for the actual toolbar
                 // -> this method is invoked also for creating the item copies for the customization palette.
@@ -1248,6 +1248,21 @@ extension DocumentWindowController: NSToolbarDelegate {
                 menuItem.title = item.label
                 item.menuFormRepresentation = menuItem
                 
+                return item
+                
+            case .displayOptions:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = AppLanguage.text("排版与视图", en: "Display")
+                item.toolTip = AppLanguage.text("字号、外观与只读设置", en: "Text size, appearance and read-only lock")
+                item.image = WorkspaceCenterIcons.displayOptionsIcon()
+                item.target = self
+                item.action = #selector(self.toggleDisplayOptionsPopover(_:))
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                if flag {
+                    self.displayOptionsToolbarItem = item
+                }
                 return item
                 
             case .textScale:
@@ -1685,5 +1700,164 @@ final class TextScaleSlider: NSSlider {
         let fraction = span > 0 ? min(1, max(0, (self.doubleValue - self.minValue) / span)) : 0
         
         return trackRect.minX + trackRect.width * fraction
+    }
+}
+
+
+// MARK: - Display Options Popover
+
+extension DocumentWindowController {
+    
+    /// Toggles the Apple-native Aa display popover (text size, appearance, and read-only lock).
+    @objc private func toggleDisplayOptionsPopover(_ sender: Any?) {
+        if let popover = self.displayOptionsPopover, popover.isShown {
+            popover.performClose(sender)
+            return
+        }
+        guard let toolbarItem = (sender as? NSToolbarItem) ?? self.displayOptionsToolbarItem else { return }
+        let initialScale = Double(self.documentViewController?.focusedTextView?.scale ?? 1.0)
+        let isReadOnly = !(self.documentViewController?.focusedDocument.isEditable ?? true)
+        let rootView = ToolbarDisplayOptionsPopoverView(
+            initialScale: initialScale,
+            initialReadOnly: isReadOnly,
+            onScaleChange: { [weak self] newScale in
+                self?.documentViewController?.focusedTextView?.setScaleKeepingVisibleArea(CGFloat(newScale))
+            },
+            onAppearanceChange: { mode in
+                StudioPaletteManager.shared.applyAppearanceMode(mode)
+            },
+            onToggleReadOnly: { [weak self] in
+                self?.documentViewController?.toggleEditable(nil)
+            }
+        )
+        let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = [.preferredContentSize]
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = hosting
+        self.displayOptionsPopover = popover
+        popover.show(relativeTo: toolbarItem)
+    }
+}
+
+
+private struct ToolbarDisplayOptionsPopoverView: View {
+    
+    @State private var scale: Double
+    @State private var isReadOnly: Bool
+    @AppStorage(.documentAppearance) private var appearanceMode
+    
+    let onScaleChange: (Double) -> Void
+    let onAppearanceChange: (AppearanceMode) -> Void
+    let onToggleReadOnly: () -> Void
+    
+    init(
+        initialScale: Double,
+        initialReadOnly: Bool,
+        onScaleChange: @escaping (Double) -> Void,
+        onAppearanceChange: @escaping (AppearanceMode) -> Void,
+        onToggleReadOnly: @escaping () -> Void
+    ) {
+        self._scale = State(initialValue: initialScale)
+        self._isReadOnly = State(initialValue: initialReadOnly)
+        self.onScaleChange = onScaleChange
+        self.onAppearanceChange = onAppearanceChange
+        self.onToggleReadOnly = onToggleReadOnly
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(AppLanguage.text("字号", en: "Text Size"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    
+                    Text("\(Int(round(self.scale * 100)))%")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    
+                    Spacer()
+                    
+                    Button(AppLanguage.text("重置", en: "Reset")) {
+                        self.scale = 1.0
+                        self.onScaleChange(1.0)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(abs(self.scale - 1.0) < 0.01 ? Color.secondary.opacity(0.45) : Color.accentColor)
+                    .disabled(abs(self.scale - 1.0) < 0.01)
+                }
+                
+                HStack(spacing: 8) {
+                    Image(systemName: "textformat.size.smaller")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    
+                    Slider(
+                        value: Binding(
+                            get: { self.scale },
+                            set: { next in
+                                self.scale = next
+                                self.onScaleChange(next)
+                            }
+                        ),
+                        in: 0.6...3.0
+                    )
+                    .controlSize(.small)
+                    
+                    Image(systemName: "textformat.size.larger")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            
+            Divider()
+            
+            VStack(alignment: .leading, spacing: 8) {
+                Text(AppLanguage.text("外观", en: "Appearance"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                
+                Picker("", selection: Binding(
+                    get: { self.appearanceMode },
+                    set: { next in
+                        self.appearanceMode = next
+                        self.onAppearanceChange(next)
+                    }
+                )) {
+                    Text(AppLanguage.text("自动", en: "Auto")).tag(AppearanceMode.default)
+                    Text(AppLanguage.text("浅色", en: "Light")).tag(AppearanceMode.light)
+                    Text(AppLanguage.text("深色", en: "Dark")).tag(AppearanceMode.dark)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+            }
+            
+            Divider()
+            
+            Toggle(isOn: Binding(
+                get: { self.isReadOnly },
+                set: { next in
+                    self.isReadOnly = next
+                    self.onToggleReadOnly()
+                }
+            )) {
+                HStack(spacing: 6) {
+                    Image(systemName: self.isReadOnly ? "lock" : "square.and.pencil")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(AppLanguage.text("只读锁定", en: "Read-Only"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 248)
     }
 }

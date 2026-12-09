@@ -241,6 +241,8 @@ nonisolated struct MeetingRoomSessionPayload: Codable, Equatable, Identifiable, 
     var updatedAt: Double
     var participantIDs: [String]
     var ownerID: String = "user"
+    /// Last message of the room, so a group row shows a real preview; absent from older payloads.
+    var lastMessagePreview: String? = nil
 }
 
 
@@ -307,6 +309,17 @@ nonisolated struct BeautifulAgentHomeHistoryItem: Codable, Equatable, Sendable {
 }
 
 
+/// The four counters across the top of the Butler home: what needs the owner, what is running, what was
+/// reported today, and what finished this week. Absent from older payloads, which then render no counters.
+nonisolated struct BeautifulAgentHomeStatsPayload: Codable, Equatable, Sendable {
+
+    var needsYou: Int
+    var inProgress: Int
+    var todayReports: Int
+    var weekCompleted: Int
+}
+
+
 /// One row of the Butler home automation column: a real schedule or trigger a Bot owns.
 nonisolated struct BeautifulAgentHomeAutomationPayload: Codable, Equatable, Sendable {
     var id: String
@@ -336,6 +349,7 @@ nonisolated struct BeautifulAgentHostStatePayload: Codable, Equatable, Sendable 
     var homeNeedsYou: [ButlerNeedsYouPayload]? = nil
     var homeHistory: [BeautifulAgentHomeHistoryItem]? = nil
     var homeAutomations: [BeautifulAgentHomeAutomationPayload]? = nil
+    var homeStats: BeautifulAgentHomeStatsPayload? = nil
     var sessions: [BeautifulAgentSessionPayload]
     var activeSessionID: String
     var messages: [BeautifulAgentMessagePayload]

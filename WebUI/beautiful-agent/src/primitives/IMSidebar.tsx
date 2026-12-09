@@ -131,6 +131,8 @@ const MessagesTabList = memo(function MessagesTabList({
   meetingRoomActive,
   meetingRoomIsConvening,
   activeMeetingSessionID,
+  isHomeActive = false,
+  homeNeedsYouCount = 0,
   locale,
   cleanQuery,
   collapsedGroupMap,
@@ -139,6 +141,7 @@ const MessagesTabList = memo(function MessagesTabList({
   onToggleGroupCollapsed,
   onToggleBotExpanded,
   onSetConfirmTargetID,
+  onOpenHome,
   onOpenDirectChat,
   onSelectSession,
   onNewBotSession,
@@ -157,6 +160,8 @@ const MessagesTabList = memo(function MessagesTabList({
   meetingRoomActive: boolean;
   meetingRoomIsConvening: boolean;
   activeMeetingSessionID: string;
+  isHomeActive?: boolean;
+  homeNeedsYouCount?: number;
   locale: "zh" | "en";
   cleanQuery: string;
   collapsedGroupMap: Record<string, boolean>;
@@ -165,6 +170,7 @@ const MessagesTabList = memo(function MessagesTabList({
   onToggleGroupCollapsed: (key: string) => void;
   onToggleBotExpanded: (botID: string) => void;
   onSetConfirmTargetID: (id: string | null) => void;
+  onOpenHome: () => void;
   onOpenDirectChat: (botID: string) => void;
   onSelectSession: (sessionID: string) => void;
   onNewBotSession: (botID: string) => void;
@@ -184,7 +190,7 @@ const MessagesTabList = memo(function MessagesTabList({
           (s.unreadCount ?? 0) > 0 ||
           Boolean(s.lastMessagePreview?.trim()),
       );
-      const isSelectedNow = !meetingRoomActive && activeBotID === c.id && subs.length > 0;
+      const isSelectedNow = !isHomeActive && !meetingRoomActive && activeBotID === c.id && subs.length > 0;
       if (!hasContent && !isSelectedNow) return false;
       if (!cleanQuery) return true;
       const subMatches = subs.some(
@@ -206,8 +212,45 @@ const MessagesTabList = memo(function MessagesTabList({
     });
   }, [contacts, sessionsByBot, meetingRoomActive, activeBotID, cleanQuery]);
 
+  const showHomeRow =
+    !cleanQuery ||
+    "总管主页".includes(cleanQuery) ||
+    "butler home".includes(cleanQuery) ||
+    "home".includes(cleanQuery);
+
   return (
     <div className="flex flex-col gap-3">
+      {/* Pinned Butler Home Entry */}
+      {showHomeRow && (
+        <div className="flex flex-col">
+          <button
+            type="button"
+            onClick={() => {
+              onSetConfirmTargetID(null);
+              onOpenHome();
+            }}
+            className={`flex min-h-[40px] w-full items-center gap-2 rounded-[9px] px-2 py-1.5 text-left transition-colors ${
+              isHomeActive ? "bg-surface text-ink shadow-hairline" : "text-ink-2 hover:bg-hover hover:text-ink"
+            }`}
+          >
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-inset text-ink-2 shadow-hairline">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 10.5L12 3l9 7.5" />
+                <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+              </svg>
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">
+              {locale === "zh" ? "总管主页" : "Butler Home"}
+            </span>
+            {homeNeedsYouCount > 0 && (
+              <span className="inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[10.5px] font-semibold tabular-nums text-white">
+                {homeNeedsYouCount > 99 ? "99+" : homeNeedsYouCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
       {/* Direct Message History */}
       <div className="flex flex-col gap-0.5">
         <div className="mx-1.5 mb-1 flex items-center justify-between">
@@ -241,7 +284,7 @@ const MessagesTabList = memo(function MessagesTabList({
             <GlideMenu rowSelector="[data-row]" highlightClassName="sidebar-glide-highlight rounded-[8px] bg-hover-2" className="flex flex-col gap-0.5">
               {chattedBots.map((bot) => {
                 const subSessions = sessionsByBot[bot.id] ?? [];
-                const isBotActive = !meetingRoomActive && activeBotID === bot.id;
+                const isBotActive = !isHomeActive && !meetingRoomActive && activeBotID === bot.id;
                 const hasMultiple = subSessions.length > 1;
                 const isExpanded = hasMultiple && Boolean(expandedBots[bot.id]);
                 const confirmClearID = `clearbot:${bot.id}`;
@@ -289,18 +332,18 @@ const MessagesTabList = memo(function MessagesTabList({
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
-                        <ContactAvatar name={bot.name} avatarURL={bot.avatarURL} accentHex={bot.accentHex} sizeClass="size-7" />
+                        <ContactAvatar name={bot.name} avatarURL={bot.avatarURL} accentHex={bot.accentHex} sizeClass="size-7" roundedClass="rounded-[8px]" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
-                            <span className="truncate text-[13px] font-medium text-ink">{bot.name}</span>
+                            <span className="truncate text-[13.5px] font-medium text-ink">{bot.name}</span>
                             {rel && (
-                              <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover/bot:hidden">
+                              <span className="shrink-0 text-[11px] tabular-nums text-ink-3 group-hover/bot:hidden">
                                 {rel}
                               </span>
                             )}
                           </div>
                           {snippet && (
-                            <div className="truncate text-[11.5px] text-ink-3">{snippet}</div>
+                            <div className="truncate text-[12px] text-ink-3">{snippet}</div>
                           )}
                         </div>
                       </button>
@@ -452,7 +495,7 @@ const MessagesTabList = memo(function MessagesTabList({
         {!collapsedGroupMap.groups && (
           <div className="flex flex-col gap-0.5">
             {groups.map((g) => {
-              const isActive = meetingRoomActive && activeMeetingSessionID === g.id;
+              const isActive = !isHomeActive && meetingRoomActive && activeMeetingSessionID === g.id;
               const relTime = formatRelativeTime(g.updatedAt, locale);
               const confirmGrpID = `grp:${g.id}`;
               const isConfirming = confirmTargetID === confirmGrpID;
@@ -485,7 +528,11 @@ const MessagesTabList = memo(function MessagesTabList({
                         )}
                       </div>
                       <div className="truncate text-[11.5px] text-ink-3 tabular-nums">
-                        {locale === "zh" ? `${g.participantIDs.length} 人` : `${g.participantIDs.length}`}
+                        {g.lastMessagePreview?.trim()
+                          ? g.lastMessagePreview
+                          : locale === "zh"
+                            ? `${g.participantIDs.length} 人`
+                            : `${g.participantIDs.length}`}
                       </div>
                     </div>
                   </button>
@@ -746,6 +793,7 @@ export type IMSidebarProps = {
   meetingRoomIsConvening?: boolean;
   meetingRoomSessions?: MeetingRoomSessionSummary[];
   activeMeetingSessionID?: string;
+  homeNeedsYouCount?: number;
   onToggleCollapse: () => void;
   onSelectSidebarTab: (tab: SidebarTab) => void;
   onSelectBoardFilter: (filter: BoardFilter) => void;
@@ -777,6 +825,7 @@ const IMSidebar = memo(function IMSidebar({
   meetingRoomIsConvening = false,
   meetingRoomSessions = [],
   activeMeetingSessionID = "",
+  homeNeedsYouCount = 0,
   onToggleCollapse,
   onSelectSidebarTab,
   onSelectBoardFilter,
@@ -904,8 +953,25 @@ const IMSidebar = memo(function IMSidebar({
           </button>
 
           <div className="mt-3 flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
+            <button
+              type="button"
+              onClick={() => onSelectSidebarTab("home")}
+              title={locale === "zh" ? "总管主页" : "Butler Home"}
+              className={`relative flex size-8 items-center justify-center rounded-[8px] transition-colors ${
+                sidebarTab === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:bg-hover hover:text-ink"
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 10.5L12 3l9 7.5" />
+                <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+              </svg>
+              {homeNeedsYouCount > 0 && (
+                <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-accent" />
+              )}
+            </button>
+
             {railContacts.map((c) => {
-              const isSelected = sidebarTab !== "board" && !meetingRoomActive && activeBotID === c.id;
+              const isSelected = sidebarTab === "messages" && !meetingRoomActive && activeBotID === c.id;
               return (
                 <button
                   key={c.id}
@@ -916,7 +982,7 @@ const IMSidebar = memo(function IMSidebar({
                     isSelected ? "bg-surface shadow-hairline" : "hover:bg-hover"
                   }`}
                 >
-                  <ContactAvatar name={c.name} avatarURL={c.avatarURL} accentHex={c.accentHex} sizeClass="size-7" />
+                  <ContactAvatar name={c.name} avatarURL={c.avatarURL} accentHex={c.accentHex} sizeClass="size-7" roundedClass="rounded-[8px]" />
                   {c.unreadCount > 0 && (
                     <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-green ring-[1.5px] ring-canvas" />
                   )}
@@ -942,17 +1008,19 @@ const IMSidebar = memo(function IMSidebar({
             </svg>
           </button>
 
-          <div className="flex min-w-0 flex-1 items-center rounded-[8px] bg-inset p-0.5 shadow-hairline">
+          <div className="flex min-w-0 flex-1 items-center rounded-[9px] bg-inset p-[3px] shadow-hairline">
             <button
               type="button"
               onClick={() => onSelectSidebarTab("messages")}
-              className={`flex h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
-                sidebarTab === "messages" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
+              className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
+                sidebarTab === "messages" || sidebarTab === "home"
+                  ? "bg-surface text-ink shadow-hairline"
+                  : "text-ink-3 hover:text-ink"
               }`}
             >
               <span>{locale === "zh" ? "消息" : "Chats"}</span>
               {totalUnread > 0 && (
-                <span className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-ink/85 px-1 text-[10px] font-semibold tabular-nums text-page">
+                <span className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-ink/85 px-1 text-[10px] font-semibold tabular-nums text-page">
                   {totalUnread > 99 ? "99+" : totalUnread}
                 </span>
               )}
@@ -960,7 +1028,7 @@ const IMSidebar = memo(function IMSidebar({
             <button
               type="button"
               onClick={() => onSelectSidebarTab("contacts")}
-              className={`flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
+              className={`flex h-[24px] flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
                 sidebarTab === "contacts" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
@@ -969,20 +1037,11 @@ const IMSidebar = memo(function IMSidebar({
             <button
               type="button"
               onClick={() => onSelectSidebarTab("board")}
-              className={`flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
+              className={`flex h-[24px] flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
                 sidebarTab === "board" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
               <span>{locale === "zh" ? "看板" : "Board"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectSidebarTab("home")}
-              className={`flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1 text-[11.5px] font-medium transition-colors ${
-                sidebarTab === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
-              }`}
-            >
-              <span>{locale === "zh" ? "主页" : "Home"}</span>
             </button>
           </div>
 
@@ -1065,6 +1124,8 @@ const IMSidebar = memo(function IMSidebar({
               meetingRoomActive={meetingRoomActive}
               meetingRoomIsConvening={meetingRoomIsConvening}
               activeMeetingSessionID={activeMeetingSessionID}
+              isHomeActive={sidebarTab === "home"}
+              homeNeedsYouCount={homeNeedsYouCount}
               locale={locale}
               cleanQuery={cleanQuery}
               collapsedGroupMap={collapsedGroupMap}
@@ -1073,6 +1134,7 @@ const IMSidebar = memo(function IMSidebar({
               onToggleGroupCollapsed={toggleGroupCollapsed}
               onToggleBotExpanded={toggleBotExpanded}
               onSetConfirmTargetID={setConfirmTargetID}
+              onOpenHome={() => onSelectSidebarTab("home")}
               onOpenDirectChat={onOpenDirectChat}
               onSelectSession={onSelectSession}
               onNewBotSession={onNewBotSession}

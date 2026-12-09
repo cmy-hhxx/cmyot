@@ -68,6 +68,8 @@ nonisolated struct ButlerBriefingAction: Codable, Sendable, Equatable, Identifia
     /// `"follow" | "later" | "done" | "open" | "board" | "report" | "note"`
     var kind: String
     var payload: String? = nil
+    /// Bot the action hands the work to, rendered as "跟进 · 评测 bot"; absent from older cards.
+    var assignee: String? = nil
 }
 
 
@@ -89,6 +91,12 @@ nonisolated struct ButlerBriefingPayload: Codable, Sendable, Equatable {
     var dedupKey: String? = nil
     /// Persisted triage outcome: `"done" | "later" | "followed"`.
     var resolution: String? = nil
+    /// One-line recommendation rendered as its own tinted block; absent from older cards.
+    var suggestion: String? = nil
+    /// Bot this card speaks for, so the header can show its avatar; absent from older cards.
+    var botID: String? = nil
+    var botName: String? = nil
+    var botAvatarURL: String? = nil
 }
 
 

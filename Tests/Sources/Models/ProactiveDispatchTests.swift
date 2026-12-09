@@ -4,6 +4,7 @@
 //  Tests
 //
 
+import AppKit
 import Foundation
 import Testing
 @testable import CotEditor
@@ -2995,5 +2996,22 @@ extension ProactiveDispatchTests {
         let retried = await engine.retryDelegatedTask(id: stuck.id, botStore: botStore, butlerManager: butler)
         #expect(retried != nil)
         #expect(db.fetchAutonomousTask(id: stuck.id)?.status == DelegatedTaskPhase.completed.rawValue)
+    }
+
+
+    @Test func webUIBundleUsesCoolNeutralPaletteAndToolbarDisplayIconIsTemplate() {
+        let webHTML = BeautifulAgentUIBundle.htmlDocument()
+        #expect(!webHTML.contains("#c96442"))
+        #expect(!webHTML.contains("#f5f4ed"))
+        #expect(!webHTML.contains("#e8e6dc"))
+        #expect(!webHTML.contains("stickerPreview"))
+        #expect(webHTML.contains("bf-scroll-pill"))
+        #expect(webHTML.contains("bf-stats"))
+        #expect(webHTML.contains("bf-lede"))
+
+        let displayIcon = WorkspaceCenterIcons.displayOptionsIcon()
+        #expect(displayIcon.isTemplate)
+        #expect(displayIcon.size.width == 18)
+        #expect(displayIcon.size.height == 18)
     }
 }

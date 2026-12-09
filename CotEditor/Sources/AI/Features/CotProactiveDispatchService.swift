@@ -424,7 +424,7 @@ final class CotProactiveDispatchService {
             let countsAsUnread = !ToolbarButlerBotButtonView.isAnyPanelVisible
             var metadata = ButlerMessageMetadata()
             if candidate.id == AIBotID.butler.rawValue, let tip = signals.butlerTip {
-                metadata.briefing = tip.briefing
+                metadata.briefing = tip.briefing.map { Self.attributed($0, toBotID: candidate.id) }
                 if let sticker = self.resolveSticker(for: tip) {
                     metadata.stickerID = sticker.id
                     metadata.stickerURL = CotMediaSchemeHandler.stickerURLString(id: sticker.id)
@@ -562,6 +562,18 @@ final class CotProactiveDispatchService {
             )
         }
         return nil
+    }
+
+
+    /// Names the bot a briefing card speaks for, so its header can show that bot's avatar. Older cards keep
+    /// their empty fields and simply render without one.
+    static func attributed(_ briefing: ButlerBriefingPayload, toBotID botID: String) -> ButlerBriefingPayload {
+        guard briefing.botID == nil else { return briefing }
+        var next = briefing
+        next.botID = botID
+        next.botName = AIBotStore.shared.unifiedBot(id: botID)?.name
+        next.botAvatarURL = CotMediaSchemeHandler.botAvatarURLString(botID: botID, revision: 0)
+        return next
     }
 
 

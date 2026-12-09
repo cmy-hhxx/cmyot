@@ -63,6 +63,7 @@ export type BriefingAction = {
   title: string;
   kind: string;
   payload?: string | null;
+  assignee?: string | null;
 };
 
 export type ButlerBriefing = {
@@ -79,6 +80,10 @@ export type ButlerBriefing = {
   createdAtMs?: number;
   dedupKey?: string | null;
   resolution?: string | null;
+  suggestion?: string | null;
+  botID?: string | null;
+  botName?: string | null;
+  botAvatarURL?: string | null;
 };
 
 export type NeedsYouPayload = {
@@ -158,6 +163,13 @@ export type HomeHistoryItem = {
   category: string;
   headline: string;
   createdAtMs: number;
+};
+
+export type HomeStats = {
+  needsYou: number;
+  inProgress: number;
+  todayReports: number;
+  weekCompleted: number;
 };
 
 export type HomeAutomationItem = {
@@ -343,6 +355,7 @@ export type MeetingRoomSessionSummary = {
   updatedAt: number;
   participantIDs: string[];
   ownerID?: string;
+  lastMessagePreview?: string | null;
 };
 
 export type StickerItem = {
@@ -412,6 +425,7 @@ export type HostState = {
   homeNeedsYou?: NeedsYouPayload[];
   homeHistory?: HomeHistoryItem[];
   homeAutomations?: HomeAutomationItem[];
+  homeStats?: HomeStats;
   boardTimeline?: BoardTimelineEvent[];
 };
 

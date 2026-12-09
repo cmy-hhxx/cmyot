@@ -181,7 +181,7 @@ final class ButlerToolbarTipBubbleController: NSObject {
         self.dismiss(animated: false)
         self.isBubbleHovered = false
         
-        let bubbleSize = NSSize(width: 294, height: 118)
+        let bubbleSize = NSSize(width: 300, height: 126)
         let btnInWindow = anchor.convert(anchor.bounds, to: nil)
         let btnScreen = hostWindow.convertToScreen(btnInWindow)
         let screenFrame = (hostWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -449,22 +449,21 @@ struct ButlerToolbarSpeechBubbleView: View {
         let fillSurface = self.colorScheme == .dark
             ? Color(nsColor: .windowBackgroundColor).opacity(0.92)
             : Color.white.opacity(0.95)
-        let borderColor = self.colorScheme == .dark
-            ? Color.white.opacity(0.14)
-            : Color.black.opacity(0.10)
+        let borderColor = Color.primary.opacity(self.colorScheme == .dark ? 0.14 : 0.09)
         
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(self.tip.category)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
                 
-                Text("\(self.butlerName) · \(ProactiveJournalComposer.clockText(for: self.tip.createdAt))")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                Text(self.tip.category)
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
+                
+                Text("· \(self.butlerName) · \(ProactiveJournalComposer.clockText(for: self.tip.createdAt))")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.tertiary)
                 
                 Spacer(minLength: 4)
                 
@@ -478,14 +477,14 @@ struct ButlerToolbarSpeechBubbleView: View {
                 .buttonStyle(.plain)
             }
             
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(self.tip.headline)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 
                 Text(self.tip.body)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -493,33 +492,33 @@ struct ButlerToolbarSpeechBubbleView: View {
             HStack(spacing: 8) {
                 Button(action: self.onOpenHome) {
                     Text(AppLanguage.text("打开主页", en: "Open Home"))
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .frame(height: 24)
-                        .background(Color.accentColor, in: Capsule())
+                        .padding(.horizontal, 12)
+                        .frame(height: 26)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
                 
                 Button(action: self.onOpenJournal) {
                     Text(AppLanguage.text("随记", en: "Journal"))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
                 
                 Button(action: self.onDismiss) {
                     Text(AppLanguage.text("知道了", en: "Dismiss"))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -538,7 +537,7 @@ struct ButlerToolbarSpeechBubbleView: View {
             }
         )
         .overlay(
-            shape.stroke(borderColor, lineWidth: 0.8)
+            shape.stroke(borderColor, lineWidth: 0.5)
         )
         .clipShape(shape)
         .onHover(perform: self.onHoverChanged)
@@ -614,13 +613,13 @@ private struct IMIncomingMessageToastView: View {
                         .buttonStyle(.plain)
                     } else {
                         Text(AppLanguage.text("刚刚", en: "Now"))
-                            .font(.system(size: 11))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
                 }
                 
                 Text(self.preview)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -640,8 +639,8 @@ private struct IMIncomingMessageToastView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
-                    isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.08),
-                    lineWidth: 0.75
+                    Color.primary.opacity(isDark ? 0.14 : 0.09),
+                    lineWidth: 0.5
                 )
         )
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
