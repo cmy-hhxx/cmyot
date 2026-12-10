@@ -39,34 +39,48 @@ enum WorkspaceCenterKind: String, CaseIterable, Identifiable {
 enum WorkspaceCenterIcons {
     
     private static let defaultSize = NSSize(width: 18, height: 18)
-    private static let strokeWidth: CGFloat = 1.45
     
     
-    /// Renders a pixel-aligned Apple × Tesla geometric vector glyph inside an `18 × 18` toolbar canvas.
+    /// Renders an SF Symbol inside a `size` toolbar canvas at its natural optical size.
     ///
     /// Rest states stay pure monochrome templates (`isTemplate = true`) so macOS vibrancy, Light/Dark
     /// ink, hover highlights, and inactive-window dimming match native system toolbar icons; active
-    /// states preserve the exact same geometry and take `StudioPaletteManager.shared.activeNSAccentColor`.
+    /// states preserve `isTemplate = false` and apply `StudioPaletteManager.shared.activeNSAccentColor`.
     @MainActor
-    private static func precisionVectorIcon(
+    private static func systemGlyphIcon(
+        _ name: String,
         isActive: Bool = false,
-        size: NSSize = defaultSize,
-        draw: @escaping (NSColor) -> Void
+        size: NSSize = defaultSize
     ) -> NSImage {
-        let tintColor: NSColor = isActive ? StudioPaletteManager.shared.activeNSAccentColor : .labelColor
+        let pointSize = 14.0 * size.height / 18.0
+        var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+        if isActive {
+            config = config.applying(
+                NSImage.SymbolConfiguration(paletteColors: [StudioPaletteManager.shared.activeNSAccentColor])
+            )
+        }
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        else {
+            let fallback = NSImage(size: size)
+            fallback.isTemplate = !isActive
+            return fallback
+        }
         let image = NSImage(size: size, flipped: false) { rect in
-            NSGraphicsContext.current?.shouldAntialias = true
-            NSGraphicsContext.current?.imageInterpolation = .high
-            NSGraphicsContext.saveGraphicsState()
-            let scaleX = rect.width / 18.0
-            let scaleY = rect.height / 18.0
-            if abs(scaleX - 1.0) > 0.001 || abs(scaleY - 1.0) > 0.001 {
-                let transform = NSAffineTransform()
-                transform.scaleX(by: scaleX, yBy: scaleY)
-                transform.concat()
-            }
-            draw(tintColor)
-            NSGraphicsContext.restoreGraphicsState()
+            let symbolSize = symbol.size
+            let scale = min(
+                1.0,
+                rect.width / max(symbolSize.width, 1),
+                rect.height / max(symbolSize.height, 1)
+            )
+            let drawSize = NSSize(width: symbolSize.width * scale, height: symbolSize.height * scale)
+            let drawRect = NSRect(
+                x: rect.midX - drawSize.width * 0.5,
+                y: rect.midY - drawSize.height * 0.5,
+                width: drawSize.width,
+                height: drawSize.height
+            )
+            symbol.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
             return true
         }
         image.isTemplate = !isActive
@@ -74,233 +88,67 @@ enum WorkspaceCenterIcons {
     }
     
     
-    private static func strokePath(_ path: NSBezierPath, color: NSColor, width: CGFloat = strokeWidth) {
-        path.lineWidth = width
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        color.setStroke()
-        path.stroke()
-    }
-    
-    
-    /// Precision vector icon for 编辑 / 只读 (`pen-on-frame` vs sculpted `padlock`).
+    /// SF Symbol icon for 编辑 / 只读 (`pencil` vs `lock.fill`).
     @MainActor
     static func editableIcon(isEditable: Bool, size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: !isEditable, size: size) { color in
-            if isEditable {
-                let frame = NSBezierPath()
-                frame.move(to: NSPoint(x: 9.0, y: 14.5))
-                frame.line(to: NSPoint(x: 4.5, y: 14.5))
-                frame.curve(to: NSPoint(x: 3.0, y: 13.0), controlPoint1: NSPoint(x: 3.6, y: 14.5), controlPoint2: NSPoint(x: 3.0, y: 13.9))
-                frame.line(to: NSPoint(x: 3.0, y: 4.5))
-                frame.curve(to: NSPoint(x: 4.5, y: 3.0), controlPoint1: NSPoint(x: 3.0, y: 3.6), controlPoint2: NSPoint(x: 3.6, y: 3.0))
-                frame.line(to: NSPoint(x: 13.0, y: 3.0))
-                frame.curve(to: NSPoint(x: 14.5, y: 4.5), controlPoint1: NSPoint(x: 13.9, y: 3.0), controlPoint2: NSPoint(x: 14.5, y: 3.6))
-                frame.line(to: NSPoint(x: 14.5, y: 9.0))
-                self.strokePath(frame, color: color)
-                
-                let pen = NSBezierPath()
-                pen.move(to: NSPoint(x: 7.5, y: 7.5))
-                pen.line(to: NSPoint(x: 14.8, y: 14.8))
-                self.strokePath(pen, color: color)
-            } else {
-                let body = NSBezierPath(roundedRect: NSRect(x: 4.0, y: 2.75, width: 10.0, height: 7.25), xRadius: 2.0, yRadius: 2.0)
-                self.strokePath(body, color: color)
-                
-                let shackle = NSBezierPath()
-                shackle.move(to: NSPoint(x: 6.0, y: 10.0))
-                shackle.line(to: NSPoint(x: 6.0, y: 12.6))
-                shackle.curve(to: NSPoint(x: 12.0, y: 12.6), controlPoint1: NSPoint(x: 6.0, y: 15.6), controlPoint2: NSPoint(x: 12.0, y: 15.6))
-                shackle.line(to: NSPoint(x: 12.0, y: 10.0))
-                self.strokePath(shackle, color: color)
-            }
+        if isEditable {
+            self.systemGlyphIcon("pencil", isActive: false, size: size)
+        } else {
+            self.systemGlyphIcon("lock.fill", isActive: true, size: size)
         }
     }
     
     
-    /// Tesla-inspired telemetry matrix icon for 数据看板 (rounded frame with 3 ascending bars & trend arc).
+    /// SF Symbol icon for 看板 (`chart.bar` / `chart.bar.fill`).
     @MainActor
     static func analyticsDashboardIcon(isActive: Bool, size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: isActive, size: size) { color in
-            let frame = NSBezierPath(roundedRect: NSRect(x: 2.25, y: 2.75, width: 13.5, height: 12.5), xRadius: 2.8, yRadius: 2.8)
-            self.strokePath(frame, color: color)
-            
-            let bars = NSBezierPath()
-            bars.move(to: NSPoint(x: 5.5, y: 5.25))
-            bars.line(to: NSPoint(x: 5.5, y: 8.5))
-            bars.move(to: NSPoint(x: 9.0, y: 5.25))
-            bars.line(to: NSPoint(x: 9.0, y: 11.75))
-            bars.move(to: NSPoint(x: 12.5, y: 5.25))
-            bars.line(to: NSPoint(x: 12.5, y: 10.0))
-            self.strokePath(bars, color: color, width: 1.65)
-            
-            let spark = NSBezierPath()
-            spark.move(to: NSPoint(x: 5.0, y: 11.4))
-            spark.line(to: NSPoint(x: 9.0, y: 13.3))
-            spark.line(to: NSPoint(x: 13.0, y: 12.1))
-            self.strokePath(spark, color: color.withAlphaComponent(0.75), width: 1.15)
-        }
+        self.systemGlyphIcon(isActive ? "chart.bar.fill" : "chart.bar", isActive: isActive, size: size)
     }
     
     
-    /// Crisp geometric sun-burst dial (light) / sculpted crescent (dark) for 外观.
+    /// SF Symbol icon for 外观 (`sun.max` / `moon`).
     @MainActor
     static func appearanceModeIcon(isDark: Bool, size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: false, size: size) { color in
-            if isDark {
-                let moon = NSBezierPath()
-                moon.move(to: NSPoint(x: 10.8, y: 14.6))
-                moon.curve(to: NSPoint(x: 4.1, y: 8.9), controlPoint1: NSPoint(x: 6.6, y: 14.3), controlPoint2: NSPoint(x: 4.0, y: 11.8))
-                moon.curve(to: NSPoint(x: 14.3, y: 6.4), controlPoint1: NSPoint(x: 4.3, y: 4.5), controlPoint2: NSPoint(x: 10.6, y: 2.2))
-                moon.curve(to: NSPoint(x: 10.8, y: 14.6), controlPoint1: NSPoint(x: 10.6, y: 7.4), controlPoint2: NSPoint(x: 9.2, y: 11.2))
-                moon.close()
-                self.strokePath(moon, color: color)
-            } else {
-                let core = NSBezierPath(ovalIn: NSRect(x: 5.75, y: 5.75, width: 6.5, height: 6.5))
-                self.strokePath(core, color: color)
-                let rays = NSBezierPath()
-                let center = NSPoint(x: 9.0, y: 9.0)
-                for idx in 0..<8 {
-                    let angle = CGFloat(idx) * (.pi / 4.0)
-                    let inner = NSPoint(x: center.x + cos(angle) * 5.1, y: center.y + sin(angle) * 5.1)
-                    let outer = NSPoint(x: center.x + cos(angle) * 6.6, y: center.y + sin(angle) * 6.6)
-                    rays.move(to: inner)
-                    rays.line(to: outer)
-                }
-                self.strokePath(rays, color: color, width: 1.35)
-            }
-        }
+        self.systemGlyphIcon(isDark ? "moon" : "sun.max", isActive: false, size: size)
     }
     
     
-    /// Clean folio calendar icon for 周报中心 (top rail, twin binding pins, check stroke & summary bar).
+    /// SF Symbol icon for 周报 (`calendar` / `calendar.badge.checkmark`).
     @MainActor
     static func weeklyReportIcon(isActive: Bool, size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: isActive, size: size) { color in
-            let frame = NSBezierPath(roundedRect: NSRect(x: 2.75, y: 2.5, width: 12.5, height: 11.75), xRadius: 2.6, yRadius: 2.6)
-            self.strokePath(frame, color: color)
-            
-            let pins = NSBezierPath()
-            pins.move(to: NSPoint(x: 6.25, y: 13.5))
-            pins.line(to: NSPoint(x: 6.25, y: 15.6))
-            pins.move(to: NSPoint(x: 11.75, y: 13.5))
-            pins.line(to: NSPoint(x: 11.75, y: 15.6))
-            pins.move(to: NSPoint(x: 3.0, y: 11.2))
-            pins.line(to: NSPoint(x: 15.0, y: 11.2))
-            self.strokePath(pins, color: color, width: 1.35)
-            
-            let check = NSBezierPath()
-            check.move(to: NSPoint(x: 5.5, y: 7.4))
-            check.line(to: NSPoint(x: 7.2, y: 5.7))
-            check.line(to: NSPoint(x: 10.2, y: 8.7))
-            self.strokePath(check, color: color, width: 1.45)
-            
-            let line = NSBezierPath()
-            line.move(to: NSPoint(x: 11.6, y: 6.8))
-            line.line(to: NSPoint(x: 13.1, y: 6.8))
-            self.strokePath(line, color: color, width: 1.45)
-        }
+        self.systemGlyphIcon(
+            isActive ? "calendar.badge.checkmark" : "calendar",
+            isActive: isActive,
+            size: size
+        )
     }
     
     
-    /// Architectural dual-sheet vault icon for 文档中心.
+    /// SF Symbol icon for 文档 (`doc.on.doc` / `doc.on.doc.fill`).
     @MainActor
     static func documentCenterIcon(isActive: Bool, size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: isActive, size: size) { color in
-            let back = NSBezierPath()
-            back.move(to: NSPoint(x: 6.2, y: 14.5))
-            back.line(to: NSPoint(x: 6.2, y: 15.0))
-            back.curve(to: NSPoint(x: 7.7, y: 16.2), controlPoint1: NSPoint(x: 6.2, y: 15.8), controlPoint2: NSPoint(x: 6.8, y: 16.2))
-            back.line(to: NSPoint(x: 13.6, y: 16.2))
-            back.curve(to: NSPoint(x: 15.1, y: 14.7), controlPoint1: NSPoint(x: 14.5, y: 16.2), controlPoint2: NSPoint(x: 15.1, y: 15.6))
-            back.line(to: NSPoint(x: 15.1, y: 6.5))
-            back.curve(to: NSPoint(x: 13.8, y: 5.1), controlPoint1: NSPoint(x: 15.1, y: 5.7), controlPoint2: NSPoint(x: 14.5, y: 5.1))
-            self.strokePath(back, color: color.withAlphaComponent(0.7), width: 1.3)
-            
-            let front = NSBezierPath(roundedRect: NSRect(x: 3.0, y: 2.25, width: 9.75, height: 11.75), xRadius: 2.2, yRadius: 2.2)
-            self.strokePath(front, color: color)
-            
-            let lines = NSBezierPath()
-            lines.move(to: NSPoint(x: 5.3, y: 9.8))
-            lines.line(to: NSPoint(x: 10.4, y: 9.8))
-            lines.move(to: NSPoint(x: 5.3, y: 7.2))
-            lines.line(to: NSPoint(x: 9.2, y: 7.2))
-            self.strokePath(lines, color: color, width: 1.35)
-        }
+        self.systemGlyphIcon(isActive ? "doc.on.doc.fill" : "doc.on.doc", isActive: isActive, size: size)
     }
     
     
-    /// Machined terminal bezel icon for 终端 (`>` prompt + `_` cursor).
+    /// SF Symbol icon for 终端 (`apple.terminal`).
     @MainActor
     static func terminalIcon(size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: false, size: size) { color in
-            let bezel = NSBezierPath(roundedRect: NSRect(x: 2.0, y: 3.25, width: 14.0, height: 11.5), xRadius: 2.6, yRadius: 2.6)
-            self.strokePath(bezel, color: color)
-            
-            let glyph = NSBezierPath()
-            glyph.move(to: NSPoint(x: 5.2, y: 11.0))
-            glyph.line(to: NSPoint(x: 7.9, y: 9.0))
-            glyph.line(to: NSPoint(x: 5.2, y: 7.0))
-            glyph.move(to: NSPoint(x: 9.4, y: 7.0))
-            glyph.line(to: NSPoint(x: 12.6, y: 7.0))
-            self.strokePath(glyph, color: color, width: 1.45)
-        }
+        self.systemGlyphIcon("apple.terminal", size: size)
     }
     
     
-    @MainActor
-    private static func systemGlyphIcon(_ name: String, size: NSSize = defaultSize) -> NSImage {
-        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
-        else {
-            return NSImage(size: size)
-        }
-        let image = NSImage(size: size, flipped: false) { rect in
-            let insetRect = rect.insetBy(dx: 1.5, dy: 1.5)
-            let symbolSize = symbol.size
-            let scale = min(insetRect.width / max(symbolSize.width, 1), insetRect.height / max(symbolSize.height, 1))
-            let drawSize = NSSize(width: symbolSize.width * scale, height: symbolSize.height * scale)
-            let drawRect = NSRect(
-                x: insetRect.midX - drawSize.width * 0.5,
-                y: insetRect.midY - drawSize.height * 0.5,
-                width: drawSize.width,
-                height: drawSize.height
-            )
-            symbol.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-    
-    
-    /// SF Symbol gear icon for 设置.
+    /// SF Symbol gear icon for 设置 (`gearshape`).
     @MainActor
     static func settingsIcon(size: NSSize = defaultSize) -> NSImage {
         self.systemGlyphIcon("gearshape", size: size)
     }
     
     
-    /// Geometric precision typography / display control icon.
+    /// SF Symbol icon for 显示选项 / 字号 (`textformat.size`).
     @MainActor
     static func displayOptionsIcon(size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: false, size: size) { color in
-            let tracks = NSBezierPath()
-            tracks.move(to: NSPoint(x: 2.5, y: 12.2))
-            tracks.line(to: NSPoint(x: 15.5, y: 12.2))
-            tracks.move(to: NSPoint(x: 2.5, y: 5.8))
-            tracks.line(to: NSPoint(x: 15.5, y: 5.8))
-            self.strokePath(tracks, color: color, width: 1.35)
-            
-            let topKnob = NSBezierPath(ovalIn: NSRect(x: 9.8, y: 10.4, width: 3.6, height: 3.6))
-            color.setFill()
-            topKnob.fill()
-            
-            let bottomKnob = NSBezierPath(ovalIn: NSRect(x: 4.6, y: 4.0, width: 3.6, height: 3.6))
-            color.setFill()
-            bottomKnob.fill()
-        }
+        self.systemGlyphIcon("textformat.size", size: size)
     }
 }
 

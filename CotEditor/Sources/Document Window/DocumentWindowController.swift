@@ -1298,7 +1298,7 @@ extension DocumentWindowController: NSToolbarDelegate {
                 )
                 let scrubberItem = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier(itemIdentifier.rawValue + ".control"))
                 scrubberItem.label = AppLanguage.text("字号", en: "Text Size")
-                scrubberItem.toolTip = AppLanguage.text("拖动调节字体大小，双击重置 100%", en: "Drag to scale text, double-click to reset")
+                scrubberItem.toolTip = AppLanguage.text("调节字号", en: "Adjust text size")
                 scrubberItem.view = scrubberView
                 
                 let group = NSToolbarItemGroup(itemIdentifier: itemIdentifier)
@@ -2085,14 +2085,14 @@ private final class PlayfulTextScaleScrubberHostView: NSView {
                 onScaleChange: onScaleChange
             )
         )
-        super.init(frame: NSRect(x: 0, y: 0, width: 150, height: 28))
+        super.init(frame: NSRect(x: 0, y: 0, width: 160, height: 28))
         
         self.translatesAutoresizingMaskIntoConstraints = false
         self.hostingView.translatesAutoresizingMaskIntoConstraints = false
         self.addSubview(self.hostingView)
         
         NSLayoutConstraint.activate([
-            self.widthAnchor.constraint(equalToConstant: 150),
+            self.widthAnchor.constraint(equalToConstant: 160),
             self.heightAnchor.constraint(equalToConstant: 28),
             self.hostingView.leadingAnchor.constraint(equalTo: self.leadingAnchor),
             self.hostingView.trailingAnchor.constraint(equalTo: self.trailingAnchor),
@@ -2104,19 +2104,19 @@ private final class PlayfulTextScaleScrubberHostView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     
-    override var intrinsicContentSize: NSSize { NSSize(width: 150, height: 28) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 160, height: 28) }
 }
 
 
 private struct PlayfulTextScaleScrubberView: View {
     
     @State private var scale: Double
-    @State private var isDragging = false
     @State private var snappedToBaseline = false
-    @Environment(\.colorScheme) private var colorScheme
     
     let scaleProvider: () -> Double
     let onScaleChange: (Double) -> Void
+    
+    private static let detents: [Double] = [0.6, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
     
     init(
         initialScale: Double,
@@ -2129,56 +2129,100 @@ private struct PlayfulTextScaleScrubberView: View {
     }
     
     var body: some View {
-        let fraction = Self.fraction(forScale: self.scale)
         let pct = Int(round(self.scale * 100))
-        
-        HStack(spacing: 7) {
-            Text("A")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            
-            TextScaleScrubberTrack(
-                fraction: fraction,
-                isDragging: self.isDragging,
-                isDark: self.colorScheme == .dark,
-                onScrub: { rawT in
-                    self.isDragging = true
-                    var nextScale = Self.scale(forFraction: rawT)
-                    if abs(nextScale - 1.0) < 0.035 {
-                        nextScale = 1.0
-                        if !self.snappedToBaseline {
-                            self.snappedToBaseline = true
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                        }
-                    } else {
-                        self.snappedToBaseline = false
+        let fractionBinding = Binding<Double>(
+            get: { Self.fraction(forScale: self.scale) },
+            set: { rawT in
+                var nextScale = Self.scale(forFraction: rawT)
+                if abs(nextScale - 1.0) < 0.035 {
+                    nextScale = 1.0
+                    if !self.snappedToBaseline {
+                        self.snappedToBaseline = true
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     }
-                    self.scale = nextScale
-                    self.onScaleChange(nextScale)
-                },
-                onEndScrub: {
-                    self.isDragging = false
+                } else {
                     self.snappedToBaseline = false
-                },
-                onReset: {
-                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                        self.scale = 1.0
-                    }
-                    self.onScaleChange(1.0)
                 }
-            )
+                self.scale = nextScale
+                self.onScaleChange(nextScale)
+            }
+        )
+        
+        HStack(spacing: 4) {
+            Button {
+                self.step(-1)
+            } label: {
+                Image(systemName: "textformat.size.smaller")
+                    .font(.system(size: 12, weight: .regular))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help(AppLanguage.text("缩小", en: "Smaller"))
+            .disabled(self.scale <= 0.6)
             
-            Text("A")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
+            Slider(value: fractionBinding, in: 0...1, onEditingChanged: { editing in
+                if !editing {
+                    self.snappedToBaseline = false
+                }
+            })
+            .controlSize(.small)
+            .frame(width: 96)
+            .labelsHidden()
+            .accessibilityLabel(AppLanguage.text("字号", en: "Text Size"))
+            .accessibilityValue("\(pct)%")
+            
+            Button {
+                self.step(1)
+            } label: {
+                Image(systemName: "textformat.size.larger")
+                    .font(.system(size: 15, weight: .regular))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help(AppLanguage.text("放大", en: "Larger"))
+            .disabled(self.scale >= 3.0)
         }
-        .help("\(pct)%")
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .frame(height: 28)
+        .help("\(pct)%")
+        .accessibilityElement(children: .contain)
+        .contextMenu {
+            Button(AppLanguage.text("实际大小 (100%)", en: "Actual Size (100%)")) {
+                self.reset()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: DocumentViewController.focusedDocumentDidChangeNotification)) { _ in
             self.scale = min(max(self.scaleProvider(), 0.6), 3.0)
         }
+    }
+    
+    
+    private func step(_ dir: Int) {
+        let next: Double = if dir < 0 {
+            Self.detents.last { $0 < self.scale - 0.001 } ?? 0.6
+        } else {
+            Self.detents.first { $0 > self.scale + 0.001 } ?? 3.0
+        }
+        if abs(next - 1.0) < 0.001 {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        }
+        withAnimation(.snappy(duration: 0.18)) {
+            self.scale = next
+        }
+        self.onScaleChange(next)
+    }
+    
+    
+    private func reset() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        withAnimation(.snappy(duration: 0.18)) {
+            self.scale = 1.0
+        }
+        self.onScaleChange(1.0)
     }
     
     /// Piecewise mapping so `100%` sits at 40% of the track with fine control across `60%–100%` and `100%–300%`.
@@ -2196,71 +2240,5 @@ private struct PlayfulTextScaleScrubberView: View {
             return 0.6 + (t / 0.4) * 0.4
         }
         return 1.0 + ((t - 0.4) / 0.6) * 2.0
-    }
-}
-
-
-private struct TextScaleScrubberTrack: View {
-    
-    let fraction: Double
-    let isDragging: Bool
-    let isDark: Bool
-    let onScrub: (Double) -> Void
-    let onEndScrub: () -> Void
-    let onReset: () -> Void
-    
-    var body: some View {
-        let baseTrackColor = Color.primary.opacity(self.isDark ? 0.16 : 0.12)
-        let fillColor: Color = self.isDragging
-            ? Color.accentColor
-            : Color.primary.opacity(self.isDark ? 0.45 : 0.35)
-        let notchColor = Color.primary.opacity(self.isDark ? 0.28 : 0.22)
-        
-        GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            let midY = geo.size.height * 0.5
-            let knobX = min(max(7, width * self.fraction), width - 7)
-            
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(baseTrackColor)
-                    .frame(height: 3)
-                
-                Capsule()
-                    .fill(fillColor)
-                    .frame(width: max(3, width * self.fraction), height: 3)
-                
-                Capsule()
-                    .fill(notchColor)
-                    .frame(width: 1, height: 7)
-                    .position(x: width * 0.4, y: midY)
-                
-                Circle()
-                    .fill(Color.white)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5)
-                    )
-                    .shadow(color: .black.opacity(0.16), radius: 1.5, y: 0.5)
-                    .frame(width: 14, height: 14)
-                    .position(x: knobX, y: midY)
-            }
-            .frame(height: geo.size.height)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        let rawT = min(max(value.location.x / width, 0), 1)
-                        self.onScrub(rawT)
-                    }
-                    .onEnded { _ in
-                        self.onEndScrub()
-                    }
-            )
-            .onTapGesture(count: 2) {
-                self.onReset()
-            }
-        }
-        .frame(width: 84, height: 20)
     }
 }
