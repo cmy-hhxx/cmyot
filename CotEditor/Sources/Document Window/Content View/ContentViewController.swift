@@ -248,25 +248,37 @@ enum WorkspaceCenterIcons {
     }
     
     
-    /// Precision 6-tooth dial ring icon for 设置.
+    @MainActor
+    private static func systemGlyphIcon(_ name: String, size: NSSize = defaultSize) -> NSImage {
+        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        else {
+            return NSImage(size: size)
+        }
+        let image = NSImage(size: size, flipped: false) { rect in
+            let insetRect = rect.insetBy(dx: 1.5, dy: 1.5)
+            let symbolSize = symbol.size
+            let scale = min(insetRect.width / max(symbolSize.width, 1), insetRect.height / max(symbolSize.height, 1))
+            let drawSize = NSSize(width: symbolSize.width * scale, height: symbolSize.height * scale)
+            let drawRect = NSRect(
+                x: insetRect.midX - drawSize.width * 0.5,
+                y: insetRect.midY - drawSize.height * 0.5,
+                width: drawSize.width,
+                height: drawSize.height
+            )
+            symbol.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+    
+    
+    /// SF Symbol gear icon for 设置.
     @MainActor
     static func settingsIcon(size: NSSize = defaultSize) -> NSImage {
-        self.precisionVectorIcon(isActive: false, size: size) { color in
-            let center = NSPoint(x: 9.0, y: 9.0)
-            let outerRing = NSBezierPath(ovalIn: NSRect(x: 4.1, y: 4.1, width: 9.8, height: 9.8))
-            self.strokePath(outerRing, color: color, width: 1.4)
-            
-            let bore = NSBezierPath(ovalIn: NSRect(x: 7.1, y: 7.1, width: 3.8, height: 3.8))
-            self.strokePath(bore, color: color, width: 1.35)
-            
-            let teeth = NSBezierPath()
-            for idx in 0..<6 {
-                let angle = CGFloat(idx) * (.pi / 3.0) + (.pi / 6.0)
-                teeth.move(to: NSPoint(x: center.x + cos(angle) * 5.0, y: center.y + sin(angle) * 5.0))
-                teeth.line(to: NSPoint(x: center.x + cos(angle) * 6.75, y: center.y + sin(angle) * 6.75))
-            }
-            self.strokePath(teeth, color: color, width: 1.75)
-        }
+        self.systemGlyphIcon("gearshape", size: size)
     }
     
     
