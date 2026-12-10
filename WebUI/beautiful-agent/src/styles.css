@@ -1240,3 +1240,8 @@ a:hover .animated-underline::after {
 .bf-scroll-pill:hover {
   background: var(--hover);
 }
+
+.bui-msg-turn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}

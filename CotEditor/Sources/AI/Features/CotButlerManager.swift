@@ -2968,20 +2968,36 @@ final class CotButlerManager {
     }
     
     
+    private static let metadataDecoder = JSONDecoder()
+    private static var metadataCache: [String: ButlerMessageMetadata] = [:]
+    
+    
     static func decodeMetadata(from json: String) -> ButlerMessageMetadata {
         let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
+        guard !trimmed.isEmpty else {
             return ButlerMessageMetadata()
         }
+        if let cached = Self.metadataCache[trimmed] {
+            return cached
+        }
+        guard let data = trimmed.data(using: .utf8) else {
+            return ButlerMessageMetadata()
+        }
+        let result: ButlerMessageMetadata
         if trimmed.hasPrefix("{"),
-           let decoded = try? JSONDecoder().decode(ButlerMessageMetadata.self, from: data)
+           let decoded = try? Self.metadataDecoder.decode(ButlerMessageMetadata.self, from: data)
         {
-            return decoded
+            result = decoded
+        } else if let receipts = try? Self.metadataDecoder.decode([AppliedActionReceipt].self, from: data) {
+            result = ButlerMessageMetadata(receipts: receipts)
+        } else {
+            result = ButlerMessageMetadata()
         }
-        if let receipts = try? JSONDecoder().decode([AppliedActionReceipt].self, from: data) {
-            return ButlerMessageMetadata(receipts: receipts)
+        if Self.metadataCache.count >= 512 {
+            Self.metadataCache.removeAll(keepingCapacity: true)
         }
-        return ButlerMessageMetadata()
+        Self.metadataCache[trimmed] = result
+        return result
     }
     
     

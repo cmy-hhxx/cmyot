@@ -3013,5 +3013,93 @@ extension ProactiveDispatchTests {
         #expect(displayIcon.isTemplate)
         #expect(displayIcon.size.width == 18)
         #expect(displayIcon.size.height == 18)
+        #expect(webHTML.contains("bui-msg-turn"))
+    }
+
+
+    @Test func performanceQueriesMetadataCacheAndPrecisionVectorIconsWorkCorrectly() throws {
+        let fixture = try self.makeDelegationFixture("perf")
+        defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        let db = fixture.db
+
+        let now = Date()
+        db.replaceMeetingRoomMessagePayloads(
+            sessionID: "room-perf",
+            entries: [
+                (id: "m1", json: "{\"id\":\"m1\",\"text\":\"first\"}", createdAtMs: 1_000),
+                (id: "m2", json: "{\"id\":\"m2\",\"text\":\"latest\"}", createdAtMs: 2_000),
+            ]
+        )
+        #expect(db.fetchLastMeetingRoomMessagePayload(sessionID: "room-perf") == "{\"id\":\"m2\",\"text\":\"latest\"}")
+        #expect(db.fetchLastMeetingRoomMessagePayload(sessionID: "missing-room") == nil)
+
+        db.upsertAutonomousTask(CotLocalDatabase.AutonomousTaskRow(
+            id: "t-old",
+            botID: AIBotID.butler.rawValue,
+            missionKey: "m",
+            title: "old",
+            detail: "",
+            deliverableType: "",
+            deliverableID: "",
+            deliverableTitle: "",
+            status: "completed",
+            createdAt: now.addingTimeInterval(-14 * 24 * 3600)
+        ))
+        db.upsertAutonomousTask(CotLocalDatabase.AutonomousTaskRow(
+            id: "t-recent",
+            botID: AIBotID.butler.rawValue,
+            missionKey: "m",
+            title: "recent",
+            detail: "",
+            deliverableType: "",
+            deliverableID: "",
+            deliverableTitle: "",
+            status: "completed",
+            createdAt: now.addingTimeInterval(-3600)
+        ))
+        db.upsertAutonomousTask(CotLocalDatabase.AutonomousTaskRow(
+            id: "t-failed",
+            botID: AIBotID.butler.rawValue,
+            missionKey: "m",
+            title: "failed",
+            detail: "",
+            deliverableType: "",
+            deliverableID: "",
+            deliverableTitle: "",
+            status: "failed",
+            createdAt: now.addingTimeInterval(-1800)
+        ))
+        #expect(db.countCompletedAutonomousTasks(since: now.addingTimeInterval(-7 * 24 * 3600)) == 1)
+
+        let rawMeta = CotButlerManager.encodeMetadata(ButlerMessageMetadata(
+            receipts: [AppliedActionReceipt(symbolName: "doc.text", summary: "ok")],
+            delegationTaskID: "task-cache-1"
+        ))
+        let firstDecode = CotButlerManager.decodeMetadata(from: rawMeta)
+        let secondDecode = CotButlerManager.decodeMetadata(from: rawMeta)
+        #expect(firstDecode == secondDecode)
+        #expect(firstDecode.delegationTaskID == "task-cache-1")
+
+        let templateIcons = [
+            WorkspaceCenterIcons.documentCenterIcon(isActive: false),
+            WorkspaceCenterIcons.weeklyReportIcon(isActive: false),
+            WorkspaceCenterIcons.analyticsDashboardIcon(isActive: false),
+            WorkspaceCenterIcons.terminalIcon(),
+            WorkspaceCenterIcons.settingsIcon(),
+            WorkspaceCenterIcons.displayOptionsIcon(),
+        ]
+        for icon in templateIcons {
+            #expect(icon.isTemplate)
+            #expect(icon.size == NSSize(width: 18, height: 18))
+        }
+        let activeIcons = [
+            WorkspaceCenterIcons.documentCenterIcon(isActive: true),
+            WorkspaceCenterIcons.weeklyReportIcon(isActive: true),
+            WorkspaceCenterIcons.analyticsDashboardIcon(isActive: true),
+        ]
+        for icon in activeIcons {
+            #expect(!icon.isTemplate)
+            #expect(icon.size == NSSize(width: 18, height: 18))
+        }
     }
 }

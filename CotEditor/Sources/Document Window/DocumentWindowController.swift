@@ -768,7 +768,7 @@ private extension NSViewController {
 
 private extension NSToolbar.Identifier {
     
-    static let document = Self("Document.personal.15")
+    static let document = Self("Document.personal.16")
     static let directoryDocument = Self("DirectoryDocument.v2")
 }
 
@@ -778,6 +778,8 @@ private extension NSToolbarItem.Identifier {
     private static let prefix = "com.coteditor.CotEditor.ToolbarItem."
     
     static let syntax = Self(Self.prefix + "syntaxStyle")
+    static let workspaceDock = Self(Self.prefix + "workspaceDock")
+    static let textScaleScrubber = Self(Self.prefix + "textScaleScrubber")
     static let displayOptions = Self(Self.prefix + "displayOptions")
     static let analyticsDashboard = Self(Self.prefix + "analyticsDashboard")
     static let appearanceMode = Self(Self.prefix + "appearanceMode")
@@ -839,10 +841,9 @@ extension DocumentWindowController: NSToolbarDelegate {
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
         
         Set(self.directoryIdentifiers).union([
-            .documentCenter,
-            .weeklyReportCenter,
-            .analyticsDashboard,
-            .displayOptions,
+            .workspaceDock,
+            .textScaleScrubber,
+            .appearanceMode,
             .terminal,
             .settings,
             .flexibleSpace,
@@ -856,13 +857,12 @@ extension DocumentWindowController: NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         
         self.directoryIdentifiers + [
-            .documentCenter,
-            .weeklyReportCenter,
-            .analyticsDashboard,
+            .workspaceDock,
             .space,
             .syntax,
-            .displayOptions,
+            .textScaleScrubber,
             .space,
+            .appearanceMode,
             .terminal,
             .settings,
             .flexibleSpace,
@@ -876,10 +876,12 @@ extension DocumentWindowController: NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         
         var identifiers = self.directoryIdentifiers + [
+            .workspaceDock,
             .documentCenter,
             .weeklyReportCenter,
             .analyticsDashboard,
             .syntax,
+            .textScaleScrubber,
             .displayOptions,
             .editable,
             .appearanceMode,
@@ -910,10 +912,10 @@ extension DocumentWindowController: NSToolbarDelegate {
                 item.autovalidates = true
                 return item
                 
-            case .syntax, .displayOptions, .textScale:
+            case .syntax, .displayOptions, .textScale, .textScaleScrubber:
                 return self.textFormatControlsToolbarItem(for: itemIdentifier, willBeInsertedIntoToolbar: flag)
                 
-            case .analyticsDashboard, .butlerBot, .pinnedTodos, .userProfile, .appearanceMode, .weeklyReportCenter, .documentCenter, .settings, .terminal:
+            case .workspaceDock, .analyticsDashboard, .butlerBot, .pinnedTodos, .userProfile, .appearanceMode, .weeklyReportCenter, .documentCenter, .settings, .terminal:
                 return self.workspaceCenterToolbarItem(for: itemIdentifier)
                 
             case .textSize, .writingDirection, .textOrientation, .indent:
@@ -1113,6 +1115,26 @@ extension DocumentWindowController: NSToolbarDelegate {
     private func workspaceCenterToolbarItem(for itemIdentifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
         
         switch itemIdentifier {
+            case .workspaceDock:
+                let dockView = ToolbarWorkspaceDockHostView(
+                    initialCenter: self.workspaceContentViewController?.activeCenter,
+                    onToggleCenter: { [weak self] kind in
+                        guard let workspaceVC = self?.workspaceContentViewController else { return }
+                        switch kind {
+                            case .documents: workspaceVC.toggleDocumentCenter(nil)
+                            case .weeklyReports: workspaceVC.toggleWeeklyReportCenter(nil)
+                            case .dashboard: workspaceVC.toggleAnalyticsDashboard(nil)
+                        }
+                    }
+                )
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.label = AppLanguage.text("工作区", en: "Workspace")
+                item.toolTip = AppLanguage.text("切换文档、周报或数据看板", en: "Switch Documents, Weekly Reports or Dashboard")
+                item.view = dockView
+                item.isNavigational = true
+                item.visibilityPriority = .high
+                return item
+                
             case .analyticsDashboard:
                 let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
                 item.isBordered = true
@@ -1263,6 +1285,23 @@ extension DocumentWindowController: NSToolbarDelegate {
                 if flag {
                     self.displayOptionsToolbarItem = item
                 }
+                return item
+                
+            case .textScaleScrubber:
+                let scrubberView = PlayfulTextScaleScrubberHostView(
+                    scaleProvider: { [weak self] in
+                        Double(self?.documentViewController?.focusedTextView?.scale ?? 1.0)
+                    },
+                    onScaleChange: { [weak self] newScale in
+                        self?.documentViewController?.focusedTextView?.setScaleKeepingVisibleArea(CGFloat(newScale))
+                    }
+                )
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.label = AppLanguage.text("字号", en: "Text Size")
+                item.toolTip = AppLanguage.text("拖动调节字体大小，双击重置 100%", en: "Drag to scale text, double-click to reset")
+                item.view = scrubberView
+                item.isNavigational = true
+                item.visibilityPriority = .high
                 return item
                 
             case .textScale:
@@ -1859,5 +1898,356 @@ private struct ToolbarDisplayOptionsPopoverView: View {
         }
         .padding(14)
         .frame(width: 248)
+    }
+}
+
+
+// MARK: - Apple × Tesla Workspace Dock & Tactile Text-Scale Scrubber
+
+@MainActor
+private final class ToolbarWorkspaceDockHostView: NSView {
+    
+    private let hostingView: NSHostingView<ToolbarWorkspaceDockView>
+    private var widthConstraint: NSLayoutConstraint?
+    
+    init(initialCenter: WorkspaceCenterKind?, onToggleCenter: @escaping (WorkspaceCenterKind) -> Void) {
+        self.hostingView = NSHostingView(
+            rootView: ToolbarWorkspaceDockView(
+                initialCenter: initialCenter,
+                onToggleCenter: onToggleCenter,
+                onWidthChange: { _ in }
+            )
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: 204, height: 28))
+        
+        self.hostingView.rootView = ToolbarWorkspaceDockView(
+            initialCenter: initialCenter,
+            onToggleCenter: onToggleCenter,
+            onWidthChange: { [weak self] width in
+                self?.updateContainerWidth(width)
+            }
+        )
+        self.translatesAutoresizingMaskIntoConstraints = false
+        self.hostingView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.hostingView)
+        
+        let wc = self.widthAnchor.constraint(equalToConstant: 204)
+        self.widthConstraint = wc
+        NSLayoutConstraint.activate([
+            wc,
+            self.heightAnchor.constraint(equalToConstant: 28),
+            self.hostingView.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            self.hostingView.trailingAnchor.constraint(equalTo: self.trailingAnchor),
+            self.hostingView.topAnchor.constraint(equalTo: self.topAnchor),
+            self.hostingView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+        ])
+    }
+    
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: self.widthConstraint?.constant ?? 204, height: 28)
+    }
+    
+    private func updateContainerWidth(_ width: CGFloat) {
+        let clamped = max(172, min(260, ceil(width)))
+        guard abs((self.widthConstraint?.constant ?? 0) - clamped) > 0.5 else { return }
+        self.widthConstraint?.constant = clamped
+        self.invalidateIntrinsicContentSize()
+    }
+}
+
+
+private struct ToolbarWorkspaceDockView: View {
+    
+    private struct DockSegment: Identifiable {
+        let kind: WorkspaceCenterKind
+        let title: String
+        let icon: (Bool) -> NSImage
+        var id: WorkspaceCenterKind { self.kind }
+    }
+    
+    @State private var activeCenter: WorkspaceCenterKind?
+    @State private var hoveredKind: WorkspaceCenterKind?
+    @Namespace private var pillNamespace
+    @Environment(\.colorScheme) private var colorScheme
+    
+    let onToggleCenter: (WorkspaceCenterKind) -> Void
+    let onWidthChange: (CGFloat) -> Void
+    
+    private static let segments: [DockSegment] = [
+        DockSegment(
+            kind: .documents,
+            title: AppLanguage.text("文档", en: "Docs"),
+            icon: { WorkspaceCenterIcons.documentCenterIcon(isActive: $0, size: NSSize(width: 15, height: 15)) }
+        ),
+        DockSegment(
+            kind: .weeklyReports,
+            title: AppLanguage.text("周报", en: "Weekly"),
+            icon: { WorkspaceCenterIcons.weeklyReportIcon(isActive: $0, size: NSSize(width: 15, height: 15)) }
+        ),
+        DockSegment(
+            kind: .dashboard,
+            title: AppLanguage.text("看板", en: "Board"),
+            icon: { WorkspaceCenterIcons.analyticsDashboardIcon(isActive: $0, size: NSSize(width: 15, height: 15)) }
+        ),
+    ]
+    
+    init(
+        initialCenter: WorkspaceCenterKind?,
+        onToggleCenter: @escaping (WorkspaceCenterKind) -> Void,
+        onWidthChange: @escaping (CGFloat) -> Void
+    ) {
+        self._activeCenter = State(initialValue: initialCenter)
+        self.onToggleCenter = onToggleCenter
+        self.onWidthChange = onWidthChange
+    }
+    
+    var body: some View {
+        let isDark = (self.colorScheme == .dark)
+        HStack(spacing: 2) {
+            ForEach(Self.segments) { segment in
+                let isSelected = (self.activeCenter == segment.kind)
+                let isHovered = (self.hoveredKind == segment.kind)
+                Button {
+                    self.onToggleCenter(segment.kind)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(nsImage: segment.icon(isSelected))
+                            .renderingMode(isSelected ? .original : .template)
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(isHovered ? 0.92 : 0.72))
+                            .frame(width: 15, height: 15)
+                        
+                        Text(segment.title)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(isHovered ? 0.92 : 0.74))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.88))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.primary.opacity(isDark ? 0.16 : 0.08), lineWidth: 0.5)
+                                )
+                                .matchedGeometryEffect(id: "workspaceDockActivePill", in: self.pillNamespace)
+                        } else if isHovered {
+                            Capsule()
+                                .fill(Color.primary.opacity(isDark ? 0.08 : 0.05))
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .onHover { hovering in
+                    self.hoveredKind = hovering ? segment.kind : (self.hoveredKind == segment.kind ? nil : self.hoveredKind)
+                }
+            }
+        }
+        .padding(.horizontal, 3)
+        .frame(height: 28)
+        .fixedSize()
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: self.activeCenter)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            self.onWidthChange(width)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ContentViewController.didChangeActiveCenterNotification)) { notification in
+            if let controller = notification.object as? ContentViewController {
+                self.activeCenter = controller.activeCenter
+            }
+        }
+    }
+}
+
+
+@MainActor
+private final class PlayfulTextScaleScrubberHostView: NSView {
+    
+    private let hostingView: NSHostingView<PlayfulTextScaleScrubberView>
+    
+    init(scaleProvider: @escaping () -> Double, onScaleChange: @escaping (Double) -> Void) {
+        self.hostingView = NSHostingView(
+            rootView: PlayfulTextScaleScrubberView(
+                initialScale: scaleProvider(),
+                scaleProvider: scaleProvider,
+                onScaleChange: onScaleChange
+            )
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: 126, height: 28))
+        
+        self.translatesAutoresizingMaskIntoConstraints = false
+        self.hostingView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.hostingView)
+        
+        NSLayoutConstraint.activate([
+            self.widthAnchor.constraint(equalToConstant: 126),
+            self.heightAnchor.constraint(equalToConstant: 28),
+            self.hostingView.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            self.hostingView.trailingAnchor.constraint(equalTo: self.trailingAnchor),
+            self.hostingView.topAnchor.constraint(equalTo: self.topAnchor),
+            self.hostingView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+        ])
+    }
+    
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    
+    override var intrinsicContentSize: NSSize { NSSize(width: 126, height: 28) }
+}
+
+
+private struct PlayfulTextScaleScrubberView: View {
+    
+    @State private var scale: Double
+    @State private var isDragging = false
+    @State private var isHovered = false
+    @State private var snappedToBaseline = false
+    @Environment(\.colorScheme) private var colorScheme
+    
+    let scaleProvider: () -> Double
+    let onScaleChange: (Double) -> Void
+    
+    private static let detents: [Double] = [0.75, 1.0, 1.5, 2.0, 2.5]
+    
+    init(
+        initialScale: Double,
+        scaleProvider: @escaping () -> Double,
+        onScaleChange: @escaping (Double) -> Void
+    ) {
+        self._scale = State(initialValue: min(max(initialScale, 0.6), 3.0))
+        self.scaleProvider = scaleProvider
+        self.onScaleChange = onScaleChange
+    }
+    
+    var body: some View {
+        let isDark = (self.colorScheme == .dark)
+        let fraction = Self.fraction(forScale: self.scale)
+        let pct = Int(round(self.scale * 100))
+        let fillColor: Color = self.isDragging
+            ? Color.accentColor.opacity(isDark ? 0.34 : 0.22)
+            : Color.primary.opacity(isDark ? (self.isHovered ? 0.16 : 0.11) : (self.isHovered ? 0.11 : 0.07))
+        let trackColor = Color.primary.opacity(isDark ? 0.08 : 0.045)
+        
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let fillWidth = max(6, width * fraction)
+            
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(trackColor)
+                
+                Capsule()
+                    .fill(fillColor)
+                    .frame(width: fillWidth)
+                
+                // Precision detent micro-ticks (75%, 100%, 150%, 200%, 250%)
+                ForEach(Self.detents, id: \.self) { detent in
+                    let x = width * Self.fraction(forScale: detent)
+                    let isBaseline = abs(detent - 1.0) < 0.01
+                    let lit = fraction >= Self.fraction(forScale: detent)
+                    Capsule()
+                        .fill(
+                            isBaseline
+                                ? Color.primary.opacity(lit ? 0.55 : 0.30)
+                                : Color.primary.opacity(lit ? 0.32 : 0.14)
+                        )
+                        .frame(width: isBaseline ? 1.5 : 1, height: isBaseline ? 8 : 5)
+                        .position(x: min(max(8, x), width - 8), y: geo.size.height * 0.5)
+                }
+                
+                // Vertical Tesla-style fluid frontier bar
+                Capsule()
+                    .fill(self.isDragging ? Color.accentColor : Color.primary.opacity(0.65))
+                    .frame(width: 2.5, height: 12)
+                    .position(x: min(max(5, fillWidth - 2), width - 5), y: geo.size.height * 0.5)
+                
+                HStack(spacing: 0) {
+                    Text("A")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    
+                    Spacer(minLength: 4)
+                    
+                    Text("\(pct)%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(self.isDragging ? Color.accentColor : Color.primary.opacity(0.84))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule()
+                                .fill(isDark ? Color.black.opacity(0.28) : Color.white.opacity(0.72))
+                        )
+                    
+                    Spacer(minLength: 4)
+                    
+                    Text("A")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.8))
+                }
+                .padding(.horizontal, 8)
+            }
+            .frame(height: 24)
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        self.isDragging = true
+                        let rawT = min(max(value.location.x / width, 0), 1)
+                        var nextScale = Self.scale(forFraction: rawT)
+                        if abs(nextScale - 1.0) < 0.035 {
+                            nextScale = 1.0
+                            if !self.snappedToBaseline {
+                                self.snappedToBaseline = true
+                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                            }
+                        } else {
+                            self.snappedToBaseline = false
+                        }
+                        self.scale = nextScale
+                        self.onScaleChange(nextScale)
+                    }
+                    .onEnded { _ in
+                        self.isDragging = false
+                        self.snappedToBaseline = false
+                    }
+            )
+            .onTapGesture(count: 2) {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                    self.scale = 1.0
+                }
+                self.onScaleChange(1.0)
+            }
+        }
+        .frame(width: 120, height: 24)
+        .padding(.horizontal, 3)
+        .frame(height: 28)
+        .onHover { self.isHovered = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: DocumentViewController.focusedDocumentDidChangeNotification)) { _ in
+            self.scale = min(max(self.scaleProvider(), 0.6), 3.0)
+        }
+    }
+    
+    /// Piecewise mapping so `100%` sits at 40% of the track with fine control across `60%–100%` and `100%–300%`.
+    private static func fraction(forScale scale: Double) -> Double {
+        let clamped = min(max(scale, 0.6), 3.0)
+        if clamped <= 1.0 {
+            return ((clamped - 0.6) / 0.4) * 0.4
+        }
+        return 0.4 + ((clamped - 1.0) / 2.0) * 0.6
+    }
+    
+    private static func scale(forFraction fraction: Double) -> Double {
+        let t = min(max(fraction, 0), 1)
+        if t <= 0.4 {
+            return 0.6 + (t / 0.4) * 0.4
+        }
+        return 1.0 + ((t - 0.4) / 0.6) * 2.0
     }
 }

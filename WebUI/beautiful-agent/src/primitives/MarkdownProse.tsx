@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import CodeBlock from "./CodeBlock";
 import { postToNative } from "../bridge";
 
@@ -240,7 +240,7 @@ const MarkdownProse = memo(function MarkdownProse({
   locale?: "zh" | "en";
   onInsertCode?: (code: string) => void;
 }) {
-  const blocks = parseBlocks(markdown);
+  const blocks = useMemo(() => parseBlocks(markdown), [markdown]);
 
   return (
     <div className="bui-prose">

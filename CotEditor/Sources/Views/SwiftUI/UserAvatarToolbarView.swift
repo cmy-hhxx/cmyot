@@ -98,7 +98,7 @@ private struct UserAvatarToolbarBadgeLabel: View {
         ZStack {
             Circle()
                 .strokeBorder(
-                    Color.primary.opacity(self.isHovered ? 0.24 : 0.08),
+                    Color.primary.opacity(self.isHovered ? 0.22 : 0),
                     lineWidth: 0.75
                 )
                 .frame(width: 28, height: 28)
@@ -1071,7 +1071,7 @@ private struct ToolbarCapsuleTodoTriggerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .frame(height: 28)
                     .background(
                         Capsule()
@@ -1080,8 +1080,8 @@ private struct ToolbarCapsuleTodoTriggerView: View {
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                urgency >= 3 ? badgeColor.opacity(0.45) : self.pillBorder,
-                                lineWidth: 0.5
+                                urgency >= 3 ? badgeColor.opacity(0.45) : Color.clear,
+                                lineWidth: 0.75
                             )
                     )
                     .fixedSize()
@@ -1094,15 +1094,11 @@ private struct ToolbarCapsuleTodoTriggerView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .frame(height: 28)
                     .background(
                         Capsule()
                             .fill(self.pillFill(isHovered: self.isHovered))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(self.pillBorder, lineWidth: 0.5)
                     )
                     .fixedSize()
                 }
@@ -1122,14 +1118,8 @@ private struct ToolbarCapsuleTodoTriggerView: View {
     
     
     private func pillFill(isHovered: Bool) -> Color {
-        if self.colorScheme == .dark {
-            return Color.white.opacity(isHovered ? 0.14 : 0.08)
-        }
-        return Color.primary.opacity(isHovered ? 0.09 : 0.05)
-    }
-    
-    private var pillBorder: Color {
-        Color.primary.opacity(self.colorScheme == .dark ? 0.14 : 0.08)
+        guard isHovered else { return .clear }
+        return self.colorScheme == .dark ? Color.white.opacity(0.10) : Color.primary.opacity(0.06)
     }
     
     private func urgencyColor(_ level: Int, fallback: Color) -> Color {

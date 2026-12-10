@@ -2961,6 +2961,26 @@ extension CotLocalDatabase {
     }
 
 
+    /// Counts completed autonomous tasks since `date` with a single SQL aggregate instead of loading rows.
+    func countCompletedAutonomousTasks(since date: Date) -> Int {
+        let sql = """
+        SELECT COUNT(*)
+        FROM autonomous_agent_tasks
+        WHERE status = 'completed' AND created_at >= ?;
+        """
+        var stmt: OpaquePointer?
+        var count = 0
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_double(stmt, 1, date.timeIntervalSince1970)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                count = Int(sqlite3_column_int64(stmt, 0))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return count
+    }
+
+
     private static let autonomousTaskSelectColumns = """
     SELECT id, bot_id, mission_key, title, detail,
            deliverable_type, deliverable_id, deliverable_title, status, created_at,

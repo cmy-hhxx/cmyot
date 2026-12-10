@@ -507,6 +507,22 @@ extension CotLocalDatabase {
     }
     
     
+    /// Returns only the newest meeting room message payload JSON in `O(1)` via `LIMIT 1`.
+    func fetchLastMeetingRoomMessagePayload(sessionID: String) -> String? {
+        let sql = "SELECT payload_json FROM meeting_room_messages WHERE session_id = ? ORDER BY created_at_ms DESC LIMIT 1;"
+        var stmt: OpaquePointer?
+        var out: String?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, sessionID, -1, self.transientDestructor)
+            if sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) {
+                out = String(cString: cStr)
+            }
+        }
+        sqlite3_finalize(stmt)
+        return out
+    }
+    
+    
     func replaceMeetingRoomMessagePayloads(sessionID: String, entries: [(id: String, json: String, createdAtMs: Double)]) {
         self.withTransaction {
             var delStmt: OpaquePointer?

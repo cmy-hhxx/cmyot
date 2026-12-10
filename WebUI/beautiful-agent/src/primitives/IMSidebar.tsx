@@ -235,8 +235,10 @@ const MessagesTabList = memo(function MessagesTabList({
           >
             <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-inset text-ink-2 shadow-hairline">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 10.5L12 3l9 7.5" />
-                <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+                <rect x="3" y="3" width="8" height="8" rx="2" />
+                <rect x="13" y="3" width="8" height="5" rx="1.8" />
+                <rect x="13" y="11" width="8" height="10" rx="2" />
+                <rect x="3" y="14" width="8" height="7" rx="1.8" />
               </svg>
             </span>
             <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">
@@ -962,8 +964,10 @@ const IMSidebar = memo(function IMSidebar({
               }`}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 10.5L12 3l9 7.5" />
-                <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+                <rect x="3" y="3" width="8" height="8" rx="2" />
+                <rect x="13" y="3" width="8" height="5" rx="1.8" />
+                <rect x="13" y="11" width="8" height="10" rx="2" />
+                <rect x="3" y="14" width="8" height="7" rx="1.8" />
               </svg>
               {homeNeedsYouCount > 0 && (
                 <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-accent" />
@@ -1012,12 +1016,15 @@ const IMSidebar = memo(function IMSidebar({
             <button
               type="button"
               onClick={() => onSelectSidebarTab("messages")}
-              className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
+              className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[11.5px] font-medium transition-colors ${
                 sidebarTab === "messages" || sidebarTab === "home"
                   ? "bg-surface text-ink shadow-hairline"
                   : "text-ink-3 hover:text-ink"
               }`}
             >
+              <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                <path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L4 21l1.4-4.5A8.5 8.5 0 1 1 21 12z" />
+              </svg>
               <span>{locale === "zh" ? "消息" : "Chats"}</span>
               {totalUnread > 0 && (
                 <span className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-ink/85 px-1 text-[10px] font-semibold tabular-nums text-page">
@@ -1028,19 +1035,29 @@ const IMSidebar = memo(function IMSidebar({
             <button
               type="button"
               onClick={() => onSelectSidebarTab("contacts")}
-              className={`flex h-[24px] flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
+              className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[11.5px] font-medium transition-colors ${
                 sidebarTab === "contacts" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
+              <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                <circle cx="9" cy="8.5" r="3" />
+                <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
+                <circle cx="17.5" cy="9.5" r="2.2" />
+                <path d="M16.5 19a4.2 4.2 0 0 1 4-4" />
+              </svg>
               <span>{locale === "zh" ? "联系人" : "People"}</span>
             </button>
             <button
               type="button"
               onClick={() => onSelectSidebarTab("board")}
-              className={`flex h-[24px] flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-1.5 text-[12px] font-medium transition-colors ${
+              className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[11.5px] font-medium transition-colors ${
                 sidebarTab === "board" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
+              <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path d="M8 15v-3M12 15V9M16 15v-5" />
+              </svg>
               <span>{locale === "zh" ? "看板" : "Board"}</span>
             </button>
           </div>

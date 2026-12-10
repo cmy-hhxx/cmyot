@@ -482,6 +482,8 @@ final class BeautifulAgentWebController {
     fileprivate var isBridgeReady: Bool = false
     fileprivate var pendingStateJSON: String?
     fileprivate var lastPushedState: BeautifulAgentHostStatePayload?
+    fileprivate var pendingSyncState: BeautifulAgentHostStatePayload?
+    fileprivate var isSyncFlushScheduled: Bool = false
     fileprivate var pendingDraftInjection: (text: String, quote: String?)?
     fileprivate var pendingFocusComposer: Bool = false
     fileprivate var pendingTabSelection: String?
@@ -505,9 +507,32 @@ final class BeautifulAgentWebController {
     
     
     func syncState(_ state: BeautifulAgentHostStatePayload, force: Bool = false) {
-        if !force, self.lastPushedState == state {
+        if force {
+            self.pendingSyncState = nil
+            self.flushStateToWebView(state)
             return
         }
+        if let pending = self.pendingSyncState, pending == state {
+            return
+        }
+        if self.pendingSyncState == nil, self.lastPushedState == state {
+            return
+        }
+        self.pendingSyncState = state
+        guard !self.isSyncFlushScheduled else { return }
+        self.isSyncFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isSyncFlushScheduled = false
+            guard let next = self.pendingSyncState else { return }
+            self.pendingSyncState = nil
+            guard self.lastPushedState != next else { return }
+            self.flushStateToWebView(next)
+        }
+    }
+    
+    
+    private func flushStateToWebView(_ state: BeautifulAgentHostStatePayload) {
         self.lastPushedState = state
         guard let json = Self.encodeJSON(state) else { return }
         if self.isBridgeReady, let webView = self.webView {

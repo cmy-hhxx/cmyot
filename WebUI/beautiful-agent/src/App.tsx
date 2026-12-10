@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { copyTextWithFallback, postToNative } from "./bridge";
 import BotActivityBoard from "./primitives/BotActivityBoard";
 import ButlerHomeView from "./primitives/ButlerHomeView";
@@ -19,11 +19,19 @@ import type {
   AttachedDocumentRef,
   AutonomousDeliverable,
   BoardFilter,
+  BoardTimelineEvent,
+  BotActivityItem,
   BotMentionItem,
+  ContactSummary,
   DocumentMentionItem,
   EffortLevel,
+  HomeAutomationItem,
+  HomeHistoryItem,
   HostState,
+  MeetingRoomMessage,
   MeetingRoomParticipant,
+  MeetingRoomSessionSummary,
+  NeedsYouPayload,
   SidebarTab,
   StickerItem,
   StreamPatch,
@@ -77,6 +85,122 @@ const EMPTY_DOCUMENTS: DocumentMentionItem[] = [];
 const EMPTY_BOTS: BotMentionItem[] = [];
 const EMPTY_STICKERS: StickerItem[] = [];
 const EMPTY_MEETING_BOTS: MeetingRoomParticipant[] = [];
+const EMPTY_CONTACTS: ContactSummary[] = [];
+const EMPTY_ACTIVITIES: BotActivityItem[] = [];
+const EMPTY_MEETING_SESSIONS: MeetingRoomSessionSummary[] = [];
+const EMPTY_MEETING_MESSAGES: MeetingRoomMessage[] = [];
+const EMPTY_NEEDS_YOU: NeedsYouPayload[] = [];
+const EMPTY_HISTORY: HomeHistoryItem[] = [];
+const EMPTY_AUTOMATIONS: HomeAutomationItem[] = [];
+const EMPTY_TIMELINE: BoardTimelineEvent[] = [];
+
+function sameMessageItem(a: AgentMessage, b: AgentMessage): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.role !== b.role ||
+    a.text !== b.text ||
+    a.thinking !== b.thinking ||
+    a.thinkingDurationMs !== b.thinkingDurationMs ||
+    a.isStreaming !== b.isStreaming ||
+    a.isError !== b.isError ||
+    a.stickerURL !== b.stickerURL ||
+    a.quoteContext !== b.quoteContext ||
+    a.delegatedBotName !== b.delegatedBotName ||
+    a.delegatedModel !== b.delegatedModel ||
+    (a.steps?.length ?? 0) !== (b.steps?.length ?? 0) ||
+    (a.toolChips?.length ?? 0) !== (b.toolChips?.length ?? 0) ||
+    (a.attachedDocuments?.length ?? 0) !== (b.attachedDocuments?.length ?? 0) ||
+    a.briefing?.resolution !== b.briefing?.resolution ||
+    a.needsYou?.status !== b.needsYou?.status ||
+    a.needsYou?.answer !== b.needsYou?.answer
+  ) {
+    return false;
+  }
+  if (a.isStreaming || b.isStreaming) {
+    return JSON.stringify(a.steps) === JSON.stringify(b.steps);
+  }
+  return true;
+}
+
+function reuseArray<T>(prev: T[] | undefined, next: T[] | undefined): T[] | undefined {
+  if (prev === next) return prev;
+  if (!prev || !next) return next;
+  if (prev.length !== next.length) return next;
+  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+}
+
+function reconcileMessages(prev: AgentMessage[], next: AgentMessage[]): AgentMessage[] {
+  if (prev === next) return prev;
+  if (prev.length === next.length) {
+    let changed = false;
+    const out = next.map((item, idx) => {
+      if (sameMessageItem(prev[idx], item)) {
+        return prev[idx];
+      }
+      changed = true;
+      return item;
+    });
+    return changed ? out : prev;
+  }
+  const prevById = new Map<string, AgentMessage>();
+  for (const m of prev) prevById.set(m.id, m);
+  return next.map((item) => {
+    const old = prevById.get(item.id);
+    return old && sameMessageItem(old, item) ? old : item;
+  });
+}
+
+function reconcileHostState(prev: HostState, next: HostState): HostState {
+  if (prev === next) return prev;
+  const messages = reconcileMessages(prev.messages, next.messages);
+  const sessions = reuseArray(prev.sessions, next.sessions) ?? next.sessions;
+  const contacts = reuseArray(prev.contacts, next.contacts);
+  const availableModels = reuseArray(prev.availableModels, next.availableModels) ?? next.availableModels;
+  const availableDocuments = reuseArray(prev.availableDocuments, next.availableDocuments);
+  const availableBots = reuseArray(prev.availableBots, next.availableBots);
+  const availableWorkspaces = reuseArray(prev.availableWorkspaces, next.availableWorkspaces) ?? next.availableWorkspaces;
+  const contextSources = reuseArray(prev.contextSources, next.contextSources) ?? next.contextSources;
+  const slashCommands = reuseArray(prev.slashCommands, next.slashCommands) ?? next.slashCommands;
+  const stickerCatalog = reuseArray(prev.stickerCatalog, next.stickerCatalog);
+  const botActivities = reuseArray(prev.botActivities, next.botActivities);
+  const boardTimeline = reuseArray(prev.boardTimeline, next.boardTimeline);
+  const meetingRoomSessions = reuseArray(prev.meetingRoomSessions, next.meetingRoomSessions);
+  const meetingRoomMessages = reuseArray(prev.meetingRoomMessages, next.meetingRoomMessages);
+  const meetingRoomBots = reuseArray(prev.meetingRoomBots, next.meetingRoomBots);
+  const homeNeedsYou = reuseArray(prev.homeNeedsYou, next.homeNeedsYou);
+  const homeHistory = reuseArray(prev.homeHistory, next.homeHistory);
+  const homeAutomations = reuseArray(prev.homeAutomations, next.homeAutomations);
+  const backgroundWorkers = reuseArray(prev.backgroundWorkers, next.backgroundWorkers);
+  const homeStats =
+    prev.homeStats && next.homeStats && JSON.stringify(prev.homeStats) === JSON.stringify(next.homeStats)
+      ? prev.homeStats
+      : next.homeStats;
+
+  return {
+    ...next,
+    messages,
+    sessions,
+    contacts,
+    availableModels,
+    availableDocuments,
+    availableBots,
+    availableWorkspaces,
+    contextSources,
+    slashCommands,
+    stickerCatalog,
+    botActivities,
+    boardTimeline,
+    meetingRoomSessions,
+    meetingRoomMessages,
+    meetingRoomBots,
+    homeNeedsYou,
+    homeHistory,
+    homeAutomations,
+    backgroundWorkers,
+    homeStats,
+  };
+}
 
 const UserBubble = memo(function UserBubble({
   text,
@@ -416,36 +540,39 @@ const ChatMessageList = memo(function ChatMessageList({
     <>
       {messages.map((msg, idx) => {
         const isLastAssistant = msg.role === "assistant" && idx === messages.length - 1;
+        const wrapClass = msg.isStreaming ? undefined : "bui-msg-turn";
         return msg.role === "user" ? (
-          <UserBubble
-            key={msg.id}
-            text={msg.text}
-            quoteContext={msg.quoteContext}
-            attachedDocuments={msg.attachedDocuments}
-            delegatedBotName={msg.delegatedBotName}
-            stickerURL={msg.stickerURL}
-            stickerCaption={msg.stickerCaption}
-            userAvatarURL={userAvatarURL}
-            locale={locale}
-            onOpenUserConfig={() => onOpenBotConfig("user")}
-            onPreviewSticker={onPreviewSticker}
-          />
+          <div key={msg.id} className={wrapClass}>
+            <UserBubble
+              text={msg.text}
+              quoteContext={msg.quoteContext}
+              attachedDocuments={msg.attachedDocuments}
+              delegatedBotName={msg.delegatedBotName}
+              stickerURL={msg.stickerURL}
+              stickerCaption={msg.stickerCaption}
+              userAvatarURL={userAvatarURL}
+              locale={locale}
+              onOpenUserConfig={() => onOpenBotConfig("user")}
+              onPreviewSticker={onPreviewSticker}
+            />
+          </div>
         ) : (
-          <AssistantMessageBlock
-            key={msg.id}
-            message={msg}
-            locale={locale}
-            botAvatarURL={botAvatarURL}
-            botName={botName}
-            statusLabel={isLastAssistant ? streamingStatusLabel : undefined}
-            onRetry={isNews && isLastAssistant && !isStreaming ? onRetry : undefined}
-            onInsert={isNews ? onInsert : undefined}
-            onOpenNote={isNews ? onOpenNote : undefined}
-            onOpenBotConfig={onOpenBotConfig}
-            onOpenDeliverable={onOpenDeliverable}
-            onPreviewSticker={onPreviewSticker}
-            messageIndex={idx}
-          />
+          <div key={msg.id} className={wrapClass}>
+            <AssistantMessageBlock
+              message={msg}
+              locale={locale}
+              botAvatarURL={botAvatarURL}
+              botName={botName}
+              statusLabel={isLastAssistant ? streamingStatusLabel : undefined}
+              onRetry={isNews && isLastAssistant && !isStreaming ? onRetry : undefined}
+              onInsert={isNews ? onInsert : undefined}
+              onOpenNote={isNews ? onOpenNote : undefined}
+              onOpenBotConfig={onOpenBotConfig}
+              onOpenDeliverable={onOpenDeliverable}
+              onPreviewSticker={onPreviewSticker}
+              messageIndex={idx}
+            />
+          </div>
         );
       })}
 
@@ -589,7 +716,7 @@ export default function App() {
           patchRafRef.current = null;
         }
         applyThemeClass(next.isDark, next.themePageHex, next.themeCanvasHex);
-        setState(next);
+        setState((prev) => reconcileHostState(prev, next));
         if (next.quotedExcerpt !== undefined && next.quotedExcerpt !== null) {
           setLocalQuote(next.quotedExcerpt);
         }
@@ -684,11 +811,17 @@ export default function App() {
 
     let stick = true;
     let raf = 0;
+    let scrollRaf = 0;
     const onScroll = () => {
       const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
       stick = dist < 110;
       const away = dist > 140;
-      setShowScrollPill((prev) => (prev === away ? prev : away));
+      if (scrollRaf === 0) {
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          setShowScrollPill((prev) => (prev === away ? prev : away));
+        });
+      }
     };
     const pin = () => {
       if (!stick) return;
@@ -704,15 +837,13 @@ export default function App() {
     el.addEventListener("scroll", onScroll, { passive: true });
     const resize = new ResizeObserver(pin);
     resize.observe(content);
-    const mutate = new MutationObserver(pin);
-    mutate.observe(content, { childList: true, subtree: true, characterData: true });
     pin();
 
     return () => {
       el.removeEventListener("scroll", onScroll);
       resize.disconnect();
-      mutate.disconnect();
       cancelAnimationFrame(raf);
+      cancelAnimationFrame(scrollRaf);
     };
   }, [hasMessages, state.activeSessionID, mainView]);
 
@@ -854,15 +985,19 @@ export default function App() {
   const showSidebar = !isNews && state.showSidebar !== false;
   const activeSession = state.sessions.find((s) => s.id === state.activeSessionID);
   const activeBotID = state.activeBotID || activeSession?.botID || "butler";
-  const contacts = state.contacts ?? [];
+  const contacts = state.contacts ?? EMPTY_CONTACTS;
   const activeContact = contacts.find((c) => c.id === activeBotID);
   const totalUnread = state.totalUnread ?? contacts.reduce((sum, c) => sum + c.unreadCount, 0);
   const availableDocuments = state.availableDocuments ?? EMPTY_DOCUMENTS;
   const availableBots = state.availableBots ?? EMPTY_BOTS;
   const meetingParticipants = state.meetingRoomBots ?? EMPTY_MEETING_BOTS;
   const activeMeetingParticipants = meetingParticipants.filter((p) => p.isSelected !== false);
-  const activeMeetingGroup = (state.meetingRoomSessions ?? []).find(
-    (s) => s.id === state.activeMeetingSessionID,
+  const meetingSessions = state.meetingRoomSessions ?? EMPTY_MEETING_SESSIONS;
+  const activeMeetingGroup = meetingSessions.find((s) => s.id === state.activeMeetingSessionID);
+  const botActivities = state.botActivities ?? EMPTY_ACTIVITIES;
+  const inProgressActivities = useMemo(
+    () => botActivities.filter((bot) => bot.status === "working"),
+    [botActivities],
   );
 
   useEffect(() => {
@@ -891,6 +1026,68 @@ export default function App() {
     postToNative("openDeliverable", { kind: d.kind, targetId: d.targetID, title: d.title });
   }, []);
 
+  const handleSelectBoardFilter = useCallback((filter: BoardFilter) => {
+    setBoardFilter(filter);
+    setSidebarTab("board");
+  }, []);
+
+  const handleOpenDirectChat = useCallback((botId: string) => {
+    setSidebarTab("messages");
+    postToNative("openDirectChat", { botId });
+  }, []);
+
+  const handleNewBotSession = useCallback((botId: string) => {
+    setSidebarTab("messages");
+    postToNative("newBotSession", { botId });
+  }, []);
+
+  const handleDeleteBotHistory = useCallback((botId: string) => {
+    postToNative("deleteBotHistory", { botId });
+  }, []);
+
+  const handleOpenNewGroup = useCallback(() => {
+    setCreateGroupOpen(true);
+  }, []);
+
+  const handleSelectMeetingSession = useCallback((id: string) => {
+    setSidebarTab("messages");
+    postToNative("selectMeetingSession", { id });
+  }, []);
+
+  const handleTogglePinMeetingSession = useCallback((id: string) => {
+    postToNative("togglePinMeetingSession", { id });
+  }, []);
+
+  const handleDissolveMeetingSession = useCallback((id: string) => {
+    postToNative("dissolveMeetingSession", { id });
+  }, []);
+
+  const handleOpenCreateBotSheet = useCallback(() => {
+    postToNative("openCreateBotSheet");
+  }, []);
+
+  const handleOpenHome = useCallback(() => {
+    setSidebarTab("home");
+  }, []);
+
+  const handlePreviewSticker = useCallback((url: string, caption?: string | null) => {
+    setLightboxSticker({ url, caption });
+  }, []);
+
+  const handleToggleMeetingParticipant = useCallback((botId: string) => {
+    postToNative("toggleMeetingParticipant", { botId });
+  }, []);
+
+  const handleCloseMembersDrawer = useCallback(() => {
+    setMembersDrawerOpen(false);
+  }, []);
+
+  const handleDissolveActiveMeeting = useCallback(() => {
+    if (state.activeMeetingSessionID) {
+      postToNative("dissolveMeetingSession", { id: state.activeMeetingSessionID });
+    }
+  }, [state.activeMeetingSessionID]);
+
   const pendingNeedsYouCount = (state.homeNeedsYou ?? []).filter(
     (item) => (item.status ?? "pending") === "pending",
   ).length;
@@ -915,37 +1112,25 @@ export default function App() {
           locale={state.locale}
           sidebarTab={sidebarTab}
           boardFilter={boardFilter}
-          botActivities={state.botActivities ?? []}
+          botActivities={botActivities}
           meetingRoomActive={isMeetingRoom}
           meetingRoomIsConvening={Boolean(state.meetingRoomIsConvening)}
-          meetingRoomSessions={state.meetingRoomSessions ?? []}
+          meetingRoomSessions={meetingSessions}
           activeMeetingSessionID={state.activeMeetingSessionID ?? ""}
           homeNeedsYouCount={pendingNeedsYouCount}
           onToggleCollapse={handleToggleCollapse}
           onSelectSidebarTab={setSidebarTab}
-          onSelectBoardFilter={(filter) => {
-            setBoardFilter(filter);
-            setSidebarTab("board");
-          }}
-          onOpenDirectChat={(botId) => {
-            setSidebarTab("messages");
-            postToNative("openDirectChat", { botId });
-          }}
+          onSelectBoardFilter={handleSelectBoardFilter}
+          onOpenDirectChat={handleOpenDirectChat}
           onSelectSession={handleSelectSession}
-          onNewBotSession={(botId) => {
-            setSidebarTab("messages");
-            postToNative("newBotSession", { botId });
-          }}
+          onNewBotSession={handleNewBotSession}
           onDeleteSession={handleDeleteSession}
-          onDeleteBotHistory={(botId) => postToNative("deleteBotHistory", { botId })}
-          onNewGroup={() => setCreateGroupOpen(true)}
-          onSelectMeetingSession={(id) => {
-            setSidebarTab("messages");
-            postToNative("selectMeetingSession", { id });
-          }}
-          onTogglePinMeetingSession={(id) => postToNative("togglePinMeetingSession", { id })}
-          onDissolveMeetingSession={(id) => postToNative("dissolveMeetingSession", { id })}
-          onOpenCreateBotSheet={() => postToNative("openCreateBotSheet")}
+          onDeleteBotHistory={handleDeleteBotHistory}
+          onNewGroup={handleOpenNewGroup}
+          onSelectMeetingSession={handleSelectMeetingSession}
+          onTogglePinMeetingSession={handleTogglePinMeetingSession}
+          onDissolveMeetingSession={handleDissolveMeetingSession}
+          onOpenCreateBotSheet={handleOpenCreateBotSheet}
           onOpenSettings={handleOpenBotSettings}
         />
       )}
@@ -974,8 +1159,10 @@ export default function App() {
               <>
                 <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-inset text-ink-2 shadow-hairline">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M3 10.5L12 3l9 7.5" />
-                    <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5" />
+                    <rect x="3" y="3" width="8" height="8" rx="2" />
+                    <rect x="13" y="3" width="8" height="5" rx="1.8" />
+                    <rect x="13" y="11" width="8" height="10" rx="2" />
+                    <rect x="3" y="14" width="8" height="7" rx="1.8" />
                   </svg>
                 </span>
                 <span className="truncate text-[14px] font-semibold text-ink">
@@ -1045,21 +1232,30 @@ export default function App() {
                     role="tab"
                     aria-selected={mainView === "chat"}
                     onClick={() => setSidebarTab("messages")}
-                    className={`flex h-6 items-center rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${
+                    className={`flex h-6 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${
                       mainView === "chat" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
                     }`}
                   >
-                    {state.locale === "zh" ? "会话" : "Chat"}
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L4 21l1.4-4.5A8.5 8.5 0 1 1 21 12z" />
+                    </svg>
+                    <span>{state.locale === "zh" ? "会话" : "Chat"}</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={mainView === "home"}
-                    onClick={() => setSidebarTab("home")}
+                    onClick={handleOpenHome}
                     className={`flex h-6 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${
                       mainView === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
                     }`}
                   >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="3" width="8" height="8" rx="2" />
+                      <rect x="13" y="3" width="8" height="5" rx="1.8" />
+                      <rect x="13" y="11" width="8" height="10" rx="2" />
+                      <rect x="3" y="14" width="8" height="7" rx="1.8" />
+                    </svg>
                     <span>{state.locale === "zh" ? "主页" : "Home"}</span>
                     {pendingNeedsYouCount > 0 && (
                       <span className="size-1.5 rounded-full bg-accent" />
@@ -1159,10 +1355,7 @@ export default function App() {
                 </button>
 
                 {moreMenuOpen && (
-                  <div
-                    className="absolute right-0 top-full z-40 mt-1.5 w-[176px] overflow-hidden rounded-[10px] border border-line-2 bg-surface py-1 shadow-overlay"
-                    style={{ backdropFilter: "blur(24px)" }}
-                  >
+                  <div className="absolute right-0 top-full z-40 mt-1.5 w-[176px] overflow-hidden rounded-[10px] border border-line-2 bg-surface py-1 shadow-overlay">
                     {!isMeetingRoom ? (
                       <>
                         <button
@@ -1429,25 +1622,22 @@ export default function App() {
         {/* Bot Board, Meeting Room OR Direct Chat Thread */}
         {!isNews && mainView === "home" ? (
           <ButlerHomeView
-            needsYou={state.homeNeedsYou ?? []}
-            inProgress={(state.botActivities ?? []).filter((bot) => bot.status === "working")}
-            history={state.homeHistory ?? []}
-            automations={state.homeAutomations ?? []}
+            needsYou={state.homeNeedsYou ?? EMPTY_NEEDS_YOU}
+            inProgress={inProgressActivities}
+            history={state.homeHistory ?? EMPTY_HISTORY}
+            automations={state.homeAutomations ?? EMPTY_AUTOMATIONS}
             contacts={contacts}
             stats={state.homeStats}
             locale={state.locale}
           />
         ) : !isNews && mainView === "board" ? (
           <BotActivityBoard
-            items={state.botActivities ?? []}
-            timeline={state.boardTimeline ?? []}
+            items={botActivities}
+            timeline={state.boardTimeline ?? EMPTY_TIMELINE}
             filter={boardFilter}
             locale={state.locale}
             onChangeFilter={setBoardFilter}
-            onOpenDirectChat={(botID) => {
-              setSidebarTab("messages");
-              postToNative("openDirectChat", { botId: botID });
-            }}
+            onOpenDirectChat={handleOpenDirectChat}
             onOpenDeliverable={handleOpenDeliverable}
           />
         ) : isMeetingRoom ? (
@@ -1456,28 +1646,25 @@ export default function App() {
             activeSessionID={state.activeMeetingSessionID}
             activeSessionTitle={activeMeetingGroup?.title}
             isOwner={(activeMeetingGroup?.ownerID ?? "user") === "user"}
-            messages={state.meetingRoomMessages ?? []}
-            participants={state.meetingRoomBots ?? []}
+            messages={state.meetingRoomMessages ?? EMPTY_MEETING_MESSAGES}
+            participants={state.meetingRoomBots ?? EMPTY_MEETING_BOTS}
             isConvening={Boolean(state.meetingRoomIsConvening)}
             availableModels={state.availableModels}
             selectedModelID={state.selectedModelID}
             selectedModelTitle={state.selectedModelTitle}
-            stickers={state.stickerCatalog ?? []}
+            stickers={state.stickerCatalog ?? EMPTY_STICKERS}
             userAvatarURL={state.userAvatarURL}
             membersDrawerOpen={membersDrawerOpen}
             membersDrawerFocus={membersDrawerFocus}
-            onCloseMembersDrawer={() => setMembersDrawerOpen(false)}
+            onCloseMembersDrawer={handleCloseMembersDrawer}
             onSend={handleMeetingSend}
             onAbort={handleMeetingAbort}
             onSelectModel={handleSelectModel}
             onOpenSettings={handleOpenBotSettings}
             onOpenBotConfig={handleOpenBotConfig}
-            onToggleParticipant={(botId) => postToNative("toggleMeetingParticipant", { botId })}
-            onOpenCreateBot={() => postToNative("openCreateBotSheet")}
-            onDissolveSession={() =>
-              state.activeMeetingSessionID &&
-              postToNative("dissolveMeetingSession", { id: state.activeMeetingSessionID })
-            }
+            onToggleParticipant={handleToggleMeetingParticipant}
+            onOpenCreateBot={handleOpenCreateBotSheet}
+            onDissolveSession={handleDissolveActiveMeeting}
             onUploadSticker={handleUploadSticker}
             onRefreshStickers={handleRefreshStickers}
             onToggleFavoriteSticker={handleToggleFavoriteSticker}
@@ -1549,7 +1736,7 @@ export default function App() {
                   onOpenGatewaySettings={handleOpenGatewaySettings}
                   onOpenBotConfig={handleOpenBotConfig}
                   onOpenDeliverable={handleOpenDeliverable}
-                  onPreviewSticker={(url, caption) => setLightboxSticker({ url, caption })}
+                  onPreviewSticker={handlePreviewSticker}
                 />
               </div>
             </div>
@@ -1593,23 +1780,20 @@ export default function App() {
                   slashCommands={state.slashCommands}
                   availableDocuments={availableDocuments}
                   availableBots={availableBots}
-                  stickers={state.stickerCatalog ?? []}
+                  stickers={state.stickerCatalog ?? EMPTY_STICKERS}
                   quotedExcerpt={effectiveQuote}
                   effort={state.effort}
                   showEffort={false}
-                  onClearQuote={() => {
-                    setLocalQuote(null);
-                    postToNative("clearQuote");
-                  }}
-                  onSelectModel={(m) => postToNative("selectModel", { model: m })}
-                  onSelectEffort={(e) => postToNative("selectEffort", { effort: e })}
-                  onOpenSettings={() => postToNative("openSettings", { target: "gateway" })}
+                  onClearQuote={handleClearQuote}
+                  onSelectModel={handleSelectModel}
+                  onSelectEffort={handleSelectEffort}
+                  onOpenSettings={handleOpenGatewaySettings}
                   onUploadSticker={handleUploadSticker}
                   onRefreshStickers={handleRefreshStickers}
                   onToggleFavoriteSticker={handleToggleFavoriteSticker}
                   onSearchOnlineStickers={handleSearchOnlineStickers}
                   onSend={handleSend}
-                  onAbort={() => postToNative("abort")}
+                  onAbort={handleAbort}
                 />
               </div>
             </div>

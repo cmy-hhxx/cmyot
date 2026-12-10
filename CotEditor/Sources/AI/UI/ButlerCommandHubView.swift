@@ -867,10 +867,11 @@ private struct ButlerToolbarCapsuleLabel: View {
         let artwork = self.butler.resolvedArtwork()
         let portrait = self.butler.customAvatarImage ?? self.imageLoader.thumbnail(for: artwork, maxPixelSize: 64)
         let shownLabel = self.butler.nickname.isEmpty ? self.butler.name : self.butler.nickname
-        let pillFill = isDark
-            ? Color.white.opacity(self.isHovered ? 0.14 : 0.08)
-            : Color.primary.opacity(self.isHovered ? 0.09 : 0.05)
-        let pillStroke = Color.primary.opacity(isDark ? 0.14 : 0.08)
+        let pillFill: Color = if self.isHovered {
+            isDark ? Color.white.opacity(0.10) : Color.primary.opacity(0.06)
+        } else {
+            .clear
+        }
         
         HStack(spacing: 6) {
             ZStack {
@@ -907,13 +908,13 @@ private struct ButlerToolbarCapsuleLabel: View {
                 Text(unreadTotal > 99 ? "99+" : "\(unreadTotal)")
                     .font(.system(size: 10.5, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(isDark ? Color.black : Color.white)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 5)
                     .frame(minWidth: 16)
                     .frame(height: 16)
                     .background(
                         Capsule()
-                            .fill(Color.primary.opacity(0.82))
+                            .fill(Color.accentColor)
                     )
             } else if self.journalService.unreadCount > 0 {
                 Circle()
@@ -921,12 +922,9 @@ private struct ButlerToolbarCapsuleLabel: View {
                     .frame(width: 6, height: 6)
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .frame(height: 28)
         .background(pillFill, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(pillStroke, lineWidth: 0.5)
-        )
         .contentShape(Capsule())
         .onHover { self.isHovered = $0 }
     }
@@ -935,13 +933,14 @@ private struct ButlerToolbarCapsuleLabel: View {
 
 // MARK: - Unified Beautiful UI Butler Command Hub (Powered by Pi 1.6+ RPC Kernel)
 
-/// The four home counters; "done this week" counts board rows completed in the last seven days.
-@MainActor private func cotHomeStatsPayload(needsYou: Int, inProgress: Int, todayReports: Int) -> BeautifulAgentHomeStatsPayload {
-    let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
-    let weekCompleted = CotLocalDatabase.shared.fetchRecentAutonomousTasks(limit: 500)
-        .filter { $0.status == "completed" && $0.createdAt >= weekAgo }
-        .count
-    return BeautifulAgentHomeStatsPayload(
+/// The four home counters; "done this week" comes from a cached SQL aggregate rather than per-frame row scans.
+@MainActor private func cotHomeStatsPayload(
+    needsYou: Int,
+    inProgress: Int,
+    todayReports: Int,
+    weekCompleted: Int
+) -> BeautifulAgentHomeStatsPayload {
+    BeautifulAgentHomeStatsPayload(
         needsYou: needsYou,
         inProgress: inProgress,
         todayReports: todayReports,
@@ -950,8 +949,11 @@ private struct ButlerToolbarCapsuleLabel: View {
 }
 
 
-/// Meeting rows with a real last-message preview; older payloads simply had none.
-@MainActor private func cotMeetingSessionPayloads(_ sessions: [MeetingRoomSession]) -> [MeetingRoomSessionPayload] {
+/// Meeting rows with cached last-message previews; zero SQLite reads during SwiftUI body evaluation.
+@MainActor private func cotMeetingSessionPayloads(
+    _ sessions: [MeetingRoomSession],
+    previews: [String: String]
+) -> [MeetingRoomSessionPayload] {
     sessions.map { session in
         MeetingRoomSessionPayload(
             id: session.id,
@@ -960,17 +962,18 @@ private struct ButlerToolbarCapsuleLabel: View {
             updatedAt: session.updatedAtMs,
             participantIDs: session.participantIDs,
             ownerID: session.ownerID,
-            lastMessagePreview: cotMeetingPreview(forSessionID: session.id)
+            lastMessagePreview: previews[session.id]
         )
     }
 }
 
 
+private let cotMeetingPreviewDecoder = JSONDecoder()
+
 /// Last message of one meeting room, trimmed to a one-line preview; `nil` when the room has no messages yet.
 @MainActor private func cotMeetingPreview(forSessionID sessionID: String) -> String? {
-    let payloads = CotLocalDatabase.shared.fetchMeetingRoomMessagePayloads(sessionID: sessionID)
-    guard let last = payloads.last,
-          let message = try? JSONDecoder().decode(MeetingRoomMessage.self, from: Data(last.utf8))
+    guard let last = CotLocalDatabase.shared.fetchLastMeetingRoomMessagePayload(sessionID: sessionID),
+          let message = try? cotMeetingPreviewDecoder.decode(MeetingRoomMessage.self, from: Data(last.utf8))
     else { return nil }
     let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return nil }
@@ -1013,6 +1016,8 @@ struct ButlerCommandHubView: View {
     @State private var quotedExcerpt: String? = nil
     @State private var streamListenerID: UUID? = nil
     @State private var cachedRecentTasks: [CotLocalDatabase.AutonomousTaskRow] = []
+    @State private var cachedWeekCompletedCount: Int = 0
+    @State private var cachedMeetingPreviews: [String: String] = [:]
     @State private var cachedDocumentCandidates: [BeautifulAgentDocumentMentionPayload] = []
     
     private var resolvedIsDark: Bool {
@@ -1114,7 +1119,8 @@ struct ButlerCommandHubView: View {
         }
         .onAppear {
             self.reloadModels()
-            self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+            self.refreshCachedTaskMetrics()
+            self.refreshCachedMeetingPreviews()
             self.cachedDocumentCandidates = self.buildDocumentMentionCandidates()
             self.consumeAnyPendingHandoff()
             self.webController.registerAsButlerPanel()
@@ -1126,10 +1132,13 @@ struct ButlerCommandHubView: View {
             self.webController.focusComposer()
         }
         .onChange(of: self.proactiveEngine.revision) { _, _ in
-            self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+            self.refreshCachedTaskMetrics()
         }
         .onChange(of: self.butler.sessions.count) { _, _ in
-            self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+            self.refreshCachedTaskMetrics()
+        }
+        .onChange(of: self.meetingRoom.revision) { _, _ in
+            self.refreshCachedMeetingPreviews()
         }
         .onChange(of: self.database.documentsRevision) { _, _ in
             self.cachedDocumentCandidates = self.buildDocumentMentionCandidates()
@@ -1214,9 +1223,28 @@ struct ButlerCommandHubView: View {
     }
 
 
+    private func refreshCachedTaskMetrics() {
+        self.cachedRecentTasks = self.database.fetchRecentAutonomousTasks(limit: 40)
+        let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
+        self.cachedWeekCompletedCount = self.database.countCompletedAutonomousTasks(since: weekAgo)
+    }
+    
+    
+    private func refreshCachedMeetingPreviews() {
+        var next: [String: String] = [:]
+        for session in self.meetingRoom.sessions {
+            if let preview = cotMeetingPreview(forSessionID: session.id) {
+                next[session.id] = preview
+            }
+        }
+        self.cachedMeetingPreviews = next
+    }
+    
+    
     private func buildHostState() -> BeautifulAgentHostStatePayload {
         let isZh = AppLanguage.current == .simplifiedChinese
-        let avatarDataURL = self.butler.resolvedAvatarDataURL(pointSize: 128)
+        let avatarRev = self.botStore.avatarRevision &+ self.botStore.customBotsRevision
+        let avatarDataURL = CotMediaSchemeHandler.botAvatarURLString(botID: AIBotID.butler.rawValue, revision: avatarRev)
         _ = self.database.documentsRevision
         
         let (payloadMessages, isActiveSessionStreaming) = self.buildMessagePayloads()
@@ -1252,49 +1280,8 @@ struct ButlerCommandHubView: View {
         
         let availableDocuments = self.cachedDocumentCandidates
         let availableBots = self.buildBotMentionCandidates()
-        
-        let snap = CotAgentCoordinator.shared.lastWorkspaceSnapshot
-        var contextSources: [BeautifulAgentContextSourcePayload] = [
-            .init(
-                key: "doc",
-                name: AppLanguage.text("当前文档", en: "Active Doc"),
-                desc: snap?.activeDocumentTitle ?? AppLanguage.text("带入正在编辑的文件正文", en: "Attach active document"),
-                glyph: "doc",
-                insertText: "@当前文档 "
-            ),
-            .init(
-                key: "selection",
-                name: AppLanguage.text("当前选区", en: "Selection"),
-                desc: AppLanguage.text("带入编辑器中选中的片段", en: "Attach selected text"),
-                glyph: "selection",
-                insertText: "@选区 "
-            ),
-            .init(
-                key: "watchlist",
-                name: AppLanguage.text("自选行情", en: "Watchlist"),
-                desc: AppLanguage.text("结合自选股池查行情与分析", en: "Include watchlist stocks"),
-                glyph: "market",
-                insertText: "@自选股 "
-            ),
-            .init(
-                key: "news",
-                name: AppLanguage.text("本地资讯", en: "NEWS"),
-                desc: AppLanguage.text("关联最新缓存的科技与金融热点", en: "Include cached news"),
-                glyph: "news",
-                insertText: "@资讯 "
-            ),
-        ]
-        if let activeTitle = snap?.activeDocumentTitle, !activeTitle.isEmpty {
-            contextSources[0].desc = activeTitle
-        }
-        
-        let slashCommands: [BeautifulAgentSlashCommandPayload] = [
-            .init(key: "meeting", name: "/meeting", desc: AppLanguage.text("进入会议室召集所有 Bot 复盘汇报", en: "Convene all bots in Meeting Room"), insertText: "/meeting "),
-            .init(key: "market", name: "/market", desc: AppLanguage.text("查实时股价并分析走势", en: "Lookup live stock quote"), insertText: "/market "),
-            .init(key: "news", name: "/news", desc: AppLanguage.text("汇总今天最值得关注的 AI/科技热点", en: "Summarize today's news"), insertText: "/news "),
-            .init(key: "memory", name: "/memory", desc: AppLanguage.text("记住我的长期偏好或习惯", en: "Save to long-term memory"), insertText: "/memory "),
-            .init(key: "new", name: "/new", desc: AppLanguage.text("开启一段全新对话", en: "Start a fresh chat"), insertText: "/new"),
-        ]
+        let contextSources = self.buildContextSources()
+        let slashCommands = self.buildSlashCommands()
         
         let userDisplayName = self.userProfile.activeProfile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let greetingName = userDisplayName.isEmpty ? self.butler.name : userDisplayName
@@ -1334,15 +1321,15 @@ struct ButlerCommandHubView: View {
         let homeStats = cotHomeStatsPayload(
             needsYou: homeNeedsYou.count,
             inProgress: self.proactiveEngine.workers.filter { $0.status == "running" }.count,
-            todayReports: homeHistory.count
+            todayReports: homeHistory.count,
+            weekCompleted: self.cachedWeekCompletedCount
         )
-        let avatarRev = self.botStore.avatarRevision &+ self.botStore.customBotsRevision
         let rawUserHash = (self.userProfile.activeProfile.avatarData?.hashValue ?? 0)
             ^ self.userProfile.activeProfile.id.hashValue
         let userAvatarRev = Int(bitPattern: UInt(bitPattern: rawUserHash) & 0x7FFF_FFFF)
         let workers = self.proactiveEngine.workers
         let meetingBots = self.meetingRoom.participantRoster(botStore: self.botStore)
-        let meetingSessions = cotMeetingSessionPayloads(self.meetingRoom.sessions)
+        let meetingSessions = cotMeetingSessionPayloads(self.meetingRoom.sessions, previews: self.cachedMeetingPreviews)
         let refreshedMeetingMessages: [MeetingRoomMessage] = self.meetingRoom.messages.map { msg in
             guard msg.role == "bot", let bid = msg.botID, !bid.isEmpty else { return msg }
             var copy = msg
@@ -1367,38 +1354,25 @@ struct ButlerCommandHubView: View {
             )
         }
         
-        let contactSeeds: [IMContactSeed] = [
-            IMContactSeed(
-                id: AIBotID.butler.rawValue,
-                name: self.butler.name,
-                nickname: self.butler.nickname,
-                handle: AIBotID.butler.handle,
-                tagline: AIBotID.butler.tagline,
-                accentHex: AIBotID.butler.accentHex,
-                avatarURL: avatarDataURL ?? CotMediaSchemeHandler.botAvatarURLString(botID: AIBotID.butler.rawValue, revision: avatarRev),
-                isCustom: false,
-                isButler: true
-            ),
-        ] + availableBots.map { bot in
-            IMContactSeed(
-                id: bot.id,
-                name: bot.name,
-                nickname: bot.nickname,
-                handle: bot.handle,
-                tagline: bot.tagline,
-                accentHex: bot.accentHex,
-                avatarURL: bot.avatarURL,
-                isCustom: bot.isCustom ?? false,
-                isButler: false
-            )
-        }
-        let contacts = IMContactListBuilder.build(sessions: self.butler.sessions, bots: contactSeeds)
+        let contacts = self.buildIMContacts(avatarDataURL: avatarDataURL, availableBots: availableBots)
         let activeBotID = self.butler.activeSession?.botID ?? AIBotID.butler.rawValue
         let activeBotName = contacts.first(where: { $0.id == activeBotID })?.name ?? self.butler.name
         let totalUnread = self.butler.totalUnreadCount
         let recentTasks = self.cachedRecentTasks
-        let botActivities = self.buildBotActivities(avatarRev: avatarRev, tasks: recentTasks, activeBotID: activeBotID)
-        let boardTimeline = self.buildBoardTimeline(avatarRev: avatarRev, tasks: recentTasks)
+        let (docsByID, docsByTitle) = self.buildDocumentLookupMaps()
+        let botActivities = self.buildBotActivities(
+            avatarRev: avatarRev,
+            tasks: recentTasks,
+            activeBotID: activeBotID,
+            docsByID: docsByID,
+            docsByTitle: docsByTitle
+        )
+        let boardTimeline = self.buildBoardTimeline(
+            avatarRev: avatarRev,
+            tasks: recentTasks,
+            docsByID: docsByID,
+            docsByTitle: docsByTitle
+        )
         
         return BeautifulAgentHostStatePayload(
             mode: "butler",
@@ -1457,6 +1431,100 @@ struct ButlerCommandHubView: View {
             botActivities: botActivities,
             boardTimeline: boardTimeline
         )
+    }
+    
+    
+    private func buildContextSources() -> [BeautifulAgentContextSourcePayload] {
+        let snap = CotAgentCoordinator.shared.lastWorkspaceSnapshot
+        var contextSources: [BeautifulAgentContextSourcePayload] = [
+            .init(
+                key: "doc",
+                name: AppLanguage.text("当前文档", en: "Active Doc"),
+                desc: snap?.activeDocumentTitle ?? AppLanguage.text("带入正在编辑的文件正文", en: "Attach active document"),
+                glyph: "doc",
+                insertText: "@当前文档 "
+            ),
+            .init(
+                key: "selection",
+                name: AppLanguage.text("当前选区", en: "Selection"),
+                desc: AppLanguage.text("带入编辑器中选中的片段", en: "Attach selected text"),
+                glyph: "selection",
+                insertText: "@选区 "
+            ),
+            .init(
+                key: "watchlist",
+                name: AppLanguage.text("自选行情", en: "Watchlist"),
+                desc: AppLanguage.text("结合自选股池查行情与分析", en: "Include watchlist stocks"),
+                glyph: "market",
+                insertText: "@自选股 "
+            ),
+            .init(
+                key: "news",
+                name: AppLanguage.text("本地资讯", en: "NEWS"),
+                desc: AppLanguage.text("关联最新缓存的科技与金融热点", en: "Include cached news"),
+                glyph: "news",
+                insertText: "@资讯 "
+            ),
+        ]
+        if let activeTitle = snap?.activeDocumentTitle, !activeTitle.isEmpty {
+            contextSources[0].desc = activeTitle
+        }
+        return contextSources
+    }
+    
+    
+    private func buildSlashCommands() -> [BeautifulAgentSlashCommandPayload] {
+        [
+            .init(key: "meeting", name: "/meeting", desc: AppLanguage.text("进入会议室召集所有 Bot 复盘汇报", en: "Convene all bots in Meeting Room"), insertText: "/meeting "),
+            .init(key: "market", name: "/market", desc: AppLanguage.text("查实时股价并分析走势", en: "Lookup live stock quote"), insertText: "/market "),
+            .init(key: "news", name: "/news", desc: AppLanguage.text("汇总今天最值得关注的 AI/科技热点", en: "Summarize today's news"), insertText: "/news "),
+            .init(key: "memory", name: "/memory", desc: AppLanguage.text("记住我的长期偏好或习惯", en: "Save to long-term memory"), insertText: "/memory "),
+            .init(key: "new", name: "/new", desc: AppLanguage.text("开启一段全新对话", en: "Start a fresh chat"), insertText: "/new"),
+        ]
+    }
+    
+    
+    private func buildIMContacts(
+        avatarDataURL: String,
+        availableBots: [BeautifulAgentBotMentionPayload]
+    ) -> [BeautifulAgentContactPayload] {
+        let contactSeeds: [IMContactSeed] = [
+            IMContactSeed(
+                id: AIBotID.butler.rawValue,
+                name: self.butler.name,
+                nickname: self.butler.nickname,
+                handle: AIBotID.butler.handle,
+                tagline: AIBotID.butler.tagline,
+                accentHex: AIBotID.butler.accentHex,
+                avatarURL: avatarDataURL,
+                isCustom: false,
+                isButler: true
+            ),
+        ] + availableBots.map { bot in
+            IMContactSeed(
+                id: bot.id,
+                name: bot.name,
+                nickname: bot.nickname,
+                handle: bot.handle,
+                tagline: bot.tagline,
+                accentHex: bot.accentHex,
+                avatarURL: bot.avatarURL,
+                isCustom: bot.isCustom ?? false,
+                isButler: false
+            )
+        }
+        return IMContactListBuilder.build(sessions: self.butler.sessions, bots: contactSeeds)
+    }
+    
+    
+    private func buildDocumentLookupMaps() -> (byID: [String: StoredDocumentRecord], byTitle: [String: StoredDocumentRecord]) {
+        var docsByID: [String: StoredDocumentRecord] = [:]
+        var docsByTitle: [String: StoredDocumentRecord] = [:]
+        for doc in self.database.documents where doc.deletedAt == nil {
+            if docsByID[doc.id] == nil { docsByID[doc.id] = doc }
+            if docsByTitle[doc.title] == nil { docsByTitle[doc.title] = doc }
+        }
+        return (docsByID, docsByTitle)
     }
     
     
@@ -1529,7 +1597,9 @@ struct ButlerCommandHubView: View {
     private func buildBotActivities(
         avatarRev: Int,
         tasks: [CotLocalDatabase.AutonomousTaskRow],
-        activeBotID: String
+        activeBotID: String,
+        docsByID: [String: StoredDocumentRecord],
+        docsByTitle: [String: StoredDocumentRecord]
     ) -> [BeautifulAgentBotActivityPayload] {
         let startOfDay = Calendar.current.startOfDay(for: Date())
         var latestByBot: [String: CotLocalDatabase.AutonomousTaskRow] = [:]
@@ -1588,7 +1658,9 @@ struct ButlerCommandHubView: View {
             let deliverableTitle = self.resolveBoardDeliverableTitle(
                 kind: task?.deliverableType,
                 targetID: task?.deliverableID,
-                rawTitle: task?.deliverableTitle
+                rawTitle: task?.deliverableTitle,
+                docsByID: docsByID,
+                docsByTitle: docsByTitle
             )
             let latestTimestampMs: Double? = {
                 if liveWorker != nil { return Date().timeIntervalSince1970 * 1000 }
@@ -1625,7 +1697,9 @@ struct ButlerCommandHubView: View {
     
     private func buildBoardTimeline(
         avatarRev: Int,
-        tasks: [CotLocalDatabase.AutonomousTaskRow]
+        tasks: [CotLocalDatabase.AutonomousTaskRow],
+        docsByID: [String: StoredDocumentRecord],
+        docsByTitle: [String: StoredDocumentRecord]
     ) -> [BeautifulAgentBoardTimelineEventPayload] {
         let botsByID = Dictionary(
             uniqueKeysWithValues: self.botStore.allUnifiedBots(includeDisabled: true).map { ($0.id, $0) }
@@ -1664,7 +1738,9 @@ struct ButlerCommandHubView: View {
             let deliverableTitle = self.resolveBoardDeliverableTitle(
                 kind: task.deliverableType,
                 targetID: task.deliverableID,
-                rawTitle: task.deliverableTitle
+                rawTitle: task.deliverableTitle,
+                docsByID: docsByID,
+                docsByTitle: docsByTitle
             )
             events.append(BeautifulAgentBoardTimelineEventPayload(
                 id: "t:\(task.id)",
@@ -1689,12 +1765,14 @@ struct ButlerCommandHubView: View {
     private func resolveBoardDeliverableTitle(
         kind: String?,
         targetID: String?,
-        rawTitle: String?
+        rawTitle: String?,
+        docsByID: [String: StoredDocumentRecord],
+        docsByTitle: [String: StoredDocumentRecord]
     ) -> String? {
         let clean = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
         if kind == "document" {
-            let matchedDoc = self.database.documents.first { $0.id == targetID || $0.title == clean }
+            let matchedDoc = targetID.flatMap { docsByID[$0] } ?? docsByTitle[clean]
             return DocumentReportTitleResolver.reportLabel(
                 title: clean,
                 content: matchedDoc?.content ?? "",
