@@ -37,7 +37,7 @@ if [[ "$MODE" == "--check" ]]; then
     if [[ "$COUNT" == "1" && -d "$TARGET" ]]; then
         echo "✅ 只有一个副本：$TARGET"
     else
-        echo "⚠️  副本数量：${COUNT}（应为 1，且位于 $TARGET）"
+        echo "⚠️  副本数量：${COUNT}（应为 1，且位于 ${TARGET}）"
     fi
     exit 0
 fi
@@ -114,7 +114,7 @@ echo "${FINAL:-(无)}"
 if [[ "$COUNT" == "1" && "$FINAL" == "$TARGET" ]]; then
     echo "✅ 现在系统里只有一个编辑器：$TARGET"
 elif [[ "$COUNT" == "1" && -d "$TARGET" ]]; then
-    echo "⚠️  磁盘上只有 $TARGET，但 Spotlight 仍报另一个路径（索引尚未刷新，稍等即可）"
+    echo "⚠️  磁盘上只有 ${TARGET}，但 Spotlight 仍报另一个路径（索引尚未刷新，稍等即可）"
 else
     echo "⚠️  仍有 $COUNT 个副本，请检查上面的列表"
     exit 1
