@@ -62,6 +62,7 @@ nonisolated struct TextRestructureMetrics: Equatable, Sendable {
     
     let removedMarkerCount: Int
     let tabIndentedLineCount: Int
+    let realignedLineCount: Int
     let originalCharCount: Int
     let resultCharCount: Int
     
@@ -78,12 +79,14 @@ nonisolated struct TextRestructureMetrics: Equatable, Sendable {
         let tabLines = result
             .components(separatedBy: "\n")
             .count { $0.hasPrefix("\t") }
+        let realigned = Self.computeRealignedLineCount(original: original, result: result)
         let origChars = original.trimmingCharacters(in: .whitespacesAndNewlines).count
         let resChars = result.trimmingCharacters(in: .whitespacesAndNewlines).count
         
         return TextRestructureMetrics(
             removedMarkerCount: removed,
             tabIndentedLineCount: tabLines,
+            realignedLineCount: realigned,
             originalCharCount: origChars,
             resultCharCount: resChars
         )
@@ -97,7 +100,9 @@ nonisolated struct TextRestructureMetrics: Equatable, Sendable {
                 if self.removedMarkerCount > 0 {
                     parts.append(AppLanguage.text("清除 \(self.removedMarkerCount) 处符号", en: "\(self.removedMarkerCount) markers"))
                 }
-                if self.tabIndentedLineCount > 0 {
+                if self.realignedLineCount > 0 {
+                    parts.append(AppLanguage.text("对齐 \(self.realignedLineCount) 行", en: "\(self.realignedLineCount) aligned"))
+                } else if self.tabIndentedLineCount > 0 {
                     parts.append(AppLanguage.text("\(self.tabIndentedLineCount) 行分层", en: "\(self.tabIndentedLineCount) indented"))
                 }
                 if parts.isEmpty {
@@ -124,10 +129,68 @@ nonisolated struct TextRestructureMetrics: Equatable, Sendable {
         pattern: #"(?:\*{1,3}|__|~~|`|^[ \t]*#{1,6}[ \t]+|^[ \t]*>[ \t]?)"#,
         options: .anchorsMatchLines
     )
+    private static let tableSeparatorLineRegex = try! NSRegularExpression(
+        pattern: #"^\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$"#
+    )
     
     private static func countMarkdownNoiseTokens(in text: String) -> Int {
         let range = NSRange(location: 0, length: (text as NSString).length)
         return Self.noiseTokenRegex.numberOfMatches(in: text, range: range)
+    }
+    
+    
+    private static func computeRealignedLineCount(original: String, result: String) -> Int {
+        let origLines = original
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let resLines = result
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        
+        var realigned = 0
+        var origCursor = 0
+        
+        for resLine in resLines {
+            let resIndent = Self.leadingWhitespace(of: resLine)
+            let resTrimmed = resLine.trimmingCharacters(in: .whitespaces)
+            
+            while origCursor < origLines.count,
+                  Self.isStructuralSeparatorLine(origLines[origCursor].trimmingCharacters(in: .whitespaces))
+            {
+                origCursor += 1
+            }
+            guard origCursor < origLines.count else { break }
+            
+            let origLine = origLines[origCursor]
+            let origIndent = Self.leadingWhitespace(of: origLine)
+            let origTrimmed = origLine.trimmingCharacters(in: .whitespaces)
+            
+            if origIndent != resIndent || (origTrimmed == resTrimmed && origLine != resLine) {
+                realigned += 1
+            }
+            origCursor += 1
+        }
+        return realigned
+    }
+    
+    
+    private static func leadingWhitespace(of line: String) -> String {
+        String(line.prefix { $0 == " " || $0 == "\t" || $0 == "\u{00A0}" || $0 == "\u{3000}" })
+    }
+    
+    
+    private static func isStructuralSeparatorLine(_ trimmed: String) -> Bool {
+        if trimmed.hasPrefix("```") { return true }
+        let compact = trimmed.replacingOccurrences(of: " ", with: "")
+        if compact.count >= 3, let marker = compact.first, "-*_".contains(marker), compact.allSatisfy({ $0 == marker }) {
+            return true
+        }
+        let range = NSRange(location: 0, length: (trimmed as NSString).length)
+        return Self.tableSeparatorLineRegex.firstMatch(in: trimmed, range: range) != nil
     }
 }
 
@@ -638,8 +701,15 @@ final class TextRestructureSessionController {
     
     private var textChangeObserver: NSObjectProtocol?
     private var scrollObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var keyEventMonitor: Any?
     
     var onFallbackToPanel: ((AIAction, String, String) -> Void)?
+    
+    deinit {
+        if let monitor = self.keyEventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
     
     
     /// Runs instant local format cleaning (`清洗规整`) with luminous sweep + regret-proof floating review bar.
@@ -741,9 +811,14 @@ final class TextRestructureSessionController {
         self.effectOverlay.startAmbientScan(in: textView, range: targetRange)
         self.presentBar(phase: .loading(generatedChars: 0))
         
+        let tableMetrics = Self.liveTableMetrics(for: textView)
         self.activeTask = Task { @MainActor [weak self, weak textView] in
             do {
-                let rawResult = try await AIService.shared.run(.semanticRestructure, on: sourceOriginal) { [weak self] partial in
+                let cleanedResult = try await AIService.shared.run(
+                    .semanticRestructure,
+                    on: sourceOriginal,
+                    tableMetrics: tableMetrics
+                ) { [weak self] partial in
                     guard let self, self.activeTask != nil else { return }
                     let count = partial.trimmingCharacters(in: .whitespacesAndNewlines).count
                     self.presentBar(phase: .loading(generatedChars: count))
@@ -752,9 +827,8 @@ final class TextRestructureSessionController {
                 guard let self, let textView else { return }
                 self.activeTask = nil
                 
-                let tableMetrics = Self.liveTableMetrics(for: textView)
                 let finalResult = Self.preserveTrailingNewline(
-                    AIDocumentTextCleaner.cleanStructuredPlainText(rawResult, tableMetrics: tableMetrics),
+                    cleanedResult,
                     matching: sourceOriginal
                 )
                 guard !finalResult.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1079,10 +1153,34 @@ final class TextRestructureSessionController {
         let clampedLen = min(max(0, range.length), nsLen - clampedLoc)
         let safeRange = NSRange(location: clampedLoc, length: clampedLen)
         
+        let scrollView = textView.enclosingScrollView
+        let savedOrigin = scrollView?.contentView.bounds.origin
+        let savedSelectedRange = textView.selectedRange()
+        
         self.isApplyingProgrammaticEdit = true
         textView.insertText(replacement, replacementRange: safeRange)
         textView.undoManager?.setActionName(actionName)
         textView.window?.makeFirstResponder(textView)
+        
+        let updatedLen = (textView.string as NSString).length
+        if self.machine?.isWholeDocument == true {
+            let clampedCaret = min(max(0, savedSelectedRange.location), updatedLen)
+            textView.setSelectedRange(NSRange(location: clampedCaret, length: 0))
+        } else {
+            let endLoc = min(updatedLen, safeRange.location + (replacement as NSString).length)
+            textView.setSelectedRange(NSRange(location: endLoc, length: 0))
+        }
+        
+        if let scrollView, let savedOrigin {
+            if let layoutManager = textView.layoutManager, let textContainer = textView.textContainer {
+                layoutManager.ensureLayout(for: textContainer)
+            }
+            let maxY = max(0, textView.frame.height - scrollView.contentView.bounds.height)
+            let clampedY = min(max(0, savedOrigin.y), maxY)
+            scrollView.contentView.scroll(to: CGPoint(x: savedOrigin.x, y: clampedY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        self.effectOverlay.resyncLayout()
         self.isApplyingProgrammaticEdit = false
     }
     
@@ -1133,6 +1231,7 @@ final class TextRestructureSessionController {
         
         if let existing = self.barHostView, existing.superview === hostView {
             existing.rootView = rootView
+            self.installKeyEventMonitorIfNeeded()
             return
         }
         
@@ -1148,6 +1247,7 @@ final class TextRestructureSessionController {
             hosting.trailingAnchor.constraint(lessThanOrEqualTo: hostView.trailingAnchor, constant: -14),
         ])
         self.barHostView = hosting
+        self.installKeyEventMonitorIfNeeded()
         
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.01 : 0.20
@@ -1158,9 +1258,52 @@ final class TextRestructureSessionController {
     
     
     private func removeBarView() {
+        self.removeKeyEventMonitor()
         guard let bar = self.barHostView else { return }
         self.barHostView = nil
         bar.removeFromSuperview()
+    }
+    
+    
+    private func installKeyEventMonitorIfNeeded() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              self.keyEventMonitor == nil
+        else { return }
+        
+        self.keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  let textView = self.textView,
+                  let window = textView.window,
+                  window.isKeyWindow,
+                  window.attachedSheet == nil,
+                  event.window === window
+            else { return event }
+            
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if event.keyCode == 53, flags.isEmpty {
+                if self.activeTask != nil {
+                    self.handleCancelLoading()
+                } else if self.machine != nil {
+                    self.handleRevert()
+                } else {
+                    self.dismiss()
+                }
+                return nil
+            }
+            if event.keyCode == 36, flags == .command, self.activeTask == nil, self.machine != nil {
+                self.handleAccept()
+                return nil
+            }
+            return event
+        }
+    }
+    
+    
+    private func removeKeyEventMonitor() {
+        if let monitor = self.keyEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            self.keyEventMonitor = nil
+        }
     }
     
     

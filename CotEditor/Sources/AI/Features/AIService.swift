@@ -96,6 +96,7 @@ import Observation
     ///   - text: The text to work on.
     ///   - context: Extra context, when the feature has some.
     ///   - images: Pictures to add, for the features that look at the screen or at a file.
+    ///   - tableMetrics: Optional editor Tab-stop metrics used when formatting structured plain-text tables.
     ///   - onPartial: Optional callback receiving progressive text on the MainActor.
     /// - Returns: The answer text.
     /// - Throws: ``AIError`` when the request fails.
@@ -104,6 +105,7 @@ import Observation
         on text: String,
         context: String? = nil,
         images: [AIImage] = [],
+        tableMetrics: AIDocumentTextCleaner.TableLayoutMetrics = .defaultMonospace,
         onPartial: (@MainActor @Sendable (String) -> Void)? = nil
     ) async throws -> String {
         
@@ -199,7 +201,7 @@ import Observation
             onPartial: onPartial
         )
         let result: String = if action.outputsStructuredPlainText {
-            AIDocumentTextCleaner.cleanStructuredPlainText(rawResult)
+            AIDocumentTextCleaner.cleanStructuredPlainText(rawResult, tableMetrics: tableMetrics)
         } else if action.outputsPlainDocumentText {
             AIDocumentTextCleaner.clean(rawResult)
         } else {

@@ -787,6 +787,183 @@ struct Round43VimMaterialProactiveDashboardTests {
     }
     
     
+    @Test func structuredPlainTextCleanerAlignsMultiLevelReportsAndRemainsIdempotent() {
+        // Reproduces the exact multi-section review/report hierarchy across ATX ###, ##/###, and plain-text variants.
+        let variantA = """
+        ### 1. 业绩&贡献指标
+        2026年核心围绕金融智能体评测看板和数据闭环建设，做到上线可用。
+
+        1. 金融智能体评测看板上线与日常供数
+        - 9月正式上线评测平台与可视化看板。
+        - 打通每日评测结果和胜率自动入数仓。
+
+        2. 业务对比、线上排障与多业务看板
+        - 完成13类金融场景竞品对比。
+        - 落地图像、语音、文档解析配套看板。
+
+        相比外部方案的优势：
+        外部通用评测只给总分、查不清金融复杂任务到底错在哪。
+
+        ### 2. 工作要求（工作过程指标）
+        1. 知道论文
+        持续跟踪大模型自动评测偏差等前沿方法。
+
+        2. 知道实现的功能
+        跑通了数据清洗治理到可视化看板的完整链路。
+
+        5. 和自己对比解决了什么问题
+        相比年初靠手工脚本，评测吞吐翻倍。
+        """
+        
+        let variantB = """
+        ## 1. 业绩&贡献指标
+        2026年核心围绕金融智能体评测看板和数据闭环建设，做到上线可用。
+
+        ### 1. 金融智能体评测看板上线与日常供数
+        - 9月正式上线评测平台与可视化看板。
+        - 打通每日评测结果和胜率自动入数仓。
+
+        ### 2. 业务对比、线上排障与多业务看板
+        - 完成13类金融场景竞品对比。
+        - 落地图像、语音、文档解析配套看板。
+
+        **相比外部方案的优势：**
+        外部通用评测只给总分、查不清金融复杂任务到底错在哪。
+
+        ## 2. 工作要求（工作过程指标）
+        ### 1. 知道论文
+        持续跟踪大模型自动评测偏差等前沿方法。
+
+        ### 2. 知道实现的功能
+        跑通了数据清洗治理到可视化看板的完整链路。
+
+        ### 5. 和自己对比解决了什么问题
+        相比年初靠手工脚本，评测吞吐翻倍。
+        """
+        
+        let variantC = """
+        1. 业绩&贡献指标
+            2026年核心围绕金融智能体评测看板和数据闭环建设，做到上线可用。
+
+            1. 金融智能体评测看板上线与日常供数
+            - 9月正式上线评测平台与可视化看板。
+            - 打通每日评测结果和胜率自动入数仓。
+
+            2. 业务对比、线上排障与多业务看板
+            - 完成13类金融场景竞品对比。
+            - 落地图像、语音、文档解析配套看板。
+
+            相比外部方案的优势：
+            外部通用评测只给总分、查不清金融复杂任务到底错在哪。
+
+        2. 工作要求（工作过程指标）
+            1. 知道论文
+            持续跟踪大模型自动评测偏差等前沿方法。
+
+            2. 知道实现的功能
+            跑通了数据清洗治理到可视化看板的完整链路。
+
+            5. 和自己对比解决了什么问题
+            相比年初靠手工脚本，评测吞吐翻倍。
+        """
+        
+        let expected = [
+            "1. 业绩&贡献指标",
+            "\t2026年核心围绕金融智能体评测看板和数据闭环建设，做到上线可用。",
+            "",
+            "\t1. 金融智能体评测看板上线与日常供数",
+            "\t\t- 9月正式上线评测平台与可视化看板。",
+            "\t\t- 打通每日评测结果和胜率自动入数仓。",
+            "",
+            "\t2. 业务对比、线上排障与多业务看板",
+            "\t\t- 完成13类金融场景竞品对比。",
+            "\t\t- 落地图像、语音、文档解析配套看板。",
+            "",
+            "\t相比外部方案的优势：",
+            "\t\t外部通用评测只给总分、查不清金融复杂任务到底错在哪。",
+            "",
+            "2. 工作要求（工作过程指标）",
+            "\t1. 知道论文",
+            "\t\t持续跟踪大模型自动评测偏差等前沿方法。",
+            "",
+            "\t2. 知道实现的功能",
+            "\t\t跑通了数据清洗治理到可视化看板的完整链路。",
+            "",
+            "\t5. 和自己对比解决了什么问题",
+            "\t\t相比年初靠手工脚本，评测吞吐翻倍。",
+        ].joined(separator: "\n")
+        
+        let cleanedA = AIDocumentTextCleaner.cleanStructuredPlainText(variantA)
+        let cleanedB = AIDocumentTextCleaner.cleanStructuredPlainText(variantB)
+        let cleanedC = AIDocumentTextCleaner.cleanStructuredPlainText(variantC)
+        #expect(cleanedA == expected)
+        #expect(cleanedB == expected)
+        #expect(cleanedC == expected)
+        
+        // Strict idempotency: running cleanStructuredPlainText again produces byte-identical output.
+        #expect(AIDocumentTextCleaner.cleanStructuredPlainText(cleanedA) == cleanedA)
+        
+        // Pure-alignment metrics report aligned line count cleanly even with zero Markdown markers.
+        let metrics = TextRestructureMetrics.compute(original: variantC, result: cleanedC)
+        #expect(metrics.realignedLineCount > 0)
+        #expect(metrics.summaryText(for: .formatClean).contains("对齐"))
+    }
+    
+    
+    @Test func structuredPlainTextCleanerHandlesDecimalsChineseTiersAndWhitespaceHygiene() {
+        let input = """
+        **一、背景说明**
+        \u{3000}（一）核心目标
+        \u{00A0}\u{00A0}\u{00A0}\u{00A0}（1）能力建设
+            -   **重点一**：支持 `2.0 版本` 与 3.14 倍提速。
+
+        **二、架构与指标**
+            1.1 架构拆解
+            1.1.1 指标定义
+            采用统一口径。\u{200B}
+
+        **三、实施步骤**
+            1.无空格中文标题
+            第一阶段完成验证。
+            2.   对齐测试
+            第二阶段上线。
+        """
+        
+        let cleaned = AIDocumentTextCleaner.cleanStructuredPlainText(input)
+        let lines = cleaned.components(separatedBy: "\n")
+        
+        #expect(!cleaned.contains("\u{200B}"))
+        #expect(!cleaned.contains("\u{00A0}"))
+        #expect(!cleaned.contains("\u{3000}"))
+        #expect(!cleaned.contains("**"))
+        
+        #expect(lines.contains("一、背景说明"))
+        #expect(lines.contains("\t（一）核心目标"))
+        #expect(lines.contains("\t\t（1）能力建设"))
+        #expect(lines.contains("\t\t\t- 重点一：支持 2.0 版本 与 3.14 倍提速。"))
+        #expect(lines.contains("二、架构与指标"))
+        #expect(lines.contains("\t1.1 架构拆解"))
+        #expect(lines.contains("\t\t1.1.1 指标定义"))
+        #expect(lines.contains("\t\t\t采用统一口径。"))
+        #expect(lines.contains("三、实施步骤"))
+        #expect(lines.contains("\t1. 无空格中文标题"))
+        #expect(lines.contains("\t\t第一阶段完成验证。"))
+        #expect(lines.contains("\t2. 对齐测试"))
+        #expect(lines.contains("\t\t第二阶段上线。"))
+        
+        // 4-space paragraph and 4-space bullet under a heading align to identical single-Tab column.
+        let mixedFourSpace = """
+        ## 方案说明
+            第一段正文描述。
+            - 要点一
+            - 要点二
+        """
+        let mixedCleaned = AIDocumentTextCleaner.cleanStructuredPlainText(mixedFourSpace)
+        #expect(mixedCleaned == "方案说明\n\t第一段正文描述。\n\t- 要点一\n\t- 要点二")
+        #expect(AIDocumentTextCleaner.cleanStructuredPlainText(cleaned) == cleaned)
+    }
+    
+    
     @Test func contextMenuQuickHighlightRowFitsAllIconsWithBalancedDividerClearance() {
         let count = min(QuickHighlightRowMetrics.maxQuickSwatches, HighlightColor.allCases.count)
         let minW = QuickHighlightRowMetrics.minimumWidth(swatchCount: count)
