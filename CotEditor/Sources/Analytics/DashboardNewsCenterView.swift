@@ -104,38 +104,19 @@ struct DashboardNewsCenterView: View {
         self.tokens.primaryInk.opacity(self.tokens.isDark ? 0.48 : 0.46)
     }
     
-    private func matchesSearch(_ item: AIHotNewsItem, query: String) -> Bool {
-        if item.title.lowercased().contains(query)
-            || item.displayPublisherLabel.lowercased().contains(query)
-            || item.source.lowercased().contains(query)
-            || (item.tag?.lowercased().contains(query) ?? false)
-            || (item.summary?.lowercased().contains(query) ?? false)
-        {
-            return true
-        }
-        if let cachedBody = self.newsService.articleContents[item.id]?.markdownBody.lowercased(),
-           cachedBody.contains(query)
-        {
-            return true
-        }
-        return false
-    }
-    
     private var displayedItems: [AIHotNewsItem] {
         // In vertical scroll reading mode, always stream the unified feed cleanly without category filter friction.
         let effectiveCategory: NewsFeedCategory = self.isShortFeedMode
             ? (self.initialCategory ?? .all)
             : self.selectedCategory
-        let base = self.newsService.feedItems(for: effectiveCategory)
-        let query = self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return base }
-        return base.filter { self.matchesSearch($0, query: query) }
+        return self.newsService.searchItems(in: effectiveCategory, query: self.searchText)
     }
     
     private var crossCategorySearchMatchCount: Int {
-        let query = self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty, self.selectedCategory != .all else { return 0 }
-        return self.newsService.feedItems(for: .all).filter { self.matchesSearch($0, query: query) }.count
+        guard !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              self.selectedCategory != .all
+        else { return 0 }
+        return self.newsService.countSearchMatches(in: .all, query: self.searchText)
     }
     
     private var selectedItem: AIHotNewsItem? {

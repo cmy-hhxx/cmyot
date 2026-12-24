@@ -929,6 +929,20 @@ final class AIHotNewsService {
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
     
     
+    @ObservationIgnored private var searchIndex = NewsSearchIndex()
+    
+    func searchItems(in category: NewsFeedCategory, query: String) -> [AIHotNewsItem] {
+        let base = self.feedItems(for: category)
+        return self.searchIndex.filter(items: base, articleContents: self.articleContents, query: query)
+    }
+    
+    
+    func countSearchMatches(in category: NewsFeedCategory, query: String) -> Int {
+        let base = self.feedItems(for: category)
+        return self.searchIndex.countMatches(items: base, articleContents: self.articleContents, query: query)
+    }
+    
+    
     func feedItems(for category: NewsFeedCategory) -> [AIHotNewsItem] {
         let base = (category == .all)
             ? self.items
@@ -962,6 +976,7 @@ final class AIHotNewsService {
         self.items = newItems
         self.categoryDisplayOrder.removeAll()
         self.shownBatchIDsByCategory.removeAll()
+        self.searchIndex.invalidateAll()
         self.feedRefreshToken &+= 1
     }
     
@@ -1041,6 +1056,7 @@ final class AIHotNewsService {
         var normalized = content
         normalized.blocks = Self.sanitizedArticleBlocks(content.blocks)
         self.articleContents[itemID] = normalized
+        self.searchIndex.invalidate(itemID: itemID)
         self.articleAccessOrder.removeAll { $0 == itemID }
         self.articleAccessOrder.append(itemID)
         while self.articleAccessOrder.count > Self.maxCachedArticles {
