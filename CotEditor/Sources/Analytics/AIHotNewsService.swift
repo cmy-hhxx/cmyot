@@ -2186,14 +2186,72 @@ final class AIHotNewsService {
     }
     
     
+    private nonisolated static let lowSignalPrefixUTF8: [[UInt8]] = [
+        "subscribe", "sign up", "privacy policy", "terms of service", "sponsored:",
+    ].map { Array($0.utf8) }
+    
+    private nonisolated static let denseKeywordUTF8: [[UInt8]] = [
+        "release", "open source", "paper", "benchmark", "agent", "llm", "model", "gpt", "claude",
+        "gemini", "deepseek", "qwen", "architecture", "inference", "training", "mcp", "swift",
+        "开源", "发布", "架构", "论文", "模型", "推理", "基准", "深度", "财报", "美联储", "芯片",
+    ].map { Array($0.utf8) }
+    
+    
+    private nonisolated static func asciiLowercasedUTF8(_ string: String) -> [UInt8] {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(string.utf8.count)
+        for b in string.utf8 {
+            bytes.append((b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b)
+        }
+        return bytes
+    }
+    
+    
+    private nonisolated static func utf8Contains(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
+        let nCount = needle.count
+        let hCount = haystack.count
+        guard nCount > 0, hCount >= nCount else { return false }
+        let first = needle[0]
+        let limit = hCount - nCount
+        var i = 0
+        while i <= limit {
+            if haystack[i] == first {
+                var j = 1
+                while j < nCount && haystack[i + j] == needle[j] {
+                    j += 1
+                }
+                if j == nCount { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+    
+    
     /// Filters out empty or ultra-low-signal headlines so the mixed stream stays information-dense.
     nonisolated static func isHighSignalPost(_ item: AIHotNewsItem) -> Bool {
-        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard title.count >= 8 else { return false }
-        let lower = title.lowercased()
-        let lowSignalPrefixes = ["subscribe", "sign up", "privacy policy", "terms of service", "sponsored:"]
-        if lowSignalPrefixes.contains(where: { lower.hasPrefix($0) }) {
-            return false
+        let utf8 = item.title.utf8
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+        while start < end && (utf8[start] == 0x20 || utf8[start] == 0x09 || utf8[start] == 0x0A || utf8[start] == 0x0D) {
+            start = utf8.index(after: start)
+        }
+        while end > start {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                end = prev
+            } else {
+                break
+            }
+        }
+        let trimmed = item.title[start..<end]
+        guard trimmed.utf8.count >= 8, trimmed.count >= 8 else { return false }
+        let trimmedBytes = Self.asciiLowercasedUTF8(String(trimmed.prefix(20)))
+        for prefix in Self.lowSignalPrefixUTF8 {
+            if trimmedBytes.count >= prefix.count, trimmedBytes.starts(with: prefix) {
+                return false
+            }
         }
         return true
     }
@@ -2205,24 +2263,26 @@ final class AIHotNewsService {
         if let heat = item.heatScore, heat > 0 {
             score += min(120.0, Double(heat) * 0.85)
         }
-        let len = item.title.count
-        if (14...110).contains(len) {
-            score += 18.0
+        let byteCount = item.title.utf8.count
+        if byteCount >= 14 {
+            let len = item.title.count
+            if (14...110).contains(len) {
+                score += 18.0
+            }
         }
         if item.coverURLString != nil {
             score += 8.0
         }
-        let lower = item.title.lowercased()
-        let denseKeywords = [
-            "release", "open source", "paper", "benchmark", "agent", "llm", "model", "gpt", "claude",
-            "gemini", "deepseek", "qwen", "architecture", "inference", "training", "mcp", "swift",
-            "开源", "发布", "架构", "论文", "模型", "推理", "基准", "深度", "财报", "美联储", "芯片",
-        ]
-        if denseKeywords.contains(where: { lower.contains($0) }) {
-            score += 16.0
+        let lowerBytes = Self.asciiLowercasedUTF8(item.title)
+        for keyword in Self.denseKeywordUTF8 {
+            if Self.utf8Contains(lowerBytes, needle: keyword) {
+                score += 16.0
+                break
+            }
         }
         if let published = item.publishedAt {
-            let ageHours = max(0, Date().timeIntervalSince(published) / 3600.0)
+            let nowRef = CFAbsoluteTimeGetCurrent()
+            let ageHours = max(0, (nowRef - published.timeIntervalSinceReferenceDate) / 3600.0)
             score += max(0, 24.0 - ageHours * 0.5)
         }
         return score
