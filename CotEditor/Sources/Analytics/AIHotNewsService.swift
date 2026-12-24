@@ -326,12 +326,22 @@ final class AIHotNewsService {
         .init(urlString: "https://lobste.rs/rss", label: "Lobsters", category: .xSocial, format: .rss, isPrimaryAIHot: false),
     ]
     
-    private(set) var items: [AIHotNewsItem] = []
+    private(set) var items: [AIHotNewsItem] = [] {
+        didSet {
+            self.cachedFeedItemsByCategory.removeAll(keepingCapacity: true)
+            self.searchIndex.invalidateAll()
+        }
+    }
     private(set) var isLoading = false
     private(set) var lastUpdatedAt: Date?
     private(set) var loadFailed = false
     private(set) var feedRefreshToken: UInt64 = 0
-    @ObservationIgnored private var categoryDisplayOrder: [NewsFeedCategory: [String]] = [:]
+    @ObservationIgnored private var categoryDisplayOrder: [NewsFeedCategory: [String]] = [:] {
+        didSet {
+            self.cachedFeedItemsByCategory.removeAll(keepingCapacity: true)
+        }
+    }
+    @ObservationIgnored private var cachedFeedItemsByCategory: [NewsFeedCategory: [AIHotNewsItem]] = [:]
     @ObservationIgnored private var shownBatchIDsByCategory: [NewsFeedCategory: Set<String>] = [:]
     var selectedCategory: NewsFeedCategory = .all {
         didSet {
@@ -433,15 +443,19 @@ final class AIHotNewsService {
     
     
     func feedItems(for category: NewsFeedCategory) -> [AIHotNewsItem] {
+        if let cached = self.cachedFeedItemsByCategory[category] {
+            return cached
+        }
         let base = (category == .all)
             ? self.items
             : self.items.filter { $0.resolvedCategory == category }
         guard let customOrder = self.categoryDisplayOrder[category], !customOrder.isEmpty else {
+            self.cachedFeedItemsByCategory[category] = base
             return base
         }
         let rankByID = Dictionary(uniqueKeysWithValues: customOrder.enumerated().map { ($0.element, $0.offset) })
         let enumerated = Array(base.enumerated())
-        return enumerated.sorted { lhs, rhs in
+        let sorted = enumerated.sorted { lhs, rhs in
             switch (rankByID[lhs.element.id], rankByID[rhs.element.id]) {
                 case (.some(let lRank), .some(let rRank)):
                     return lRank < rRank
@@ -453,6 +467,8 @@ final class AIHotNewsService {
                     return lhs.offset < rhs.offset
             }
         }.map(\.element)
+        self.cachedFeedItemsByCategory[category] = sorted
+        return sorted
     }
     
     

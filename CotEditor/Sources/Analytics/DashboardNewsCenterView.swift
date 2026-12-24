@@ -46,6 +46,7 @@ struct DashboardNewsCenterView: View {
     @State private var shortFeedTransitionEdge: Edge = .bottom
     @State private var isHistoryPopoverPresented: Bool = false
     @State private var feedScrollResetToken: UInt64 = 0
+    @State private var visibleGridBatchLimit: Int = 36
     @FocusState private var isSearchFieldFocused: Bool
     @State private var availableModels: [NewsChatModelOption] = []
     @State private var cachedModelOptions: [AgentModelOption] = []
@@ -214,6 +215,7 @@ struct DashboardNewsCenterView: View {
         }
         .onChange(of: self.selectedCategory) { _, _ in
             self.shortFeedIndex = 0
+            self.visibleGridBatchLimit = 36
             self.feedScrollResetToken &+= 1
             self.syncShortFeedStorySideEffects()
         }
@@ -1024,9 +1026,10 @@ struct DashboardNewsCenterView: View {
                 ScrollViewReader { scrollProxy in
                     ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 14) {
+                            let visibleItems = Array(items.prefix(self.visibleGridBatchLimit))
                             let gridColumns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: colCount)
                             LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 14) {
-                                ForEach(items) { item in
+                                ForEach(visibleItems) { item in
                                     NewsEditorialCardView(
                                         item: item,
                                         cover: self.newsService.cachedCoverImage(for: item),
@@ -1056,6 +1059,14 @@ struct DashboardNewsCenterView: View {
                             .id("news-feed-top")
                             .transition(.opacity)
                             .animation(DashMotion.quick, value: refreshToken)
+                            
+                            if visibleItems.count < items.count {
+                                Color.clear
+                                    .frame(height: 1)
+                                    .onAppear {
+                                        self.visibleGridBatchLimit = min(items.count, self.visibleGridBatchLimit + 36)
+                                    }
+                            }
                         }
                         .padding(.horizontal, horizontalPad)
                         .padding(.top, 14)
