@@ -696,6 +696,34 @@ final class AIHotNewsService {
     }
     
     
+    @discardableResult
+    func appendToWeeklyReport(_ item: AIHotNewsItem) -> String {
+        let brief = self.aiBriefs[item.id]
+        let fragment = CotAIContextBus.formatWeeklyReportFragment(item: item, aiBrief: brief)
+        self.database.appendWeeklyReportFragment(fragment)
+        return fragment
+    }
+    
+    
+    func saveInsightToMemory(_ item: AIHotNewsItem, insight: String? = nil) {
+        guard self.database === CotLocalDatabase.shared else { return }
+        let detail = (insight?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? insight!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (self.aiBriefs[item.id] ?? item.summary ?? "")
+        let dimension: KYCDimension = (item.resolvedCategory == .finance) ? .finance : .informationDiet
+        CotMemoryStore.shared.upsertMemory(
+            dimension: dimension,
+            factKey: "news_insight_\(item.id.prefix(24))",
+            title: String(item.title.prefix(80)),
+            detail: String(detail.prefix(320)),
+            confidence: 0.85,
+            source: "news_reader",
+            evidenceRef: item.urlString,
+            actorBot: AIBotID.readingCompanion.rawValue
+        )
+    }
+    
+    
     func setAIBrief(_ brief: String, for itemID: String) {
         let cleaned = brief.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty {

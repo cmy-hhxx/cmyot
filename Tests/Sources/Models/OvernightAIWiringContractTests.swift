@@ -132,5 +132,12 @@ struct OvernightAIWiringContractTests {
         #expect(context.contains("cot://news/ai-primary"))
         #expect(context.contains("cot://news/ai-primary/related"))
         #expect(context.contains("Metal 4 内存调度优化"))
+        
+        service.setAIBrief("M5 首字延迟降低 42%。", for: primary.id)
+        let savedBullet = service.appendToWeeklyReport(primary)
+        #expect(savedBullet.contains("[TechCrunch]"))
+        #expect(savedBullet.contains("M5 首字延迟降低 42%"))
+        let storedFragments = db.string(forKey: CotLocalDatabase.ConfigKey.weeklyReportFragments)
+        #expect(storedFragments.contains(savedBullet))
     }
 }

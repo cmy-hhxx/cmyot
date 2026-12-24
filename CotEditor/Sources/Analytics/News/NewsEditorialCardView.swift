@@ -25,6 +25,7 @@ struct NewsEditorialCardView: View, Equatable {
     let onAppearLoadCover: () -> Void
     let onToggleBookmark: () -> Void
     let onOpenAsNote: () -> Void
+    let onAddToWeeklyReport: () -> Void
     let onTap: () -> Void
     
     @State private var isHovered = false
@@ -121,6 +122,11 @@ struct NewsEditorialCardView: View, Equatable {
                 self.onOpenAsNote()
             } label: {
                 Label(AppLanguage.text("存为 Markdown 笔记", en: "Save as Markdown Note"), systemImage: "square.and.pencil")
+            }
+            Button {
+                self.onAddToWeeklyReport()
+            } label: {
+                Label(AppLanguage.text("加入周报素材", en: "Add to Weekly Report"), systemImage: "calendar.badge.plus")
             }
             if let url = self.item.url {
                 Divider()

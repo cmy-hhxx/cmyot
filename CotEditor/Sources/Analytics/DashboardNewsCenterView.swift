@@ -53,6 +53,7 @@ struct DashboardNewsCenterView: View {
     @State private var selectedModel: NewsChatModelOption?
     @State private var isModelPopoverOpen: Bool = false
     @State private var copiedMessageID: String?
+    @State private var addedWeeklyItemID: String?
     @State private var chatWidthFraction: CGFloat = 0.38
     @State private var dragStartChatFraction: CGFloat?
     @State private var isSplitDividerHovering: Bool = false
@@ -588,6 +589,20 @@ struct DashboardNewsCenterView: View {
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
                 
+                let isAddedWeekly = (self.addedWeeklyItemID == item.id)
+                Button {
+                    self.newsService.appendToWeeklyReport(item)
+                    self.addedWeeklyItemID = item.id
+                } label: {
+                    self.toolbarChromeLabel(
+                        icon: isAddedWeekly ? "checkmark" : "calendar.badge.plus",
+                        title: isAddedWeekly ? AppLanguage.text("已入周报", en: "Added") : AppLanguage.text("入周报", en: "Weekly"),
+                        isActive: isAddedWeekly
+                    )
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                
                 Button {
                     self.openArticleAsStudyNote(item)
                 } label: {
@@ -1049,6 +1064,9 @@ struct DashboardNewsCenterView: View {
                                         },
                                         onOpenAsNote: {
                                             self.openArticleAsStudyNote(item)
+                                        },
+                                        onAddToWeeklyReport: {
+                                            self.newsService.appendToWeeklyReport(item)
                                         }
                                     ) {
                                         self.selectedItemID = item.id
