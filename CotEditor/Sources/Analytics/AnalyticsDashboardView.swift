@@ -1930,6 +1930,7 @@ private struct DashboardNewsColumnCard: View {
                             .foregroundStyle(self.palette.pine)
                         
                         Image(systemName: "chevron.right")
+                            .symbolRenderingMode(.hierarchical)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(self.palette.mutedInk)
                     }
@@ -1953,14 +1954,15 @@ private struct DashboardNewsColumnCard: View {
                                 }
                             } label: {
                                 Text(cat == .xSocial ? "X" : cat.label)
-                                    .font(.system(size: 11, weight: active ? .medium : .regular))
-                                    .foregroundStyle(active ? self.palette.tokens.onAccentInk : self.palette.secondaryInk)
-                                    .padding(.horizontal, 7)
+                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? self.palette.pine : self.palette.secondaryInk)
+                                    .padding(.horizontal, 8)
                                     .frame(height: 20)
                                     .background(
                                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(active ? self.palette.accentFill : Color.clear)
+                                            .fill(active ? self.palette.tokens.card : Color.clear)
                                     )
+                                    .shadow(color: active ? Color.black.opacity(self.palette.tokens.isDark ? 0.20 : 0.06) : .clear, radius: 1, x: 0, y: 0.5)
                                     .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -2153,32 +2155,46 @@ private struct NewsCompactGridCard: View {
             case .ai, .all: self.palette.accentFill
         }
         
+        let hasCover = (self.cover != nil)
+        let showThumb = hasCover && metrics.showsThumbnail
+        let summarySnippet = hasCover ? "" : (self.item.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        
         Button(action: self.onTap) {
-            HStack(alignment: .center, spacing: 9) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(self.item.title)
-                        .font(.system(size: 11.5, weight: self.isRead ? .regular : .semibold))
+                        .font(.system(size: 12, weight: self.isRead ? .regular : .semibold))
                         .foregroundStyle(self.isRead ? self.palette.secondaryInk : self.palette.pine)
-                        .lineLimit(metrics.titleLineLimit, reservesSpace: true)
-                        .lineSpacing(1.5)
+                        .lineLimit(showThumb ? metrics.titleLineLimit : (self.cardHeight >= 96 ? 2 : 2))
+                        .lineSpacing(1.8)
                         .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
+                    
+                    if !summarySnippet.isEmpty && self.cardHeight >= 86 {
+                        Text(summarySnippet)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(self.palette.mutedInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     
                     Spacer(minLength: 2)
                     
                     HStack(spacing: 4) {
                         if !self.isRead {
                             Circle()
-                                .fill(self.palette.accentFill)
+                                .fill(tint)
                                 .frame(width: 4.5, height: 4.5)
                         }
                         Text(category == .xSocial ? "X" : category.badgeLabel)
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(tint)
                         
                         if !publisher.isEmpty {
                             Text("· \(publisher)")
-                                .font(.system(size: 9.5))
+                                .font(.system(size: 10))
                                 .foregroundStyle(self.palette.mutedInk)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -2188,29 +2204,29 @@ private struct NewsCompactGridCard: View {
                         
                         if let published = self.item.publishedAt {
                             Text(Self.shortAge(from: published))
-                                .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(self.palette.mutedInk.opacity(0.82))
+                                .font(.system(size: 10, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(self.palette.mutedInk.opacity(0.85))
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 
-                if metrics.showsThumbnail {
-                    self.thumbnailView(width: metrics.thumbnailWidth, height: metrics.thumbnailHeight, tint: tint)
+                if showThumb, let cover = self.cover {
+                    self.thumbnailView(cover: cover, width: metrics.thumbnailWidth, height: metrics.thumbnailHeight)
                 }
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(width: self.cardWidth, height: self.cardHeight, alignment: .topLeading)
             .background(self.isHovered ? self.palette.insetHover : self.palette.inset)
             .clipShape(RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous)
-                    .strokeBorder(self.isHovered ? self.palette.hairlineStrong : Color.clear, lineWidth: 0.7)
+                    .strokeBorder(self.isHovered ? self.palette.hairlineStrong : self.palette.hairline.opacity(0.45), lineWidth: 0.6)
             )
             .contentShape(RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous))
         }
-        .buttonStyle(DashboardCardButtonStyle(pressedScale: 0.992))
+        .buttonStyle(.plain)
         .pointerStyle(.link)
         .onAppear {
             self.onAppearLoadCover()
@@ -2224,36 +2240,23 @@ private struct NewsCompactGridCard: View {
     
     
     @ViewBuilder
-    private func thumbnailView(width: CGFloat, height: CGFloat, tint: Color) -> some View {
+    private func thumbnailView(cover: NSImage, width: CGFloat, height: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsCoverRadius, style: .continuous)
-        ZStack {
-            if let cover = self.cover {
-                let sz = cover.size
-                let imgAspect = sz.height > 0 ? (sz.width / sz.height) : 1.5
-                Color.clear
-                    .overlay(alignment: imgAspect < 0.95 ? .top : .center) {
-                        Image(nsImage: cover)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFill()
-                    }
-                    .clipped()
-            } else {
-                LinearGradient(
-                    colors: [
-                        tint.opacity(self.palette.tokens.isDark ? 0.28 : 0.16),
-                        tint.opacity(self.palette.tokens.isDark ? 0.08 : 0.05),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+        let sz = cover.size
+        let imgAspect = sz.height > 0 ? (sz.width / sz.height) : 1.5
+        Color.clear
+            .overlay(alignment: imgAspect < 0.95 ? .top : .center) {
+                Image(nsImage: cover)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
             }
-        }
-        .frame(width: width, height: height)
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(self.palette.hairline.opacity(0.85), lineWidth: 0.5)
-        )
+            .clipped()
+            .frame(width: width, height: height)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(self.palette.hairline.opacity(0.75), lineWidth: 0.5)
+            )
     }
     
     
