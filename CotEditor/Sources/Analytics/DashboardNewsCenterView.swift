@@ -1384,18 +1384,37 @@ struct DashboardNewsCenterView: View {
             )
         }
         
+        let isChinese = (AppLanguage.current == .simplifiedChinese)
+        let activeEditorTitle = CotAgentCoordinator.shared.openEditorDocuments(maxContentChars: 64).first?.title
+        let hasMemory = !(CotMemoryStore.shared.memoryPrompt(.readingCompanion)?.isEmpty ?? true)
+        
         let slashCommands: [BeautifulAgentSlashCommandPayload] = [
             .init(key: "tldr", name: "/tldr", desc: AppLanguage.text("快速提炼核心事实与关键数字", en: "Quick key takeaways"), insertText: AppLanguage.text("请快速用 3-5 条要点提炼这篇文章最核心的事实与关键数字", en: "Quickly summarize the core facts in 3-5 bullets")),
             .init(key: "stock", name: "/stock", desc: AppLanguage.text("查文中涉及公司的实时股价", en: "Lookup related stock quotes"), insertText: AppLanguage.text("查一下文中涉及公司的最新股价和近期走势，并分析市场影响", en: "Lookup live quotes for companies mentioned")),
             .init(key: "note", name: "/note", desc: AppLanguage.text("生成结构化阅读笔记并新建文档", en: "Create structured study note"), insertText: AppLanguage.text("请把这篇文章和核心观点整理成结构化 Markdown 阅读笔记，并直接新建一篇文档保存", en: "Create a structured Markdown note for this article")),
+            .init(key: "weekly", name: "/weekly", desc: AppLanguage.text("浓缩为周报素材条目", en: "Distill into weekly report bullet"), insertText: AppLanguage.text("把这篇文章浓缩成 2 句高密度周报素材，突出数据与结论", en: "Distill this article into 2 concise weekly-report bullets with key figures")),
+            .init(key: "compare", name: "/compare", desc: AppLanguage.text("对照当前编辑器文档", en: "Compare with active editor doc"), insertText: AppLanguage.text("对照我当前打开的文档，指出这篇文章能补充或修正哪些论点", en: "Compare this article with my active editor document and list concrete additions")),
         ]
+        
+        let contextSources = CotAIContextBus.buildWebContextSources(
+            item: item,
+            quotedExcerpt: self.newsQuotedExcerpt,
+            activeEditorTitle: activeEditorTitle,
+            hasMemory: hasMemory,
+            isChinese: isChinese
+        )
+        let suggestions = CotAIContextBus.buildNewsSuggestions(
+            item: item,
+            hasActiveEditorDoc: activeEditorTitle != nil,
+            isChinese: isChinese
+        )
         
         let sourceNote = item.displayPublisherLabel.isEmpty ? item.resolvedCategory.label : item.displayPublisherLabel
         
         return BeautifulAgentHostStatePayload(
             mode: "news",
             isDark: self.tokens.isDark,
-            locale: AppLanguage.current == .simplifiedChinese ? "zh" : "en",
+            locale: isChinese ? "zh" : "en",
             botName: botName,
             botNickname: botNick,
             botAvatarDataURL: avatarDataURL,
@@ -1422,8 +1441,8 @@ struct DashboardNewsCenterView: View {
             selectedModelID: selectedTitle,
             selectedModelTitle: selectedTitle,
             effort: nil,
-            suggestions: [],
-            contextSources: [],
+            suggestions: suggestions,
+            contextSources: contextSources,
             slashCommands: slashCommands
         )
     }
