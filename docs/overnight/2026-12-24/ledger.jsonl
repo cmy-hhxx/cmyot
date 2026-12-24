@@ -3,3 +3,4 @@
 {"round":2,"track":"A","hypothesis":"Upgrade top bars to Apple HIG chrome with SF Symbols rendering modes, fix AI-AI duplicate badge, tighten card ratio and remove duplicate bottom refresh","decision":"keep","commit":"pending"}
 {"round":3,"track":"A","hypothesis":"Fix detail view cover letterbox pillars, align heading/paragraph axis, add standfirst lead and reading time, tighten to 680pt editorial measure","decision":"keep","commit":"pending"}
 {"round":4,"track":"A","hypothesis":"Fix immersive reel resolvedArticleBlocks bug, apply 680pt editorial column, 16:9 hero cover framing, and SF Symbol footer actions","decision":"keep","commit":"pending"}
+{"round":5,"track":"A","hypothesis":"Eliminate hardcoded RGB inks in DashboardNewsCenterView, adopt semantic vibrancy opacity, dark-mode specular card borders, and refine history popover","decision":"keep","commit":"pending"}

@@ -97,15 +97,11 @@ struct DashboardNewsCenterView: View {
     }
     
     private var secondaryInk: Color {
-        self.tokens.isDark
-            ? Color(red: 0.604, green: 0.635, blue: 0.706)
-            : Color(red: 0.306, green: 0.337, blue: 0.408)
+        self.tokens.primaryInk.opacity(self.tokens.isDark ? 0.68 : 0.62)
     }
     
     private var mutedInk: Color {
-        self.tokens.isDark
-            ? Color(red: 0.455, green: 0.490, blue: 0.565)
-            : Color(red: 0.451, green: 0.486, blue: 0.561)
+        self.tokens.primaryInk.opacity(self.tokens.isDark ? 0.48 : 0.46)
     }
     
     private func matchesSearch(_ item: AIHotNewsItem, query: String) -> Bool {
@@ -405,6 +401,7 @@ struct DashboardNewsCenterView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
+        .background(self.hasCustomBackground ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(self.canvasBackground.opacity(0.96)))
     }
     
     
@@ -532,6 +529,7 @@ struct DashboardNewsCenterView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
+        .background(self.hasCustomBackground ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(self.canvasBackground.opacity(0.96)))
     }
     
     
@@ -637,6 +635,7 @@ struct DashboardNewsCenterView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
+        .background(self.hasCustomBackground ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(self.canvasBackground.opacity(0.96)))
     }
     
     
@@ -704,19 +703,18 @@ struct DashboardNewsCenterView: View {
                                             .lineLimit(2)
                                             .multilineTextAlignment(.leading)
                                         
-                                        HStack(spacing: 6) {
+                                        HStack(spacing: 5) {
                                             Text(entry.item.resolvedCategory == .xSocial ? "X" : entry.item.resolvedCategory.badgeLabel)
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(self.tokens.accent)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(self.tokens.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(self.tokens.accentText)
                                             
                                             let pub = entry.item.displayPublisherLabel
                                             if !pub.isEmpty {
+                                                Text("·")
+                                                    .foregroundStyle(self.mutedInk)
                                                 Text(pub)
                                                     .font(.system(size: 11))
-                                                    .foregroundStyle(self.mutedInk)
+                                                    .foregroundStyle(self.secondaryInk)
                                                     .lineLimit(1)
                                             }
                                             
@@ -729,7 +727,7 @@ struct DashboardNewsCenterView: View {
                                             if entry.visitCount > 1 {
                                                 Text("· \(entry.visitCount)次")
                                                     .font(.system(size: 10).monospacedDigit())
-                                                    .foregroundStyle(self.mutedInk.opacity(0.8))
+                                                    .foregroundStyle(self.mutedInk)
                                             }
                                         }
                                     }
@@ -742,8 +740,9 @@ struct DashboardNewsCenterView: View {
                                 Button {
                                     self.newsService.removeBrowsingHistory(id: entry.id)
                                 } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Image(systemName: "xmark.circle.fill")
+                                        .symbolRenderingMode(.hierarchical)
+                                        .font(.system(size: 12))
                                         .foregroundStyle(self.mutedInk)
                                         .frame(width: 20, height: 20)
                                 }
@@ -3014,10 +3013,9 @@ private struct XiaohongshuNewsCard: View, Equatable {
             case .finance:
                 return self.tokens.heat3
             case .xSocial:
-                return Color(red: 0.212, green: 0.478, blue: 0.612)
+                return self.tokens.secondaryAccent
             case .ai, .all:
-                let seed = Int(DashboardNewsCenterView.stableSeed(for: self.item.id) % 2)
-                return seed == 0 ? self.tokens.accent : self.tokens.secondaryAccent
+                return self.tokens.accent
         }
     }
     
@@ -3048,7 +3046,7 @@ private struct XiaohongshuNewsCard: View, Equatable {
         .frame(height: totalCardHeight, alignment: .topLeading)
         .background(
             self.isHovered
-                ? (self.tokens.isDark ? self.tokens.card.opacity(0.96) : self.tokens.card)
+                ? (self.tokens.isDark ? self.tokens.insetHover : self.tokens.card)
                 : self.tokens.card,
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
@@ -3056,13 +3054,13 @@ private struct XiaohongshuNewsCard: View, Equatable {
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    self.isHovered ? self.tokens.hairlineStrong : self.tokens.hairline,
+                    self.isHovered ? self.tokens.hairlineStrong : (self.tokens.isDark ? self.tokens.topSpecular.opacity(0.55) : self.tokens.hairline),
                     lineWidth: self.isHovered ? 1.0 : 0.75
                 )
         )
         .shadow(
-            color: self.tokens.isDark ? Color.black.opacity(0.22) : self.tokens.cardShadow.opacity(self.isHovered ? 0.85 : 0.45),
-            radius: self.isHovered ? 7 : 3,
+            color: self.tokens.isDark ? .clear : self.tokens.cardShadow.opacity(self.isHovered ? 0.75 : 0.40),
+            radius: self.isHovered ? 6 : 2.5,
             x: 0,
             y: self.isHovered ? 2 : 1
         )
