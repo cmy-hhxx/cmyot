@@ -606,16 +606,7 @@ struct DashboardNewsCenterView: View {
                 .pointerStyle(.link)
                 
                 Button {
-                    let noteContent = self.newsService.buildMarkdownStudyNote(for: item)
-                    if let handler = self.onOpenExcerptDocument {
-                        handler(String(item.title.prefix(28)), noteContent)
-                    } else {
-                        CotAgentCoordinator.shared.openNewMarkdownDocument(
-                            title: String(item.title.prefix(28)),
-                            content: noteContent,
-                            splitRight: true
-                        )
-                    }
+                    self.openArticleAsStudyNote(item)
                 } label: {
                     self.toolbarChromeLabel(icon: "square.and.pencil", title: AppLanguage.text("存为笔记", en: "Note"))
                 }
@@ -778,6 +769,20 @@ struct DashboardNewsCenterView: View {
         if innerW >= 600 { return 3 }
         return 2
     }
+    
+    private func openArticleAsStudyNote(_ item: AIHotNewsItem) {
+        let noteContent = self.newsService.buildMarkdownStudyNote(for: item)
+        if let handler = self.onOpenExcerptDocument {
+            handler(String(item.title.prefix(28)), noteContent)
+        } else {
+            CotAgentCoordinator.shared.openNewMarkdownDocument(
+                title: String(item.title.prefix(28)),
+                content: noteContent,
+                splitRight: true
+            )
+        }
+    }
+    
     
     private func triggerFeedRefresh() {
         self.shortFeedIndex = 0
@@ -1043,6 +1048,9 @@ struct DashboardNewsCenterView: View {
                                         },
                                         onToggleBookmark: {
                                             self.newsService.toggleBookmark(item)
+                                        },
+                                        onOpenAsNote: {
+                                            self.openArticleAsStudyNote(item)
                                         }
                                     ) {
                                         self.selectedItemID = item.id
@@ -2433,16 +2441,17 @@ private struct NewsEditorialArticlePane: View, Equatable {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "text.quote")
+                    .symbolRenderingMode(.hierarchical)
                     .font(.system(size: 11, weight: .semibold))
                 Text(AppLanguage.text("引用提问", en: "Quote"))
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(self.bui.accentInk)
             .padding(.horizontal, 10)
             .frame(height: 26)
-            .background(self.bui.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(self.bui.lineStrong, lineWidth: 0.8))
-            .shadow(color: Color.black.opacity(0.06), radius: 4, x: 0, y: 1)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(self.bui.lineStrong, lineWidth: 0.7))
+            .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
@@ -2990,6 +2999,7 @@ private struct XiaohongshuNewsCard: View, Equatable {
     let mutedInk: Color
     let onAppearLoadCover: () -> Void
     let onToggleBookmark: () -> Void
+    let onOpenAsNote: () -> Void
     let onTap: () -> Void
     
     @State private var isHovered = false
@@ -3068,6 +3078,34 @@ private struct XiaohongshuNewsCard: View, Equatable {
         .onTapGesture {
             self.onTap()
         }
+        .contextMenu {
+            Button {
+                self.onTap()
+            } label: {
+                Label(AppLanguage.text("打开阅读", en: "Read Article"), systemImage: "doc.plaintext")
+            }
+            Button {
+                self.onToggleBookmark()
+            } label: {
+                Label(
+                    self.isBookmarked ? AppLanguage.text("取消收藏", en: "Remove Bookmark") : AppLanguage.text("收藏", en: "Bookmark"),
+                    systemImage: self.isBookmarked ? "bookmark.slash" : "bookmark"
+                )
+            }
+            Button {
+                self.onOpenAsNote()
+            } label: {
+                Label(AppLanguage.text("存为 Markdown 笔记", en: "Save as Markdown Note"), systemImage: "square.and.pencil")
+            }
+            if let url = self.item.url {
+                Divider()
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Label(AppLanguage.text("在浏览器打开原文", en: "Open Original in Browser"), systemImage: "arrow.up.right")
+                }
+            }
+        }
         .pointerStyle(.link)
         .onAppear {
             self.onAppearLoadCover()
@@ -3100,8 +3138,13 @@ private struct XiaohongshuNewsCard: View, Equatable {
                     .clipped()
                 
                 if self.isHovered || self.isBookmarked {
-                    self.bookmarkBadgeButton(onPhoto: true)
-                        .padding(10)
+                    HStack(spacing: 5) {
+                        if self.isHovered {
+                            self.noteQuickButton(onPhoto: true)
+                        }
+                        self.bookmarkBadgeButton(onPhoto: true)
+                    }
+                    .padding(10)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -3220,7 +3263,12 @@ private struct XiaohongshuNewsCard: View, Equatable {
             Spacer(minLength: 4)
             
             if showBookmark && (self.isHovered || self.isBookmarked) {
-                self.bookmarkBadgeButton(onPhoto: false)
+                HStack(spacing: 5) {
+                    if self.isHovered {
+                        self.noteQuickButton(onPhoto: false)
+                    }
+                    self.bookmarkBadgeButton(onPhoto: false)
+                }
             }
         }
         .frame(height: 18)
@@ -3243,6 +3291,26 @@ private struct XiaohongshuNewsCard: View, Equatable {
             }
         }
         .frame(height: 16)
+    }
+    
+    
+    private func noteQuickButton(onPhoto: Bool) -> some View {
+        Button {
+            self.onOpenAsNote()
+        } label: {
+            Image(systemName: "square.and.pencil")
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(self.tokens.primaryInk)
+                .frame(width: 22, height: 22)
+                .background(
+                    onPhoto ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(self.tokens.inset),
+                    in: Circle()
+                )
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .help(AppLanguage.text("存为 Markdown 笔记", en: "Save as Markdown Note"))
     }
     
     
