@@ -93,4 +93,44 @@ struct OvernightAIWiringContractTests {
         #expect(weekly.contains("[Bloomberg]"))
         #expect(weekly.contains("关注自由现金流软件龙头"))
     }
+    
+    
+    @MainActor
+    @Test func newsServiceAssemblesUnifiedTurnContextFromFeedAndBlocks() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cot-ai-bus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        
+        let db = CotLocalDatabase(customURL: tempRoot.appendingPathComponent("bus.sqlite3"))
+        let service = AIHotNewsService(database: db, cacheRootDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true))
+        let primary = AIHotNewsItem(
+            id: "ai-primary",
+            title: "M5 端侧推理延迟实测",
+            source: "TechCrunch",
+            urlString: "https://techcrunch.com/m5",
+            category: .ai,
+            summary: "首字延迟显著下降。",
+            contentBlocks: [.paragraph("端侧长上下文推理进入亚百毫秒时代。")]
+        )
+        let related = AIHotNewsItem(
+            id: "ai-related",
+            title: "Metal 4 内存调度优化",
+            source: "Apple Dev",
+            urlString: "https://developer.apple.com/metal",
+            category: .ai
+        )
+        service.replaceItemsForTesting([primary, related])
+        
+        let context = service.assembleTurnContext(
+            for: primary,
+            blocks: service.resolvedArticleBlocks(for: primary),
+            quote: "亚百毫秒时代",
+            maxChars: 3200
+        )
+        #expect(context.contains("cot://news/ai-primary/excerpt"))
+        #expect(context.contains("cot://news/ai-primary"))
+        #expect(context.contains("cot://news/ai-primary/related"))
+        #expect(context.contains("Metal 4 内存调度优化"))
+    }
 }

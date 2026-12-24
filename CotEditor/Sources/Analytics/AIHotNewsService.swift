@@ -1281,6 +1281,34 @@ final class AIHotNewsService {
     }
     
     
+    func assembleTurnContext(
+        for item: AIHotNewsItem,
+        blocks: [NewsArticleBlock],
+        quote: String? = nil,
+        maxChars: Int = 6400
+    ) -> String {
+        let related = self.feedItems(for: item.resolvedCategory)
+            .filter { $0.id != item.id }
+            .prefix(3)
+        let activeDoc = (self.database === CotLocalDatabase.shared)
+            ? CotAgentCoordinator.shared.openEditorDocuments(maxContentChars: 1200).first
+            : nil
+        let memoryPrompt = (self.database === CotLocalDatabase.shared)
+            ? CotMemoryStore.shared.memoryPrompt(.readingCompanion)
+            : nil
+        let envelope = CotAIContextBus.buildNewsEnvelope(
+            item: item,
+            articleBlocks: blocks,
+            quotedExcerpt: quote,
+            relatedItems: Array(related),
+            memorySummary: memoryPrompt,
+            activeEditorTitle: activeDoc?.title,
+            activeEditorExcerpt: activeDoc?.content
+        )
+        return CotAIContextBus.assemblePromptContext(from: envelope, maxChars: maxChars)
+    }
+    
+    
     private func performNewsChatTurn(
         question: String,
         quote: String?,
@@ -1313,11 +1341,8 @@ final class AIHotNewsService {
             blocks = self.resolvedArticleBlocks(for: item)
         }
         let liveItem = self.findItem(byID: itemID) ?? item
-        let fullBody = blocks.map(\.markdownText).joined(separator: "\n\n")
-        let summaryFallback = liveItem.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let bodyContext = !fullBody.isEmpty
-            ? String(fullBody.prefix(4800))
-            : summaryFallback
+        let assembledResources = self.assembleTurnContext(for: liveItem, blocks: blocks, quote: quote)
+        let hasBodyContext = !blocks.isEmpty || !(liveItem.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         
         let promptWithQuote: String = if let quote, !quote.isEmpty {
             """
@@ -1359,7 +1384,7 @@ final class AIHotNewsService {
             标题：\(liveItem.title)
             分类：\(liveItem.resolvedCategory.label)\(sourceNote.isEmpty ? "" : " · \(sourceNote)")
             链接：\(liveItem.urlString)
-            \(bodyContext.isEmpty ? "（当前正文尚未加载，建议调用 web_fetch 抓取原文）" : "正文内容：\n\(bodyContext)")
+            \(hasBodyContext ? "统一上下文资源：\n\(assembledResources)" : "（当前正文尚未加载，建议调用 web_fetch 抓取原文）")
             """
             
             let priorSummary: String? = priorHistory.isEmpty ? nil : priorHistory.compactMap { turn -> String? in
@@ -1552,7 +1577,7 @@ final class AIHotNewsService {
         标题：\(item.title)
         分类：\(item.resolvedCategory.label)\(sourceNote.isEmpty ? "" : " · \(sourceNote)")
         链接：\(item.urlString)
-        \(bodyContext.isEmpty ? "" : "正文内容：\n\(bodyContext)")
+        \(assembledResources.isEmpty ? "" : "统一上下文资源：\n\(assembledResources)")
         """
         
         var wireMessages: [AIMessage] = [.system(systemContext)]
