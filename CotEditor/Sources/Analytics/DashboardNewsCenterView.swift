@@ -1519,7 +1519,9 @@ struct DashboardNewsCenterView: View {
         }
         cb.onOpenNewDocument = { text in
             let title = String(item.title.prefix(24))
-            let docContent = "# \(item.title)\n\n> [原文链接](\(item.urlString))\n\n\(text)"
+            let publisher = item.displayPublisherLabel.isEmpty ? item.resolvedCategory.label : item.displayPublisherLabel
+            let docContent = "# \(item.title)\n\n> \(publisher) · [\(AppLanguage.text("原文", en: "Source"))](\(item.urlString))\n\n\(text)"
+            self.newsService.saveInsightToMemory(item, insight: text)
             if let handler = self.onOpenExcerptDocument {
                 handler(title, docContent)
             } else {

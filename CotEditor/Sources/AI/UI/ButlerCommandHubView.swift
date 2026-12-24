@@ -1461,9 +1461,16 @@ struct ButlerCommandHubView: View {
             .init(
                 key: "news",
                 name: AppLanguage.text("本地资讯", en: "NEWS"),
-                desc: AppLanguage.text("关联最新缓存的科技与金融热点", en: "Include cached news"),
+                desc: AppLanguage.text("收藏摘要、近期已读与热点", en: "Bookmarked briefs, recent & feed"),
                 glyph: "news",
                 insertText: "@资讯 "
+            ),
+            .init(
+                key: "weekly",
+                name: AppLanguage.text("周报素材", en: "Weekly Drafts"),
+                desc: AppLanguage.text("从资讯与文档收集的周报条目", en: "Queued weekly report bullets"),
+                glyph: "doc",
+                insertText: "@周报 "
             ),
         ]
         if let activeTitle = snap?.activeDocumentTitle, !activeTitle.isEmpty {
