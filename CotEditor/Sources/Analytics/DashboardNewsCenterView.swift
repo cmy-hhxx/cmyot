@@ -982,12 +982,12 @@ struct DashboardNewsCenterView: View {
         let items = self.displayedItems
         let refreshToken = self.newsService.feedRefreshToken
         return GeometryReader { geo in
-            let horizontalPad: CGFloat = 12
+            let horizontalPad: CGFloat = 18
             let innerW = min(1480, max(320, geo.size.width - horizontalPad * 2))
             let colCount = Self.columnsForWidth(innerW)
-            let colSpacing: CGFloat = 10
-            let cardWidth = max(140, (innerW - CGFloat(colCount - 1) * colSpacing) / CGFloat(colCount))
-            let coverHeight = max(112, min(164, (cardWidth * 0.58).rounded()))
+            let colSpacing: CGFloat = 14
+            let cardWidth = max(160, (innerW - CGFloat(colCount - 1) * colSpacing) / CGFloat(colCount))
+            let coverHeight = max(116, min(156, (cardWidth * 0.56).rounded()))
             
             if items.isEmpty {
                 VStack(spacing: 10) {
@@ -1035,9 +1035,9 @@ struct DashboardNewsCenterView: View {
             } else {
                 ScrollViewReader { scrollProxy in
                     ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 14) {
                             let gridColumns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: colCount)
-                            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 10) {
+                            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 14) {
                                 ForEach(items) { item in
                                     XiaohongshuNewsCard(
                                         item: item,
@@ -1088,8 +1088,8 @@ struct DashboardNewsCenterView: View {
                             .padding(.bottom, 6)
                         }
                         .padding(.horizontal, horizontalPad)
-                        .padding(.top, 10)
-                        .padding(.bottom, 12)
+                        .padding(.top, 14)
+                        .padding(.bottom, 18)
                         .frame(maxWidth: innerW + horizontalPad * 2, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
@@ -3013,135 +3013,48 @@ private struct XiaohongshuNewsCard: View, Equatable {
     var body: some View {
         let publisher = self.item.displayPublisherLabel
         let sourceLabel = publisher.isEmpty ? self.item.resolvedCategory.label : publisher
-        let initialChar = String(sourceLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
         let summarySnippet = self.item.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let textBodyHeight: CGFloat = 112
+        let totalCardHeight = self.coverHeight + 138
         
-        VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                if let cover = self.cover {
-                    Color.clear
-                        .frame(height: self.coverHeight)
-                        .overlay {
-                            Image(nsImage: cover)
-                                .resizable()
-                                .interpolation(.medium)
-                                .antialiased(true)
-                                .scaledToFill()
-                        }
-                        .clipped()
-                } else {
-                    self.editorialCoverTile(sourceLabel: sourceLabel, initialChar: initialChar)
-                        .frame(height: self.coverHeight)
-                }
-                
-                HStack(spacing: 6) {
-                    if self.showCategoryBadge || self.cover != nil {
-                        Text(self.item.resolvedCategory == .xSocial ? "X" : self.item.resolvedCategory.badgeLabel)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(self.tokens.primaryInk)
-                            .padding(.horizontal, 7)
-                            .frame(height: 20)
-                            .background(self.tokens.card.opacity(0.88), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    
-                    Spacer(minLength: 4)
-                    
-                    if self.isHovered || self.isBookmarked {
-                        Button {
-                            self.onToggleBookmark()
-                        } label: {
-                            Image(systemName: self.isBookmarked ? "bookmark.fill" : "bookmark")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(self.isBookmarked ? self.tokens.accent : self.tokens.primaryInk)
-                                .frame(width: 22, height: 22)
-                                .background(self.tokens.card.opacity(0.90), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                    } else if self.hasAIBrief {
-                        Text("AI")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(self.tokens.onAccentInk)
-                            .padding(.horizontal, 5)
-                            .frame(height: 17)
-                            .background(self.tokens.accent, in: Capsule())
-                    } else if !self.isRead {
-                        Circle()
-                            .fill(self.tokens.accent)
-                            .frame(width: 7, height: 7)
-                    }
-                }
-                .padding(9)
+        Group {
+            if let cover = self.cover {
+                self.photoEditorialCard(
+                    cover: cover,
+                    sourceLabel: sourceLabel,
+                    summarySnippet: summarySnippet,
+                    totalCardHeight: totalCardHeight
+                )
+            } else {
+                self.typographicEditorialCard(
+                    sourceLabel: sourceLabel,
+                    summarySnippet: summarySnippet,
+                    totalCardHeight: totalCardHeight
+                )
             }
-            .frame(maxWidth: .infinity)
-            .clipped()
-            
-            VStack(alignment: .leading, spacing: 6) {
-                Text(self.item.title)
-                    .font(.system(size: 13.5, weight: self.isRead ? .medium : .semibold))
-                    .foregroundStyle(self.isRead ? self.secondaryInk : self.tokens.primaryInk)
-                    .lineLimit(2, reservesSpace: true)
-                    .lineSpacing(2.5)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                
-                Text(summarySnippet.isEmpty ? " " : summarySnippet)
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(self.mutedInk)
-                    .lineLimit(2, reservesSpace: true)
-                    .lineSpacing(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .opacity(summarySnippet.isEmpty ? 0 : 1)
-                
-                Spacer(minLength: 2)
-                
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .fill(self.accentColor.opacity(self.tokens.isDark ? 0.28 : 0.14))
-                        Text(initialChar.isEmpty ? "N" : initialChar)
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(self.accentColor)
-                    }
-                    .frame(width: 18, height: 18)
-                    
-                    Text(sourceLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(self.secondaryInk)
-                        .lineLimit(1)
-                    
-                    Spacer(minLength: 4)
-                    
-                    if let heat = self.item.heatScore, heat > 0 {
-                        Text("\(heat)°")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(self.accentColor)
-                    }
-                    
-                    if let date = self.item.publishedAt {
-                        Text(DashboardNewsCenterView.relativeTimeString(from: date))
-                            .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(self.mutedInk)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(height: textBodyHeight, alignment: .topLeading)
         }
-        .background(self.tokens.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .frame(maxWidth: .infinity)
+        .frame(height: totalCardHeight, alignment: .topLeading)
+        .background(
+            self.isHovered
+                ? (self.tokens.isDark ? self.tokens.card.opacity(0.96) : self.tokens.card)
+                : self.tokens.card,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
                     self.isHovered ? self.tokens.hairlineStrong : self.tokens.hairline,
-                    lineWidth: 0.9
+                    lineWidth: self.isHovered ? 1.0 : 0.75
                 )
         )
-        .shadow(color: self.tokens.cardShadow, radius: self.isHovered ? 8 : 4, x: 0, y: 2)
-        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .shadow(
+            color: self.tokens.isDark ? Color.black.opacity(0.22) : self.tokens.cardShadow.opacity(self.isHovered ? 0.85 : 0.45),
+            radius: self.isHovered ? 7 : 3,
+            x: 0,
+            y: self.isHovered ? 2 : 1
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture {
             self.onTap()
         }
@@ -3157,38 +3070,182 @@ private struct XiaohongshuNewsCard: View, Equatable {
     }
     
     
-    private func editorialCoverTile(sourceLabel: String, initialChar: String) -> some View {
-        let accent = self.accentColor
-        return ZStack(alignment: .bottomLeading) {
-            LinearGradient(
-                colors: [
-                    accent.opacity(self.tokens.isDark ? 0.24 : 0.13),
-                    accent.opacity(self.tokens.isDark ? 0.08 : 0.04),
-                    self.tokens.inset,
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            
-            // Subtle editorial monogram watermark
-            Text(initialChar.isEmpty ? "N" : initialChar)
-                .font(.system(size: 64, weight: .black, design: .rounded))
-                .foregroundStyle(accent.opacity(self.tokens.isDark ? 0.12 : 0.08))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                .padding(.trailing, 14)
-                .padding(.top, 12)
-            
-            VStack(alignment: .leading, spacing: 5) {
-                Capsule()
-                    .fill(accent.opacity(0.75))
-                    .frame(width: 24, height: 3)
+    private func photoEditorialCard(
+        cover: NSImage,
+        sourceLabel: String,
+        summarySnippet: String,
+        totalCardHeight: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topTrailing) {
+                Color.clear
+                    .frame(height: self.coverHeight)
+                    .overlay {
+                        Image(nsImage: cover)
+                            .resizable()
+                            .interpolation(.high)
+                            .antialiased(true)
+                            .scaledToFill()
+                    }
+                    .clipped()
                 
-                Text(sourceLabel)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(self.tokens.primaryInk.opacity(0.86))
-                    .lineLimit(1)
+                if self.isHovered || self.isBookmarked {
+                    self.bookmarkBadgeButton(onPhoto: true)
+                        .padding(10)
+                }
             }
-            .padding(12)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            
+            VStack(alignment: .leading, spacing: 6) {
+                self.cardEyebrowRow(sourceLabel: sourceLabel, showBookmark: false)
+                
+                Text(self.item.title)
+                    .font(.system(size: 13.5, weight: self.isRead ? .medium : .semibold))
+                    .tracking(-0.15)
+                    .foregroundStyle(self.isRead ? self.secondaryInk : self.tokens.primaryInk)
+                    .lineLimit(2)
+                    .lineSpacing(2.5)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                
+                if !summarySnippet.isEmpty {
+                    Text(summarySnippet)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(self.mutedInk)
+                        .lineLimit(2)
+                        .lineSpacing(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                
+                Spacer(minLength: 4)
+                
+                self.cardFooterRow(sourceLabel: sourceLabel)
+            }
+            .padding(.horizontal, 13)
+            .padding(.top, 10)
+            .padding(.bottom, 11)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+    
+    
+    private func typographicEditorialCard(
+        sourceLabel: String,
+        summarySnippet: String,
+        totalCardHeight: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(self.accentColor.opacity(self.tokens.isDark ? 0.55 : 0.42))
+                .frame(height: 2)
+            
+            VStack(alignment: .leading, spacing: 9) {
+                self.cardEyebrowRow(sourceLabel: sourceLabel, showBookmark: true)
+                
+                Text(self.item.title)
+                    .font(.system(size: 15, weight: self.isRead ? .medium : .semibold))
+                    .tracking(-0.2)
+                    .foregroundStyle(self.isRead ? self.secondaryInk : self.tokens.primaryInk)
+                    .lineLimit(3)
+                    .lineSpacing(3.5)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                
+                if !summarySnippet.isEmpty {
+                    Text(summarySnippet)
+                        .font(.system(size: 12.2, weight: .regular))
+                        .foregroundStyle(self.secondaryInk)
+                        .lineLimit(4)
+                        .lineSpacing(3.2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                
+                Spacer(minLength: 6)
+                
+                Rectangle()
+                    .fill(self.tokens.hairline.opacity(0.75))
+                    .frame(height: 0.5)
+                
+                self.cardFooterRow(sourceLabel: sourceLabel)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 11)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+    
+    
+    private func cardEyebrowRow(sourceLabel: String, showBookmark: Bool) -> some View {
+        HStack(spacing: 6) {
+            if !self.isRead {
+                Circle()
+                    .fill(self.accentColor)
+                    .frame(width: 5.5, height: 5.5)
+            }
+            
+            if self.showCategoryBadge {
+                Text(self.item.resolvedCategory == .xSocial ? "X" : self.item.resolvedCategory.badgeLabel)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(self.accentColor)
+            }
+            
+            if self.hasAIBrief {
+                Text("AI")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(self.tokens.accentText)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(self.tokens.accent.opacity(self.tokens.isDark ? 0.20 : 0.12), in: Capsule())
+            }
+            
+            Spacer(minLength: 4)
+            
+            if showBookmark && (self.isHovered || self.isBookmarked) {
+                self.bookmarkBadgeButton(onPhoto: false)
+            }
+        }
+        .frame(height: 18)
+    }
+    
+    
+    private func cardFooterRow(sourceLabel: String) -> some View {
+        HStack(spacing: 6) {
+            Text(sourceLabel)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(self.secondaryInk)
+                .lineLimit(1)
+            
+            Spacer(minLength: 4)
+            
+            if let date = self.item.publishedAt {
+                Text(DashboardNewsCenterView.relativeTimeString(from: date))
+                    .font(.system(size: 10.5, weight: .regular, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(self.mutedInk)
+            }
+        }
+        .frame(height: 16)
+    }
+    
+    
+    private func bookmarkBadgeButton(onPhoto: Bool) -> some View {
+        Button {
+            self.onToggleBookmark()
+        } label: {
+            Image(systemName: self.isBookmarked ? "bookmark.fill" : "bookmark")
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(self.isBookmarked ? self.tokens.accent : self.tokens.primaryInk)
+                .frame(width: 22, height: 22)
+                .background(
+                    onPhoto ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(self.tokens.inset),
+                    in: Circle()
+                )
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
     }
 }
