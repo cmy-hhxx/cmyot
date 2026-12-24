@@ -178,4 +178,37 @@ struct OvernightAIWiringContractTests {
         #expect(digest.contains("SwiftUI 掉帧治理清单"))
         #expect(digest.contains("cot://news/top-feed"))
     }
+    
+    
+    @MainActor
+    @Test func outputSanitizerAndStudyNoteNeverLeakInternalPromptTags() throws {
+        let dirty = "<resource uri=\"cot://news/1\" kind=\"newsArticle\" title=\"T\">核心结论：内存带宽提升 42%。</resource>"
+        let clean = CotAIContextBus.sanitizeModelOutput(dirty)
+        #expect(clean == "核心结论：内存带宽提升 42%。")
+        #expect(!clean.contains("<resource"))
+        
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cot-study-note-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        
+        let db = CotLocalDatabase(customURL: tempRoot.appendingPathComponent("note.sqlite3"))
+        let service = AIHotNewsService(database: db, cacheRootDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true))
+        let item = AIHotNewsItem(
+            id: "note-1",
+            title: "M5 架构实测",
+            source: "TechCrunch",
+            urlString: "https://techcrunch.com/m5",
+            category: .ai,
+            contentBlocks: [.paragraph("端侧模型延迟下降。")]
+        )
+        service.replaceItemsForTesting([item])
+        service.setAIBrief(dirty, for: item.id)
+        
+        let note = service.buildMarkdownStudyNote(for: item)
+        #expect(note.contains("## AI 解读与思考") || note.contains("## AI 核心摘要"))
+        #expect(note.contains("核心结论：内存带宽提升 42%。"))
+        #expect(!note.contains("<resource"))
+        #expect(note.contains("端侧模型延迟下降。"))
+    }
 }

@@ -725,7 +725,7 @@ final class AIHotNewsService {
     
     
     func setAIBrief(_ brief: String, for itemID: String) {
-        let cleaned = brief.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = CotAIContextBus.sanitizeModelOutput(brief)
         if cleaned.isEmpty {
             self.aiBriefs.removeValue(forKey: itemID)
         } else {
@@ -1127,14 +1127,21 @@ final class AIHotNewsService {
         lines.append("")
         
         let messages = self.chatMessages(for: item).filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let brief = CotAIContextBus.sanitizeModelOutput(self.aiBriefs[item.id] ?? "")
+        if !brief.isEmpty && messages.isEmpty {
+            lines.append("## AI 核心摘要")
+            lines.append("")
+            lines.append(brief)
+            lines.append("")
+        }
         if !messages.isEmpty {
             lines.append("## AI 解读与思考")
             lines.append("")
             for msg in messages {
                 if msg.role == .user {
-                    lines.append("**问**：\(msg.text)")
+                    lines.append("**问**：\(CotAIContextBus.sanitizeModelOutput(msg.text))")
                 } else {
-                    lines.append(msg.text)
+                    lines.append(CotAIContextBus.sanitizeModelOutput(msg.text))
                 }
                 lines.append("")
             }

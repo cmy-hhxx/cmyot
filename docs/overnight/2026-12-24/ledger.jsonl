@@ -21,3 +21,4 @@
 {"round":20,"track":"C","hypothesis":"Wire one-click News -> Weekly Report fragment persistence and News -> Reader Memory upsert across AIHotNewsService, detail top bar, and card context menus","decision":"keep","commit":"pending"}
 {"round":21,"track":"C","hypothesis":"Upgrade Butler @NEWS context with CotAIContextBus.buildButlerNewsDigestResource (prioritizing bookmarked briefs & recently read) and add @Weekly fragments context","decision":"keep","commit":"pending"}
 {"round":22,"track":"C","hypothesis":"Expose @Weekly Drafts context source chip in ButlerCommandHubView and persist News AI note exports into Reading Companion memory","decision":"keep","commit":"pending"}
+{"round":23,"track":"C","hypothesis":"Add CotAIContextBus.sanitizeModelOutput anti-leakage guard and wire into setAIBrief + buildMarkdownStudyNote with full contract tests","decision":"keep","commit":"pending"}

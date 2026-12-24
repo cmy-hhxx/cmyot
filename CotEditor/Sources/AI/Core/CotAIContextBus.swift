@@ -382,4 +382,22 @@ nonisolated enum CotAIContextBus {
         
         return Self.assemblePromptContext(from: envelope, maxChars: maxChars)
     }
+    
+    
+    private nonisolated(unsafe) static let leakedTagRegex = try? NSRegularExpression(
+        pattern: #"</?(?:resource|selected_article_excerpt|attached_active_document|attached_selection|attached_watchlist|attached_latest_news|attached_weekly_fragments)\b[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    
+    
+    /// Strips any leaked internal prompt XML delimiters from saved AI briefs and exported Markdown study notes.
+    static func sanitizeModelOutput(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        if text.contains("<"), let regex = Self.leakedTagRegex {
+            let ns = text as NSString
+            text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
