@@ -692,13 +692,22 @@ enum BeautifulAgentUIBundle {
     
     
     @MainActor
+    private static let avatarDataURLCache = NSMapTable<NSImage, NSString>.weakToStrongObjects()
+    
+    
+    @MainActor
     static func avatarDataURL(from image: NSImage?) -> String? {
-        guard let image,
-              let tiff = image.tiffRepresentation,
+        guard let image else { return nil }
+        if let cached = Self.avatarDataURLCache.object(forKey: image) {
+            return cached as String
+        }
+        guard let tiff = image.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff),
               let png = rep.representation(using: .png, properties: [:])
         else { return nil }
-        return "data:image/png;base64,\(png.base64EncodedString())"
+        let encoded = "data:image/png;base64,\(png.base64EncodedString())"
+        Self.avatarDataURLCache.setObject(encoded as NSString, forKey: image)
+        return encoded
     }
 }
 
