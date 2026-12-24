@@ -6,3 +6,4 @@
 {"round":5,"track":"A","hypothesis":"Eliminate hardcoded RGB inks in DashboardNewsCenterView, adopt semantic vibrancy opacity, dark-mode specular card borders, and refine history popover","decision":"keep","commit":"pending"}
 {"round":6,"track":"A","hypothesis":"Remove empty gradient placeholder thumbnails in AnalyticsDashboardView NewsCompactGridCard, add 1-line summary for text-only slots, align segmented control with macOS HIG","decision":"keep","commit":"pending"}
 {"round":7,"track":"A","hypothesis":"Add progressive-disclosure hover quick actions (bookmark + save as Markdown note), macOS native context menu on news cards, and refine quote-to-AI material pill","decision":"keep","commit":"pending"}
+{"round":8,"track":"A","hypothesis":"Add detail-view companion sidebar toggle (Cmd+\\) and instant native frame-0 companion header based on unanimous swapped blind judge feedback","decision":"keep","commit":"pending","judge":"AB=Y (HIGH), BA=FIRST (HIGH)"}

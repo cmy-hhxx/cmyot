@@ -195,7 +195,7 @@ struct DashboardNewsCenterView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 
                 Button("") {
-                    if self.selectedItemID == nil && self.isShortFeedMode {
+                    if self.selectedItemID != nil || self.isShortFeedMode {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.90, blendDuration: 0)) {
                             self.isSideAICollapsed.toggle()
                         }
@@ -622,6 +622,20 @@ struct DashboardNewsCenterView: View {
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
                 }
+                
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.90, blendDuration: 0)) {
+                        self.isSideAICollapsed.toggle()
+                    }
+                } label: {
+                    self.toolbarChromeLabel(
+                        icon: "sidebar.right",
+                        title: AppLanguage.text("伴读", en: "Companion"),
+                        isActive: !self.isSideAICollapsed
+                    )
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
             }
         }
         .padding(.horizontal, 16)
@@ -1183,11 +1197,13 @@ struct DashboardNewsCenterView: View {
                     .equatable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     
-                    self.newsSplitDivider(totalWidth: stageWidth, bui: bui)
-                    
-                    self.aiChatPane(for: item, isCenteredCard: useCenteredCard)
-                        .frame(width: chatWidth)
-                        .frame(maxHeight: .infinity)
+                    if !self.isSideAICollapsed {
+                        self.newsSplitDivider(totalWidth: stageWidth, bui: bui)
+                        
+                        self.aiChatPane(for: item, isCenteredCard: useCenteredCard)
+                            .frame(width: chatWidth)
+                            .frame(maxHeight: .infinity)
+                    }
                 }
                 .transaction { tx in
                     if self.dragStartChatFraction != nil {
@@ -1274,14 +1290,50 @@ struct DashboardNewsCenterView: View {
         let bui = BeautifulUITokens.resolve(isDark: self.tokens.isDark)
         let hostState = self.buildNewsAgentHostState(for: item)
         let callbacks = self.buildNewsAgentCallbacks(for: item)
+        let bg = isCenteredCard ? bui.surface : (self.hasCustomBackground ? bui.surface.opacity(0.88) : bui.page)
         
-        return BeautifulAgentWebView(
-            state: hostState,
-            controller: self.newsChatWebController,
-            callbacks: callbacks
-        )
+        return VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "text.bubble")
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(bui.accentInk)
+                
+                Text(hostState.botNickname.isEmpty ? hostState.botName : hostState.botNickname)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(bui.ink)
+                    .lineLimit(1)
+                
+                Spacer(minLength: 6)
+                
+                if !hostState.selectedModelTitle.isEmpty {
+                    Text(hostState.selectedModelTitle)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(bui.ink3)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(bui.inset, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(bg)
+            
+            Rectangle()
+                .fill(bui.line)
+                .frame(height: 0.75)
+            
+            BeautifulAgentWebView(
+                state: hostState,
+                controller: self.newsChatWebController,
+                callbacks: callbacks
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(isCenteredCard ? bui.surface : (self.hasCustomBackground ? bui.surface.opacity(0.88) : bui.page))
+        .background(bg)
     }
     
     
