@@ -305,8 +305,38 @@ struct DashboardNewsCenterView: View {
     }
     
     
-    /// Ultra-clean top bar for vertical scrolling News mode: zero category filters (`金融/X/AI`),
-    /// zero search/history icon clutter — just calm reading progress and essential text controls.
+    private func toolbarChromeLabel(
+        icon: String? = nil,
+        title: String,
+        isActive: Bool = false
+    ) -> some View {
+        HStack(spacing: 4.5) {
+            if let icon {
+                Image(systemName: icon)
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            Text(title)
+                .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+        }
+        .foregroundStyle(isActive ? self.tokens.accentText : self.secondaryInk)
+        .padding(.horizontal, 9)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isActive ? self.tokens.accent.opacity(self.tokens.isDark ? 0.18 : 0.10) : self.tokens.inset)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    isActive ? self.tokens.accent.opacity(0.28) : self.tokens.hairline.opacity(0.65),
+                    lineWidth: 0.5
+                )
+        )
+    }
+    
+    
+    /// Ultra-clean top bar for vertical scrolling News mode.
     private var shortFeedTopBar: some View {
         let items = self.displayedItems
         let currentIdx = items.isEmpty ? 0 : min(max(0, self.shortFeedIndex), items.count - 1) + 1
@@ -314,16 +344,7 @@ struct DashboardNewsCenterView: View {
         return HStack(spacing: 8) {
             if !self.isEmbeddedInPane {
                 Button(action: self.onClose) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(AppLanguage.text("返回", en: "Back"))
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    self.toolbarChromeLabel(icon: "chevron.left", title: AppLanguage.text("返回", en: "Back"))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -331,6 +352,7 @@ struct DashboardNewsCenterView: View {
             
             Text("NEWS")
                 .font(.system(size: 12.5, weight: .semibold))
+                .tracking(0.4)
                 .foregroundStyle(self.tokens.primaryInk)
             
             if !items.isEmpty {
@@ -344,12 +366,11 @@ struct DashboardNewsCenterView: View {
             Button {
                 self.isSideAICollapsed.toggle()
             } label: {
-                Text(self.isSideAICollapsed ? AppLanguage.text("AI 伴读", en: "AI") : AppLanguage.text("收起 AI", en: "Hide AI"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(self.isSideAICollapsed ? self.secondaryInk : self.tokens.accentText)
-                    .padding(.horizontal, 8)
-                    .frame(height: 23)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                self.toolbarChromeLabel(
+                    icon: "sidebar.right",
+                    title: self.isSideAICollapsed ? AppLanguage.text("伴读", en: "Companion") : AppLanguage.text("收起", en: "Hide"),
+                    isActive: !self.isSideAICollapsed
+                )
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
@@ -357,12 +378,7 @@ struct DashboardNewsCenterView: View {
             Button {
                 self.isShortFeedMode = false
             } label: {
-                Text(AppLanguage.text("网格", en: "Grid"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 23)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                self.toolbarChromeLabel(icon: "square.grid.2x2", title: AppLanguage.text("网格", en: "Grid"))
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
@@ -370,12 +386,10 @@ struct DashboardNewsCenterView: View {
             Button {
                 self.triggerFeedRefresh()
             } label: {
-                Text(self.newsService.isLoading ? AppLanguage.text("刷新中", en: "Loading") : AppLanguage.text("换一批", en: "Refresh"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 23)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                self.toolbarChromeLabel(
+                    icon: "arrow.clockwise",
+                    title: self.newsService.isLoading ? AppLanguage.text("刷新中", en: "Loading") : AppLanguage.text("换一批", en: "Refresh")
+                )
             }
             .buttonStyle(.plain)
             .disabled(self.newsService.isLoading)
@@ -383,19 +397,14 @@ struct DashboardNewsCenterView: View {
             
             if self.isEmbeddedInPane {
                 Button(action: self.onClose) {
-                    Text(AppLanguage.text("文档", en: "Doc"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(self.secondaryInk)
-                        .padding(.horizontal, 8)
-                        .frame(height: 23)
-                        .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    self.toolbarChromeLabel(icon: "doc.text", title: AppLanguage.text("文档", en: "Doc"))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
     }
     
     
@@ -403,16 +412,7 @@ struct DashboardNewsCenterView: View {
         HStack(spacing: 8) {
             if !self.isEmbeddedInPane {
                 Button(action: self.onClose) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(AppLanguage.text("返回", en: "Back"))
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    self.toolbarChromeLabel(icon: "chevron.left", title: AppLanguage.text("返回", en: "Back"))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -434,56 +434,66 @@ struct DashboardNewsCenterView: View {
                         Text(category == .xSocial ? "X" : category.label)
                             .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
                             .foregroundStyle(isActive ? self.tokens.primaryInk : self.secondaryInk)
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, 10)
                             .frame(height: 22)
                             .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                                     .fill(isActive ? self.tokens.card : Color.clear)
                             )
+                            .shadow(color: isActive ? Color.black.opacity(self.tokens.isDark ? 0.22 : 0.06) : .clear, radius: 1.5, x: 0, y: 0.5)
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
                 }
             }
             .padding(2)
-            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(self.tokens.hairline.opacity(0.6), lineWidth: 0.5)
+            )
             
             Spacer(minLength: 8)
             
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10.5))
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(self.mutedInk)
                 TextField(AppLanguage.text("搜索", en: "Search"), text: self.$searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
                     .foregroundStyle(self.tokens.primaryInk)
                     .focused(self.$isSearchFieldFocused)
-                    .frame(minWidth: 96, maxWidth: 160)
+                    .frame(minWidth: 110, maxWidth: 180)
                 if !self.searchText.isEmpty {
                     Button {
                         self.searchText = ""
                     } label: {
-                        Text("×")
-                            .font(.system(size: 12.5, weight: .medium))
+                        Image(systemName: "xmark.circle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.system(size: 11.5))
                             .foregroundStyle(self.mutedInk)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(self.tokens.hairline.opacity(0.65), lineWidth: 0.5)
+            )
             
             Button {
                 self.isHistoryPopoverPresented.toggle()
             } label: {
-                Text(AppLanguage.text("历史", en: "History"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                self.toolbarChromeLabel(
+                    icon: "clock.arrow.circlepath",
+                    title: AppLanguage.text("历史", en: "History"),
+                    isActive: self.isHistoryPopoverPresented
+                )
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
@@ -495,12 +505,7 @@ struct DashboardNewsCenterView: View {
                 self.isShortFeedMode = true
                 self.syncShortFeedStorySideEffects()
             } label: {
-                Text(AppLanguage.text("精读", en: "Read"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                self.toolbarChromeLabel(icon: "rectangle.stack", title: AppLanguage.text("精读", en: "Read"))
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
@@ -508,12 +513,10 @@ struct DashboardNewsCenterView: View {
             Button {
                 self.triggerFeedRefresh()
             } label: {
-                Text(self.newsService.isLoading ? AppLanguage.text("刷新中", en: "Loading") : AppLanguage.text("换一批", en: "Refresh"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(self.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                self.toolbarChromeLabel(
+                    icon: "arrow.clockwise",
+                    title: self.newsService.isLoading ? AppLanguage.text("刷新中", en: "Loading") : AppLanguage.text("换一批", en: "Refresh")
+                )
             }
             .buttonStyle(.plain)
             .disabled(self.newsService.isLoading)
@@ -521,19 +524,14 @@ struct DashboardNewsCenterView: View {
             
             if self.isEmbeddedInPane {
                 Button(action: self.onClose) {
-                    Text(AppLanguage.text("文档", en: "Doc"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(self.secondaryInk)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    self.toolbarChromeLabel(icon: "doc.text", title: AppLanguage.text("文档", en: "Doc"))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
     }
     
     
@@ -543,16 +541,7 @@ struct DashboardNewsCenterView: View {
             Button {
                 self.selectedItemID = nil
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(AppLanguage.text("全部", en: "All"))
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .foregroundStyle(self.secondaryInk)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                self.toolbarChromeLabel(icon: "chevron.left", title: AppLanguage.text("全部", en: "All"))
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
@@ -567,43 +556,53 @@ struct DashboardNewsCenterView: View {
             
             Spacer(minLength: 8)
             
-            HStack(spacing: 2) {
+            HStack(spacing: 1) {
                 Button {
                     if let prev = neighbors.previous { self.selectedItemID = prev.id }
                 } label: {
                     Image(systemName: "chevron.left")
+                        .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(neighbors.previous != nil ? self.secondaryInk : self.mutedInk.opacity(0.35))
-                        .frame(width: 24, height: 24)
+                        .foregroundStyle(neighbors.previous != nil ? self.secondaryInk : self.mutedInk.opacity(0.32))
+                        .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
                 .disabled(neighbors.previous == nil)
                 .pointerStyle(neighbors.previous != nil ? .link : .default)
                 
+                Rectangle()
+                    .fill(self.tokens.hairline.opacity(0.7))
+                    .frame(width: 0.5, height: 14)
+                
                 Button {
                     if let next = neighbors.next { self.selectedItemID = next.id }
                 } label: {
                     Image(systemName: "chevron.right")
+                        .symbolRenderingMode(.hierarchical)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(neighbors.next != nil ? self.secondaryInk : self.mutedInk.opacity(0.35))
-                        .frame(width: 24, height: 24)
+                        .foregroundStyle(neighbors.next != nil ? self.secondaryInk : self.mutedInk.opacity(0.32))
+                        .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
                 .disabled(neighbors.next == nil)
                 .pointerStyle(neighbors.next != nil ? .link : .default)
             }
-            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(self.tokens.hairline.opacity(0.65), lineWidth: 0.5)
+            )
             
             if let item = self.selectedItem {
+                let saved = self.newsService.isBookmarked(item)
                 Button {
                     self.newsService.toggleBookmark(item)
                 } label: {
-                    Text(self.newsService.isBookmarked(item) ? AppLanguage.text("已收藏", en: "Saved") : AppLanguage.text("收藏", en: "Save"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(self.newsService.isBookmarked(item) ? self.tokens.accentText : self.secondaryInk)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    self.toolbarChromeLabel(
+                        icon: saved ? "bookmark.fill" : "bookmark",
+                        title: saved ? AppLanguage.text("已收藏", en: "Saved") : AppLanguage.text("收藏", en: "Save"),
+                        isActive: saved
+                    )
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -620,12 +619,7 @@ struct DashboardNewsCenterView: View {
                         )
                     }
                 } label: {
-                    Text(AppLanguage.text("存为笔记", en: "Note"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(self.secondaryInk)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    self.toolbarChromeLabel(icon: "square.and.pencil", title: AppLanguage.text("存为笔记", en: "Note"))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -634,20 +628,15 @@ struct DashboardNewsCenterView: View {
                     Button {
                         NSWorkspace.shared.open(url)
                     } label: {
-                        Text(AppLanguage.text("原文", en: "Original"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(self.secondaryInk)
-                            .padding(.horizontal, 8)
-                            .frame(height: 24)
-                            .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                        self.toolbarChromeLabel(icon: "arrow.up.right", title: AppLanguage.text("原文", en: "Original"))
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
     }
     
     
@@ -987,7 +976,7 @@ struct DashboardNewsCenterView: View {
             let colCount = Self.columnsForWidth(innerW)
             let colSpacing: CGFloat = 14
             let cardWidth = max(160, (innerW - CGFloat(colCount - 1) * colSpacing) / CGFloat(colCount))
-            let coverHeight = max(116, min(156, (cardWidth * 0.56).rounded()))
+            let coverHeight = max(108, min(142, (cardWidth * 0.50).rounded()))
             
             if items.isEmpty {
                 VStack(spacing: 10) {
@@ -1065,27 +1054,6 @@ struct DashboardNewsCenterView: View {
                             .id("news-feed-top")
                             .transition(.opacity)
                             .animation(DashMotion.quick, value: refreshToken)
-                            
-                            HStack {
-                                Spacer()
-                                Button {
-                                    self.triggerFeedRefresh()
-                                } label: {
-                                    Text(self.newsService.isLoading ? AppLanguage.text("刷新中", en: "Loading") : AppLanguage.text("换一批", en: "Refresh"))
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(self.secondaryInk)
-                                        .padding(.horizontal, 14)
-                                        .frame(height: 28)
-                                        .background(self.tokens.card, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.tokens.hairline, lineWidth: 0.75))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(self.newsService.isLoading)
-                                .pointerStyle(.link)
-                                Spacer()
-                            }
-                            .padding(.top, 4)
-                            .padding(.bottom, 6)
                         }
                         .padding(.horizontal, horizontalPad)
                         .padding(.top, 14)
@@ -3014,7 +2982,7 @@ private struct XiaohongshuNewsCard: View, Equatable {
         let publisher = self.item.displayPublisherLabel
         let sourceLabel = publisher.isEmpty ? self.item.resolvedCategory.label : publisher
         let summarySnippet = self.item.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let totalCardHeight = self.coverHeight + 138
+        let totalCardHeight = self.coverHeight + 124
         
         Group {
             if let cover = self.cover {
@@ -3157,8 +3125,8 @@ private struct XiaohongshuNewsCard: View, Equatable {
                     Text(summarySnippet)
                         .font(.system(size: 12.2, weight: .regular))
                         .foregroundStyle(self.secondaryInk)
-                        .lineLimit(4)
-                        .lineSpacing(3.2)
+                        .lineLimit(5)
+                        .lineSpacing(3.5)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -3194,12 +3162,17 @@ private struct XiaohongshuNewsCard: View, Equatable {
             }
             
             if self.hasAIBrief {
-                Text("AI")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(self.tokens.accentText)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(self.tokens.accent.opacity(self.tokens.isDark ? 0.20 : 0.12), in: Capsule())
+                HStack(spacing: 3) {
+                    Image(systemName: "doc.text")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 9.5, weight: .medium))
+                    Text(AppLanguage.text("摘要", en: "Brief"))
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(self.tokens.accentText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(self.tokens.accent.opacity(self.tokens.isDark ? 0.18 : 0.10), in: Capsule())
             }
             
             Spacer(minLength: 4)
