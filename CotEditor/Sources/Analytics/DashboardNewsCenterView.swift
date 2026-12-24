@@ -937,7 +937,7 @@ struct DashboardNewsCenterView: View {
         bui: BeautifulUITokens,
         onQuoteToAI: @escaping (String) -> Void
     ) -> some View {
-        let blocks = self.newsService.articleContents[story.id]?.blocks ?? []
+        let blocks = self.newsService.resolvedArticleBlocks(for: story)
         let isLoadingArticle = self.newsService.loadingArticleIDs.contains(story.id)
         let cover: NSImage? = AIHotNewsService.isSyntheticOGCardURL(story.coverURLString)
             ? nil
@@ -1562,10 +1562,10 @@ private struct NewsImmersiveReelPane: View {
                             .padding(.bottom, 8)
                         
                         Text(self.story.title)
-                            .font(.system(size: 19.5, weight: .bold))
-                            .tracking(-0.3)
+                            .font(.system(size: 22, weight: .bold))
+                            .tracking(-0.35)
                             .foregroundStyle(self.bui.ink)
-                            .lineSpacing(4)
+                            .lineSpacing(5.5)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                             .padding(.bottom, 10)
@@ -1573,49 +1573,48 @@ private struct NewsImmersiveReelPane: View {
                         if let summary = self.story.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !summary.isEmpty
                         {
-                            HStack(alignment: .top, spacing: 10) {
-                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                    .fill(self.tokens.primaryInk.opacity(self.tokens.isDark ? 0.28 : 0.18))
-                                    .frame(width: 2)
-                                Text(summary)
-                                    .font(.system(size: 13.8, weight: .medium))
-                                    .foregroundStyle(self.secondaryInk)
-                                    .lineSpacing(5)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .textSelection(.enabled)
-                            }
-                            .padding(.bottom, 12)
+                            Text(summary)
+                                .font(.system(size: 14.5, weight: .regular))
+                                .foregroundStyle(self.secondaryInk)
+                                .lineSpacing(6)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .padding(.bottom, 16)
                         }
                         
                         if let cover = self.cover {
-                            Image(nsImage: cover)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fill)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 196)
+                            Color.clear
+                                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                .frame(maxWidth: .infinity, maxHeight: 280)
+                                .overlay {
+                                    Image(nsImage: cover)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .antialiased(true)
+                                        .scaledToFill()
+                                }
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(self.bui.line, lineWidth: 0.6)
                                 )
-                                .padding(.bottom, 14)
+                                .padding(.bottom, 20)
                         } else {
                             Rectangle()
                                 .fill(self.bui.line)
                                 .frame(height: 0.75)
-                                .padding(.bottom, 12)
+                                .padding(.bottom, 16)
                         }
                         
                         self.articleBodySection
                         
                         self.endOfArticleBar
-                            .padding(.top, 16)
+                            .padding(.top, 22)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
-                    .padding(.bottom, 20)
-                    .frame(maxWidth: 960, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 22)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 680, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .id(self.story.id)
@@ -1635,16 +1634,16 @@ private struct NewsImmersiveReelPane: View {
     
     
     private var kickerBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Text(self.story.resolvedCategory == .xSocial ? "X" : self.story.resolvedCategory.badgeLabel)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(self.bui.ink2)
+                .foregroundStyle(self.bui.accentInk)
             
             if !self.story.displayPublisherLabel.isEmpty {
                 Text("·")
                     .foregroundStyle(self.mutedInk)
                 Text(self.story.displayPublisherLabel)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(self.secondaryInk)
                     .lineLimit(1)
             }
@@ -1653,7 +1652,7 @@ private struct NewsImmersiveReelPane: View {
                 Text("·")
                     .foregroundStyle(self.mutedInk)
                 Text(DashboardNewsCenterView.relativeTimeString(from: publishedAt))
-                    .font(.system(size: 11.5, design: .monospaced).monospacedDigit())
+                    .font(.system(size: 12, design: .monospaced).monospacedDigit())
                     .foregroundStyle(self.mutedInk)
             }
             
@@ -1817,7 +1816,7 @@ private struct NewsImmersiveReelPane: View {
     
     
     private var endOfArticleBar: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Rectangle()
                 .fill(self.bui.line)
                 .frame(height: 0.75)
@@ -1827,22 +1826,33 @@ private struct NewsImmersiveReelPane: View {
                     Button {
                         NSWorkspace.shared.open(url)
                     } label: {
-                        Text(self.story.displayPublisherLabel.isEmpty ? AppLanguage.text("打开原文", en: "Original") : self.story.displayPublisherLabel)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(self.secondaryInk)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(self.story.displayPublisherLabel.isEmpty ? AppLanguage.text("原文", en: "Original") : self.story.displayPublisherLabel)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                            Image(systemName: "arrow.up.right")
+                                .symbolRenderingMode(.hierarchical)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(self.secondaryInk)
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
                 }
                 
                 Button(action: self.onToggleBookmark) {
-                    Text(self.isBookmarked ? AppLanguage.text("已收藏", en: "Saved") : AppLanguage.text("收藏", en: "Save"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(self.isBookmarked ? self.tokens.accentText : self.secondaryInk)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(self.bui.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    HStack(spacing: 4) {
+                        Image(systemName: self.isBookmarked ? "bookmark.fill" : "bookmark")
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(self.isBookmarked ? AppLanguage.text("已收藏", en: "Saved") : AppLanguage.text("收藏", en: "Save"))
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(self.isBookmarked ? self.tokens.accentText : self.secondaryInk)
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(self.bui.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.bui.line, lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
@@ -1853,12 +1863,17 @@ private struct NewsImmersiveReelPane: View {
                     Button {
                         self.onStep(-1)
                     } label: {
-                        Text(AppLanguage.text("上一篇", en: "Prev"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(self.secondaryInk)
-                            .padding(.horizontal, 10)
-                            .frame(height: 26)
-                            .background(self.bui.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(AppLanguage.text("上一篇", en: "Prev"))
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(self.secondaryInk)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(self.bui.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.bui.line, lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
@@ -1867,14 +1882,19 @@ private struct NewsImmersiveReelPane: View {
                 Button {
                     self.onStep(1)
                 } label: {
-                    Text(self.index + 1 >= self.totalCount
-                         ? AppLanguage.text("换一批", en: "Refresh")
-                         : AppLanguage.text("下一篇", en: "Next"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(self.bui.ink)
-                        .padding(.horizontal, 11)
-                        .frame(height: 26)
-                        .background(self.bui.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    HStack(spacing: 4) {
+                        Text(self.index + 1 >= self.totalCount
+                             ? AppLanguage.text("换一批", en: "Refresh")
+                             : AppLanguage.text("下一篇", en: "Next"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Image(systemName: self.index + 1 >= self.totalCount ? "arrow.clockwise" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(self.bui.ink)
+                    .padding(.horizontal, 11)
+                    .frame(height: 28)
+                    .background(self.bui.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(self.bui.lineStrong, lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
