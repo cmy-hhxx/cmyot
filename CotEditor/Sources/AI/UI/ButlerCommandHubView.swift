@@ -2179,6 +2179,7 @@ struct ButlerCommandHubView: View {
             if trimmed.contains("@选区") || trimmed.contains("@Selection") { contextSources.append("selection") }
             if trimmed.contains("@自选股") || trimmed.contains("@Watchlist") { contextSources.append("watchlist") }
             if trimmed.contains("@资讯") || trimmed.contains("@NEWS") { contextSources.append("news") }
+            if trimmed.contains("@周报") || trimmed.contains("@Weekly") { contextSources.append("weekly") }
             
             var resolvedPrompt = trimmed
             if resolvedPrompt.hasPrefix("/market ") {

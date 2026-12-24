@@ -140,4 +140,42 @@ struct OvernightAIWiringContractTests {
         let storedFragments = db.string(forKey: CotLocalDatabase.ConfigKey.weeklyReportFragments)
         #expect(storedFragments.contains(savedBullet))
     }
+    
+    
+    @Test func butlerNewsDigestPrioritizesBookmarkedBriefsAndRecentlyRead() {
+        let saved = AIHotNewsItem(
+            id: "saved-1",
+            title: "核心半导体资本开支拐点",
+            source: "FT",
+            urlString: "https://ft.com/semi",
+            category: .finance
+        )
+        let recent = AIHotNewsItem(
+            id: "recent-1",
+            title: "SwiftUI 掉帧治理清单",
+            source: "Swift Forums",
+            urlString: "https://forums.swift.org/hitch",
+            category: .ai
+        )
+        let general = AIHotNewsItem(
+            id: "gen-1",
+            title: "日常行业动态汇总",
+            source: "Feed",
+            urlString: "https://example.com/1",
+            category: .ai
+        )
+        let history = [NewsBrowsingHistoryItem(id: "recent-1", item: recent, visitedAt: .now, visitCount: 2)]
+        let digest = CotAIContextBus.buildButlerNewsDigestResource(
+            items: [general],
+            bookmarked: [saved],
+            browsingHistory: history,
+            aiBriefs: ["saved-1": "CoWoS 产能指引上调 12%。"],
+            maxChars: 1800
+        )
+        #expect(digest.contains("cot://news/bookmarked"))
+        #expect(digest.contains("CoWoS 产能指引上调 12%"))
+        #expect(digest.contains("cot://news/recently-read"))
+        #expect(digest.contains("SwiftUI 掉帧治理清单"))
+        #expect(digest.contains("cot://news/top-feed"))
+    }
 }

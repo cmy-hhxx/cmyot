@@ -319,4 +319,67 @@ nonisolated enum CotAIContextBus {
         }
         return "- [\(publisher)] \(item.title)：\(clippedNote)"
     }
+    
+    
+    /// Builds a structured, budget-bounded NEWS digest for Butler (`@资讯` / `@NEWS`), prioritizing
+    /// bookmarked stories with AI briefs and recently read articles before general headlines.
+    static func buildButlerNewsDigestResource(
+        items: [AIHotNewsItem],
+        bookmarked: [AIHotNewsItem],
+        browsingHistory: [NewsBrowsingHistoryItem],
+        aiBriefs: [String: String],
+        maxChars: Int = 2400
+    ) -> String {
+        var envelope = CotAIContextEnvelope()
+        
+        let savedLines = bookmarked.prefix(4).map { item -> String in
+            let brief = aiBriefs[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let suffix = (brief?.isEmpty == false) ? " — \(String(brief!.prefix(140)))" : ""
+            return "- [\(item.resolvedCategory.label)] \(item.title)\(suffix)"
+        }.joined(separator: "\n")
+        if !savedLines.isEmpty {
+            envelope.append(CotAIResource(
+                id: "butler:news:bookmarked",
+                uri: "cot://news/bookmarked",
+                kind: .newsArticle,
+                title: "Bookmarked News",
+                subtitle: "\(min(4, bookmarked.count)) saved",
+                content: savedLines,
+                priority: 100
+            ))
+        }
+        
+        let recentLines = browsingHistory.prefix(3).map { entry -> String in
+            "- [\(entry.item.resolvedCategory.label)] \(entry.item.title)"
+        }.joined(separator: "\n")
+        if !recentLines.isEmpty {
+            envelope.append(CotAIResource(
+                id: "butler:news:recent",
+                uri: "cot://news/recently-read",
+                kind: .relatedNews,
+                title: "Recently Read",
+                subtitle: "\(min(3, browsingHistory.count)) items",
+                content: recentLines,
+                priority: 85
+            ))
+        }
+        
+        let topLines = items.prefix(8).map { item -> String in
+            let pub = item.displayPublisherLabel.isEmpty ? item.resolvedCategory.label : item.displayPublisherLabel
+            return "- [\(pub)] \(item.title)"
+        }.joined(separator: "\n")
+        if !topLines.isEmpty {
+            envelope.append(CotAIResource(
+                id: "butler:news:feed",
+                uri: "cot://news/top-feed",
+                kind: .relatedNews,
+                title: "Latest Feed",
+                subtitle: "\(min(8, items.count)) headlines",
+                content: topLines,
+                priority: 60
+            ))
+        }
+        
+        return Self.assemblePromptContext(from: envelope, maxChars: maxChars)
+    }
 }

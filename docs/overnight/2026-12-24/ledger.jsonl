@@ -19,3 +19,4 @@
 {"round":18,"track":"C","hypothesis":"Wire CotAIContextBus live contextSources, category-aware suggestions, and /weekly /compare slash commands into DashboardNewsCenterView News Companion","decision":"keep","commit":"pending"}
 {"round":19,"track":"C","hypothesis":"Wire CotAIContextBus.assemblePromptContext into both Pi RPC and direct SSE News AI chat turns with related stories, editor doc, and memory resources","decision":"keep","commit":"pending"}
 {"round":20,"track":"C","hypothesis":"Wire one-click News -> Weekly Report fragment persistence and News -> Reader Memory upsert across AIHotNewsService, detail top bar, and card context menus","decision":"keep","commit":"pending"}
+{"round":21,"track":"C","hypothesis":"Upgrade Butler @NEWS context with CotAIContextBus.buildButlerNewsDigestResource (prioritizing bookmarked briefs & recently read) and add @Weekly fragments context","decision":"keep","commit":"pending"}

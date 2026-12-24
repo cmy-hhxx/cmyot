@@ -2668,10 +2668,22 @@ final class CotButlerManager {
                             sections.append("<attached_watchlist>\(stocks)</attached_watchlist>")
                         }
                     case "news":
-                        let items = AIHotNewsService.shared.items.prefix(8)
-                            .map { "- [\($0.resolvedCategory.label)] \($0.title)" }.joined(separator: "\n")
-                        if !items.isEmpty {
-                            sections.append("<attached_latest_news>\n\(items)\n</attached_latest_news>")
+                        let newsService = AIHotNewsService.shared
+                        let digest = CotAIContextBus.buildButlerNewsDigestResource(
+                            items: newsService.items,
+                            bookmarked: newsService.savedBookmarkedItems,
+                            browsingHistory: newsService.browsingHistory,
+                            aiBriefs: newsService.aiBriefs,
+                            maxChars: 2400
+                        )
+                        if !digest.isEmpty {
+                            sections.append("<attached_latest_news>\n\(digest)\n</attached_latest_news>")
+                        }
+                    case "weekly":
+                        let fragments = CotLocalDatabase.shared.string(forKey: CotLocalDatabase.ConfigKey.weeklyReportFragments)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !fragments.isEmpty {
+                            sections.append("<attached_weekly_fragments>\n\(String(fragments.prefix(2400)))\n</attached_weekly_fragments>")
                         }
                     default:
                         break
