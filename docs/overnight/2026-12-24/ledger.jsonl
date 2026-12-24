@@ -9,3 +9,4 @@
 {"round":8,"track":"A","hypothesis":"Add detail-view companion sidebar toggle (Cmd+\\) and instant native frame-0 companion header based on unanimous swapped blind judge feedback","decision":"keep","commit":"pending","judge":"AB=Y (HIGH), BA=FIRST (HIGH)"}
 {"round":9,"track":"B","hypothesis":"Cache BeautifulAgentUIBundle.avatarDataURL via weakToStrong NSMapTable to eliminate per-render PNG+base64 re-encoding","decision":"keep","commit":"pending","metrics":{"news_avatar_encode_50_p95_ms":1.42,"news_view_layout_mount_p95_ms":34.15}}
 {"round":10,"track":"B","hypothesis":"Extract pure pre-normalized multi-term NewsSearchIndex and wire into AIHotNewsService and DashboardNewsCenterView","decision":"keep","commit":"pending"}
+{"round":11,"track":"B","hypothesis":"Strangler Fig Slice 1: extract NewsEditorialCardView into Analytics/News/NewsEditorialCardView.swift (-353 lines from DashboardNewsCenterView)","decision":"keep","commit":"pending"}
