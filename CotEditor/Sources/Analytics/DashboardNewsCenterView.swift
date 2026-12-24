@@ -1979,62 +1979,86 @@ private struct NewsEditorialArticlePane: View, Equatable {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         // Editorial Metadata Header
-                        HStack(alignment: .center, spacing: 10) {
-                            Text(self.item.resolvedCategory.label)
-                                .font(.system(size: 12.5, weight: .semibold))
+                        HStack(alignment: .center, spacing: 7) {
+                            Text(self.item.resolvedCategory == .xSocial ? "X" : self.item.resolvedCategory.label)
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(self.bui.accentInk)
-                                .padding(.horizontal, 9)
-                                .frame(height: 24)
-                                .background(self.bui.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             
                             if !publisher.isEmpty {
+                                Text("·")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(self.bui.ink3)
                                 Text(publisher)
-                                    .font(.system(size: 13, weight: .medium))
+                                    .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(self.bui.ink2)
                                     .lineLimit(1)
                             }
                             
                             if let date = self.item.publishedAt {
                                 Text("·")
-                                    .font(.system(size: 13))
+                                    .font(.system(size: 12))
                                     .foregroundStyle(self.bui.ink3)
                                 Text(DashboardNewsCenterView.relativeTimeString(from: date))
-                                    .font(.system(size: 13, design: .monospaced).monospacedDigit())
+                                    .font(.system(size: 12, design: .monospaced).monospacedDigit())
+                                    .foregroundStyle(self.bui.ink3)
+                            }
+                            
+                            if parsed.totalChars >= 120 {
+                                let estMinutes = max(1, Int(ceil(Double(parsed.totalChars) / 420.0)))
+                                Text("·")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(self.bui.ink3)
+                                Text(AppLanguage.text("约 \(estMinutes) 分钟", en: "\(estMinutes) min read"))
+                                    .font(.system(size: 11.5).monospacedDigit())
                                     .foregroundStyle(self.bui.ink3)
                             }
                             
                             Spacer(minLength: 0)
                         }
                         .id("article-top")
-                        .padding(.bottom, 14)
+                        .padding(.bottom, 10)
                         
                         // Editorial Headline
                         Text(self.item.title)
                             .font(.system(size: 24, weight: .bold))
-                            .tracking(-0.35)
+                            .tracking(-0.4)
                             .foregroundStyle(self.bui.ink)
-                            .lineSpacing(7)
+                            .lineSpacing(6)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 18)
+                            .padding(.bottom, summaryText.isEmpty || parsed.bodyBlocks.isEmpty ? 16 : 10)
+                        
+                        if !summaryText.isEmpty && !parsed.bodyBlocks.isEmpty {
+                            Text(summaryText)
+                                .font(.system(size: 14.5, weight: .regular))
+                                .foregroundStyle(self.bui.ink2)
+                                .lineSpacing(6)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 18)
+                        }
                         
                         Rectangle()
                             .fill(self.bui.line)
-                            .frame(height: 1)
-                            .padding(.bottom, 22)
+                            .frame(height: 0.75)
+                            .padding(.bottom, 20)
                         
-                        // Real Editorial Cover Image (if any)
+                        // Real Editorial Cover Image (clean 16:9 bleed, zero letterbox pillars)
                         if let cover = self.cover {
-                            Image(nsImage: cover)
-                                .resizable()
-                                .interpolation(.medium)
-                                .antialiased(true)
-                                .aspectRatio(contentMode: .fit)
-                                .frame(maxWidth: .infinity, maxHeight: 280)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            Color.clear
+                                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                .frame(maxWidth: .infinity, maxHeight: 288)
+                                .overlay {
+                                    Image(nsImage: cover)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .antialiased(true)
+                                        .scaledToFill()
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(self.bui.line, lineWidth: 0.8)
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(self.bui.line, lineWidth: 0.6)
                                 )
                                 .padding(.bottom, 22)
                         }
@@ -2088,10 +2112,10 @@ private struct NewsEditorialArticlePane: View, Equatable {
                             .padding(.top, 28)
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 20)
-                    .frame(maxWidth: 860, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 22)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 680, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2298,14 +2322,14 @@ private struct NewsEditorialArticlePane: View, Equatable {
                     Text(text)
                         .font(.system(size: self.bodyFontSize, weight: .regular))
                         .foregroundStyle(self.bui.ink.opacity(0.90))
-                        .lineSpacing(9)
+                        .lineSpacing(8.5)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isHovered ? self.bui.inset.opacity(0.75) : Color.clear)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isHovered ? self.bui.inset.opacity(0.65) : Color.clear)
+                                .padding(.horizontal, -8)
                         )
                     
                     if isHovered && text.count >= 12 {
