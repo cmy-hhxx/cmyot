@@ -298,12 +298,12 @@ private struct DocumentSaveStatusBadge: View {
         .onReceive(self.document.$lastManualSaveDate.dropFirst()) { date in
             self.syncDirtyState()
             if date != nil {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                     self.justSavedPulse = true
                 }
                 Task {
                     try? await Task.sleep(for: .milliseconds(450))
-                    withAnimation(.easeOut(duration: 0.25)) {
+                    withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                         self.justSavedPulse = false
                     }
                 }

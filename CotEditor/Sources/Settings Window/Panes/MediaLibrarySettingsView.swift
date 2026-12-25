@@ -229,7 +229,7 @@ struct MediaLibrarySettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             Button {
-                                withAnimation(.easeOut(duration: 0.14)) {
+                                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                                     self.statusBanner = nil
                                 }
                             } label: {
@@ -462,7 +462,7 @@ struct MediaLibrarySettingsView: View {
                 
                 if isHovered {
                     Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
                             self.library.deleteAsset(id: asset.id, kind: .avatar)
                         }
                     } label: {
@@ -680,7 +680,7 @@ struct MediaLibrarySettingsView: View {
                 }
                 
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) {
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) {
                         self.library.setBoardBackground(assetID: nil, for: slot)
                     }
                 } label: {
@@ -795,7 +795,7 @@ struct MediaLibrarySettingsView: View {
                 
                 if isHovered {
                     Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
                             self.library.deleteAsset(id: asset.id, kind: .background)
                         }
                     } label: {
@@ -933,11 +933,11 @@ struct MediaLibrarySettingsView: View {
     
     private func handleImportCompleted(_ result: MediaLibraryImportResult) {
         if result.avatarsAdded > 0 && result.backgroundsAdded == 0 && self.activeTab != .avatar {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(CotMotion.resolve(CotMotion.micro)) {
                 self.activeTab = .avatar
             }
         } else if result.backgroundsAdded > 0 && result.avatarsAdded == 0 && self.activeTab != .background {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(CotMotion.resolve(CotMotion.micro)) {
                 self.activeTab = .background
             }
         }
@@ -946,14 +946,14 @@ struct MediaLibrarySettingsView: View {
     
     
     private func showStatus(_ text: String) {
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(CotMotion.resolve(CotMotion.micro)) {
             self.statusBanner = text
         }
         Task {
             try? await Task.sleep(for: .seconds(4))
             await MainActor.run {
                 if self.statusBanner == text {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                         self.statusBanner = nil
                     }
                 }
@@ -1225,13 +1225,20 @@ struct BoardBackgroundBackdropView: View {
             if let assignment = self.library.boardAssignment(for: self.slot),
                let bgImage = self.library.boardBackgroundImage(for: self.slot)
             {
+                let renderedImage = assignment.blurRadius > 0.4
+                    ? (ImageDownsamplingCache.shared.cachedPreblurredImage(
+                        from: bgImage,
+                        cacheKey: "board-bg-\(self.slot.rawValue)-\(assignment.assetID)",
+                        radius: assignment.blurRadius,
+                        maxPixelSize: 1280
+                    ) ?? bgImage)
+                    : bgImage
                 GeometryReader { geo in
-                    Image(nsImage: bgImage)
+                    Image(nsImage: renderedImage)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fill)
                         .frame(width: geo.size.width, height: geo.size.height)
-                        .blur(radius: assignment.blurRadius)
                         .clipped()
                         .opacity(assignment.opacity)
                 }

@@ -59,12 +59,20 @@ private struct PodcastAudioBarsIndicator: View {
     let isPlaying: Bool
     var color: Color = .white
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activityGate = AppActivityRenderGate.shared
+    @State private var isWindowVisible = true
+    
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !self.isPlaying)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
+        let shouldAnimate = self.isPlaying
+            && !self.reduceMotion
+            && self.activityGate.isAppActive
+            && self.isWindowVisible
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { timeline in
+            let t = shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(0..<3, id: \.self) { index in
-                    let height = self.barHeight(for: index, at: t)
+                    let height = self.barHeight(for: index, at: t, animated: shouldAnimate)
                     RoundedRectangle(cornerRadius: 1, style: .continuous)
                         .fill(self.color)
                         .frame(width: 2.5, height: height)
@@ -72,11 +80,12 @@ private struct PodcastAudioBarsIndicator: View {
             }
             .frame(width: 14, height: 13, alignment: .bottom)
         }
+        .observeWindowRenderActivity(self.$isWindowVisible)
     }
     
     
-    private func barHeight(for index: Int, at time: TimeInterval) -> CGFloat {
-        guard self.isPlaying else {
+    private func barHeight(for index: Int, at time: TimeInterval, animated: Bool) -> CGFloat {
+        guard animated else {
             return index == 1 ? 5.5 : 3.5
         }
         let speed = 5.4 + Double(index) * 1.15
@@ -127,7 +136,7 @@ private struct PodcastScrubBar: View {
                     Capsule()
                         .fill(self.tokens.hairlineStrong.opacity(0.65))
                         .frame(width: bufW, height: trackH)
-                        .animation(.easeOut(duration: 0.25), value: self.bufferedProgress)
+                        .cotAnimation(CotMotion.snappy, value: self.bufferedProgress)
                 }
                 
                 Capsule()
@@ -141,7 +150,7 @@ private struct PodcastScrubBar: View {
                     .shadow(color: Color.black.opacity(0.18), radius: 2, y: 1)
                     .position(x: min(max(5, fillW), width - 5), y: geo.size.height / 2)
                     .opacity(self.isExpanded ? 1 : 0)
-                    .animation(.easeOut(duration: 0.14), value: self.isExpanded)
+                    .cotAnimation(CotMotion.micro, value: self.isExpanded)
                 
                 if self.isDragging {
                     let previewSec = self.dragRatio * max(self.duration, 1)
@@ -157,7 +166,7 @@ private struct PodcastScrubBar: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: self.isExpanded)
+            .cotAnimation(CotMotion.micro, value: self.isExpanded)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onHover { hovering in
@@ -277,7 +286,7 @@ struct PodcastBoardView: View {
             }
         }
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: self.podcastService.currentEpisode?.id)
-        .animation(.easeOut(duration: 0.2), value: self.filter)
+        .cotAnimation(CotMotion.snappy, value: self.filter)
         .background(self.hasCustomBackground ? Color.clear : self.canvasBackground)
         .onAppear {
             self.syncFromBoardState()
@@ -448,7 +457,7 @@ struct PodcastBoardView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: self.podcastService.isSearching)
+        .cotAnimation(CotMotion.snappy, value: self.podcastService.isSearching)
     }
     
     
@@ -483,8 +492,8 @@ struct PodcastBoardView: View {
                 }
             }
             .frame(width: 40, height: 40)
-            .animation(.easeOut(duration: 0.16), value: isHovered)
-            .animation(.easeOut(duration: 0.18), value: isCurrent)
+            .cotAnimation(CotMotion.micro, value: isHovered)
+            .cotAnimation(CotMotion.micro, value: isCurrent)
             
             VStack(alignment: .leading, spacing: 3) {
                 Text(episode.title)
@@ -549,7 +558,7 @@ struct PodcastBoardView: View {
             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                 .strokeBorder(isCurrent ? self.tokens.hairlineStrong : Color.clear, lineWidth: 0.6)
         )
-        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .cotAnimation(CotMotion.micro, value: isHovered)
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: isCurrent)
         .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
         .onHover { hovering in
@@ -823,7 +832,7 @@ struct PodcastBoardView: View {
     private func artworkTile(urlString: String?, size: CGFloat, cornerRadius: CGFloat) -> some View {
         Group {
             if let urlStr = urlString, !urlStr.isEmpty, let url = URL(string: urlStr) {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.22))) { phase in
+                AsyncImage(url: url, transaction: Transaction(animation: CotMotion.resolve(CotMotion.snappy))) { phase in
                     switch phase {
                         case .success(let image):
                             image.resizable().scaledToFill()

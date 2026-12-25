@@ -105,7 +105,7 @@ private struct UserAvatarToolbarBadgeLabel: View {
             
             UserAvatarCircleView(profile: self.manager.activeProfile, size: 24)
         }
-        .animation(.easeOut(duration: 0.14), value: self.isHovered)
+        .cotAnimation(CotMotion.micro, value: self.isHovered)
         .onHover { self.isHovered = $0 }
         .frame(width: 28, height: 28)
         .contentShape(Circle())
@@ -1024,8 +1024,9 @@ private struct ToolbarCapsuleTodoTriggerView: View {
     
     var body: some View {
         let prioritized = ToolbarCapsuleTodoHelper.prioritizedTodos(self.analytics.pinnedTodos)
-        let isPaused = !self.activityGate.isAppActive || !self.isWindowVisible
-        let interval = prioritized.contains(where: \.hasDeadline) ? 1.0 : 30.0
+        let adaptiveInterval = IdleRenderPolicy.todoRefreshInterval(for: prioritized, now: Date())
+        let isPaused = !self.activityGate.isAppActive || !self.isWindowVisible || adaptiveInterval == nil
+        let interval = adaptiveInterval ?? 300.0
         
         TimelineView(GatedPeriodicTimelineSchedule(from: .now, by: interval, paused: isPaused)) { context in
             let now = context.date
@@ -1155,6 +1156,7 @@ private struct ToolbarCapsuleTodoDropdownView: View {
     @State private var todoDDL: QuickTodoDDL = .hour1
     @State private var hoveredID: String?
     @State private var completingIDs: Set<String> = []
+    @State private var activityGate = AppActivityRenderGate.shared
     @State private var isWindowVisible = true
     @FocusState private var isFieldFocused: Bool
     
@@ -1175,8 +1177,9 @@ private struct ToolbarCapsuleTodoDropdownView: View {
     var body: some View {
         let prioritized = ToolbarCapsuleTodoHelper.prioritizedTodos(self.analytics.pinnedTodos)
         let tokens = self.studioPalette.tokens(isDark: self.colorScheme == .dark)
-        let isPaused = !AppActivityRenderGate.shared.isAppActive || !self.isWindowVisible
-        let interval = prioritized.contains(where: \.hasDeadline) ? 1.0 : 30.0
+        let adaptiveInterval = IdleRenderPolicy.todoRefreshInterval(for: prioritized, now: Date())
+        let isPaused = !self.activityGate.isAppActive || !self.isWindowVisible || adaptiveInterval == nil
+        let interval = adaptiveInterval ?? 300.0
         
         TimelineView(GatedPeriodicTimelineSchedule(from: .now, by: interval, paused: isPaused)) { context in
             let now = context.date
@@ -1616,7 +1619,7 @@ private struct ToolbarCapsuleTodoDropdownView: View {
         }
         let targetID = item.id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(CotMotion.resolve(CotMotion.micro)) {
                 self.analytics.toggleReminderCompleted(id: targetID)
                 self.completingIDs.remove(targetID)
             }
@@ -1649,6 +1652,8 @@ struct UserProfilePopoverView: View {
     
     // Avatar tactile & 360° danmaku shockwave state
     @State private var avatarTapCount = 0
+    @State private var isHeroHovered = false
+    @State private var heroPointerLocation: CGPoint = .zero
     @State private var avatarSquish = false
     @State private var avatarSpinAngle: Double = 0
     @State private var avatarPulseScale: CGFloat = 0.85
@@ -1837,13 +1842,29 @@ struct UserProfilePopoverView: View {
             .padding(.top, 14)
             .padding(.bottom, 14)
             .padding(.horizontal, 14)
+            .onContinuousHover { phase in
+                switch phase {
+                    case .active(let location):
+                        self.isHeroHovered = true
+                        self.heroPointerLocation = location
+                    case .ended:
+                        self.isHeroHovered = false
+                }
+            }
             .background {
                 SoftAvatarAuroraBackdrop(
                     palette: ambient,
                     blurredCoverImage: blurredCover,
                     surface: .clear,
                     isDark: self.colorScheme == .dark,
-                    cornerRadius: 0
+                    cornerRadius: 0,
+                    isMotionActive: self.isHeroHovered || self.isAvatarHovered
+                )
+                .cotOnDemandSurfaceSheen(
+                    isActive: self.isHeroHovered,
+                    pointer: self.heroPointerLocation,
+                    isDark: self.colorScheme == .dark,
+                    intensity: 0.14
                 )
             }
             
@@ -2246,7 +2267,7 @@ struct UserProfilePopoverView: View {
         }
         self.avatarPulseScale = 0.88
         self.avatarPulseOpacity = 0.75
-        withAnimation(.easeOut(duration: 0.44)) {
+        withAnimation(CotMotion.resolve(CotMotion.gentle)) {
             self.avatarPulseScale = 1.46
             self.avatarPulseOpacity = 0
         }
@@ -2288,11 +2309,17 @@ struct UserProfilePopoverView: View {
                         item as? URL
                     }
                     guard let url else { return }
-                    Task { @MainActor in
-                        guard let image = NSImage(contentsOf: url),
-                              let png = UserProfileManager.processedAvatarPNGData(from: image)
-                        else { return }
-                        self.manager.updateProfile(id: self.manager.activeProfile.id, avatarData: .some(png))
+                    Task {
+                        let png: Data? = await Task.detached(priority: .userInitiated) {
+                            guard let image = ImageDownsamplingCache.downsample(from: url, maxPointSize: 256, scale: 2.0) else {
+                                return nil
+                            }
+                            return UserProfileManager.processedAvatarPNGData(from: image)
+                        }.value
+                        guard let png else { return }
+                        await MainActor.run {
+                            self.manager.updateProfile(id: self.manager.activeProfile.id, avatarData: .some(png))
+                        }
                     }
                 }
                 return true
@@ -2320,13 +2347,18 @@ struct UserProfilePopoverView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.begin { response in
-            guard response == .OK,
-                  let url = panel.url,
-                  let image = NSImage(contentsOf: url),
-                  let data = UserProfileManager.processedAvatarPNGData(from: image)
-            else { return }
-            Task { @MainActor in
-                completion(data)
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                let data: Data? = await Task.detached(priority: .userInitiated) {
+                    guard let image = ImageDownsamplingCache.downsample(from: url, maxPointSize: 256, scale: 2.0) else {
+                        return nil
+                    }
+                    return UserProfileManager.processedAvatarPNGData(from: image)
+                }.value
+                guard let data else { return }
+                await MainActor.run {
+                    completion(data)
+                }
             }
         }
     }
@@ -2342,14 +2374,20 @@ struct SoftAvatarAuroraBackdrop: View {
     let surface: Color
     let isDark: Bool
     var cornerRadius: CGFloat = 14
+    var isMotionActive: Bool = false
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activityGate = AppActivityRenderGate.shared
     @State private var isWindowVisible = true
     
     
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: self.cornerRadius, style: .continuous)
-        let isPaused = AnimationConstants.isReducedMotionEnabled || !self.activityGate.isAppActive || !self.isWindowVisible
+        let shouldAnimate = self.isMotionActive
+            && !self.reduceMotion
+            && !AnimationConstants.isReducedMotionEnabled
+            && self.activityGate.isAppActive
+            && self.isWindowVisible
         
         shape
             .fill(self.surface)
@@ -2357,8 +2395,8 @@ struct SoftAvatarAuroraBackdrop: View {
                 GeometryReader { geo in
                     let side = max(geo.size.width, geo.size.height) * 1.48
                     
-                    TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: isPaused)) { context in
-                        let t = context.date.timeIntervalSinceReferenceDate
+                    TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !shouldAnimate)) { context in
+                        let t = shouldAnimate ? context.date.timeIntervalSinceReferenceDate : 0.0
                         let angleA = Angle.degrees(t * 2.2)
                         let angleB = Angle.degrees(-t * 1.6 + 110)
                         let driftX = CGFloat(sin(t * 0.28) * 14)
@@ -2492,12 +2530,12 @@ nonisolated enum AvatarDanmakuLaneScheduler {
             let y = baseY + arch + shockOffset
             
             let absX = abs(x)
-            let edgeFade: Double = if absX <= 122 {
+            let edgeFade: Double = if absX <= 108 {
                 1.0
-            } else if absX >= 172 {
+            } else if absX >= 154 {
                 0.0
             } else {
-                Double(1.0 - (absX - 122) / 50.0)
+                Double(1.0 - (absX - 108) / 46.0)
             }
             let laneScale: CGFloat = (lane == 1 || lane == 2) ? 0.98 : 0.95
             
@@ -2527,9 +2565,13 @@ private struct AvatarSurroundingDanmakuStage<AvatarContent: View>: View {
     
     @State private var hoveredTagID: String?
     @State private var tappedTagID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var anchorDate = Date()
     @State private var accumulatedTime: TimeInterval = 0
     @State private var isPaused = false
+    @State private var isStageHovered = false
+    @State private var isStageSettled = false
+    @State private var stageSettleTask: Task<Void, Never>?
     @State private var activityGate = AppActivityRenderGate.shared
     @State private var isWindowVisible = true
     @Environment(\.colorScheme) private var colorScheme
@@ -2541,15 +2583,18 @@ private struct AvatarSurroundingDanmakuStage<AvatarContent: View>: View {
     var body: some View {
         let uniqueTags = UserPersonalityAnalyzer.deduplicatedTags(self.tags, maxCount: 8)
         let isShockwaveActive = Date().timeIntervalSince(self.shockwaveTimestamp) < 0.9
-        let shouldPause = AnimationConstants.isReducedMotionEnabled
-            || self.isPaused
-            || (uniqueTags.isEmpty && !isShockwaveActive)
-            || !self.activityGate.isAppActive
-            || !self.isWindowVisible
+        let shouldAnimate = !self.isPaused && IdleRenderPolicy.shouldAnimateAmbientStage(
+            hasContent: !uniqueTags.isEmpty || isShockwaveActive,
+            isInteracting: self.isStageHovered || isShockwaveActive,
+            isSettled: self.isStageSettled,
+            reduceMotion: self.reduceMotion || AnimationConstants.isReducedMotionEnabled,
+            isAppActive: self.activityGate.isAppActive,
+            isWindowVisible: self.isWindowVisible
+        )
         let minInterval: TimeInterval? = isShockwaveActive ? nil : (1.0 / 30.0)
         
-        TimelineView(.animation(minimumInterval: minInterval, paused: shouldPause)) { context in
-            let dt = self.isPaused
+        TimelineView(.animation(minimumInterval: minInterval, paused: !shouldAnimate)) { context in
+            let dt = (!shouldAnimate || self.isPaused)
                 ? self.accumulatedTime
                 : self.accumulatedTime + max(0, context.date.timeIntervalSince(self.anchorDate))
             let shockElapsed = max(0, context.date.timeIntervalSince(self.shockwaveTimestamp))
@@ -2581,21 +2626,32 @@ private struct AvatarSurroundingDanmakuStage<AvatarContent: View>: View {
             }
             .frame(width: self.stageWidth, height: self.stageHeight)
             .clipped()
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.10),
-                        .init(color: .black, location: 0.90),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
         }
         .onAppear {
             self.anchorDate = Date()
+            self.armStageSettleWindow(seconds: 3.5)
+        }
+        .onDisappear {
+            self.stageSettleTask?.cancel()
+            self.stageSettleTask = nil
+        }
+        .onHover { hovering in
+            let now = Date()
+            if hovering {
+                self.stageSettleTask?.cancel()
+                self.anchorDate = now
+                self.isStageHovered = true
+                self.isStageSettled = false
+            } else {
+                self.accumulatedTime += max(0, now.timeIntervalSince(self.anchorDate))
+                self.anchorDate = now
+                self.isStageHovered = false
+                self.armStageSettleWindow(seconds: 1.5)
+            }
+        }
+        .onChange(of: self.shockwaveTimestamp) { _, _ in
+            self.anchorDate = Date()
+            self.armStageSettleWindow(seconds: 3.5)
         }
         .observeWindowRenderActivity(self.$isWindowVisible)
         .onChange(of: self.hoveredTagID) { _, key in
@@ -2608,6 +2664,21 @@ private struct AvatarSurroundingDanmakuStage<AvatarContent: View>: View {
                 self.anchorDate = now
             }
             self.isPaused = shouldPause
+        }
+    }
+    
+    
+    private func armStageSettleWindow(seconds: Double) {
+        self.stageSettleTask?.cancel()
+        self.isStageSettled = false
+        self.stageSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            if !self.isStageHovered {
+                self.accumulatedTime += max(0, Date().timeIntervalSince(self.anchorDate))
+                self.anchorDate = Date()
+                self.isStageSettled = true
+            }
         }
     }
     

@@ -25,11 +25,14 @@ import WebKit
 
 /// Dedicated wide presentation window for one-click interactive workflow/architecture diagrams.
 @MainActor
-final class FlowPresentationWindowController: NSWindowController, WKScriptMessageHandler {
+final class FlowPresentationWindowController: NSWindowController, NSWindowDelegate, WKScriptMessageHandler {
     
-    private let webView: WKWebView
+    private var webView: WKWebView?
     private var currentBlueprint: FlowPresentationBlueprint
     private var upgradeTask: Task<Void, Never>?
+    
+    /// Exposed for memory-governance verification: becomes `false` immediately after `teardownWebView()` / `windowWillClose`.
+    var hasLoadedWebView: Bool { self.webView != nil }
     
     
     init(sourceText: String, appearance: NSAppearance? = nil) {
@@ -37,6 +40,7 @@ final class FlowPresentationWindowController: NSWindowController, WKScriptMessag
         self.currentBlueprint = initial
         
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 720), configuration: config)
         self.webView = webView
         
@@ -53,6 +57,7 @@ final class FlowPresentationWindowController: NSWindowController, WKScriptMessag
         window.center()
         
         super.init(window: window)
+        window.delegate = self
         
         config.userContentController.add(self, name: "cotFlowPre")
         let isDark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -64,13 +69,13 @@ final class FlowPresentationWindowController: NSWindowController, WKScriptMessag
         
         self.upgradeTask = Task { @MainActor [weak self] in
             let upgraded = await FlowPresentationService.generateBlueprint(from: sourceText)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, let activeWebView = self.webView else { return }
             self.currentBlueprint = upgraded
             self.window?.title = upgraded.title
             if let data = try? JSONEncoder().encode(upgraded),
                let json = String(data: data, encoding: .utf8)
             {
-                self.webView.evaluateJavaScript("window.setBlueprint && window.setBlueprint(\(json));", completionHandler: nil)
+                activeWebView.evaluateJavaScript("window.setBlueprint && window.setBlueprint(\(json));", completionHandler: nil)
             }
         }
     }
@@ -83,8 +88,27 @@ final class FlowPresentationWindowController: NSWindowController, WKScriptMessag
     
     
     isolated deinit {
+        self.teardownWebView()
+    }
+    
+    
+    func windowWillClose(_ notification: Notification) {
+        self.teardownWebView()
+    }
+    
+    
+    /// Dismantles the `WKWebView` cleanly on window close so the `WebContent` subprocess exits immediately.
+    func teardownWebView() {
         self.upgradeTask?.cancel()
-        self.webView.configuration.userContentController.removeScriptMessageHandler(forName: "cotFlowPre")
+        self.upgradeTask = nil
+        guard let webView = self.webView else { return }
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "cotFlowPre")
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+        if self.window?.contentView === webView {
+            self.window?.contentView = nil
+        }
+        self.webView = nil
     }
     
     
@@ -118,8 +142,9 @@ final class FlowPresentationWindowController: NSWindowController, WKScriptMessag
     
     
     private func exportSnapshotPNG() {
+        guard let webView = self.webView else { return }
         let config = WKSnapshotConfiguration()
-        self.webView.takeSnapshot(with: config) { [weak self] image, _ in
+        webView.takeSnapshot(with: config) { [weak self] image, _ in
             guard let self, let image,
                   let tiff = image.tiffRepresentation,
                   let rep = NSBitmapImageRep(data: tiff),

@@ -220,7 +220,7 @@ struct MemoryStarMapSettingsView: View {
         
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                     if isExpanded {
                         self.expandedDomainIDs.remove(domain.id)
                     } else {
@@ -308,7 +308,7 @@ struct MemoryStarMapSettingsView: View {
         
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeOut(duration: 0.15)) {
+                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                     if isExpanded {
                         self.expandedCategoryIDs.remove(category.id)
                     } else {
@@ -390,7 +390,7 @@ struct MemoryStarMapSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 guard canExpand else { return }
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                     if isExpanded {
                         self.expandedItemIDs.remove(item.id)
                     } else {

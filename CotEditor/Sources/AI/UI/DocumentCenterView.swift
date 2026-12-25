@@ -4944,11 +4944,11 @@ struct ScheduledAIOrganizeSettingsCard: View {
                         self.ensureDefaultStepsEnabled()
                         Task {
                             _ = await self.organizer.runOrganizePipeline()
-                            withAnimation(.easeOut(duration: 0.16)) {
+                            withAnimation(CotMotion.resolve(CotMotion.micro)) {
                                 self.justCompleted = true
                             }
                             try? await Task.sleep(for: .seconds(2.0))
-                            withAnimation(.easeOut(duration: 0.2)) {
+                            withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                                 self.justCompleted = false
                             }
                         }

@@ -50,8 +50,11 @@ final class CotStickerLibraryStore {
     @ObservationIgnored private var idIndex: [String: StickerAsset] = [:]
     @ObservationIgnored private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 48 * 1024 * 1024
-        cache.countLimit = 300
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 120
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     @ObservationIgnored private var loadingThumbnailIDs: Set<String> = []
@@ -659,15 +662,8 @@ final class CotStickerLibraryStore {
     
     
     private nonisolated static func downsampleImage(at url: URL, maxPixelSize: Int) -> NSImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return NSImage(contentsOf: url)
+        guard let cg = ImageDownsamplingCache.downsampleCGImage(from: url, maxPixelSize: CGFloat(maxPixelSize)) else {
+            return nil
         }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }

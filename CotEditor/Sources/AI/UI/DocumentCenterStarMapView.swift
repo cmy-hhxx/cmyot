@@ -232,7 +232,7 @@ struct DocumentCenterView: View {
                     isCollapsed: self.isSearchHUDCollapsed,
                     tokens: tokens,
                     onToggleCollapse: {
-                        withAnimation(.easeOut(duration: 0.15)) {
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
                             self.isSearchHUDCollapsed.toggle()
                         }
                     },
@@ -2422,7 +2422,7 @@ struct DocumentCenterView: View {
     
     private func showToast(_ message: String) {
         self.toastTask?.cancel()
-        withAnimation(.easeOut(duration: 0.14)) { self.toastMessage = message }
+        withAnimation(CotMotion.resolve(CotMotion.micro)) { self.toastMessage = message }
         self.toastTask = Task {
             try? await Task.sleep(for: .milliseconds(1600))
             guard !Task.isCancelled else { return }

@@ -773,17 +773,17 @@ enum DashMotion {
     static var isReducedMotion: Bool { AnimationConstants.isReducedMotionEnabled }
     
     static func resolve(_ animation: Animation) -> Animation? {
-        AnimationConstants.isReducedMotionEnabled ? nil : animation
+        CotMotion.resolve(animation)
     }
     
-    static let quick = Animation.easeOut(duration: 0.12)
-    static let standard = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
-    static let travel = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)
-    static let sunburst = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)
-    static let springCard = Animation.spring(response: 0.32, dampingFraction: 0.86)
-    static let press = Animation.easeOut(duration: 0.10)
-    static let chartReveal = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.42)
-    static let staggeredEntrance = Animation.easeOut(duration: 0.18)
+    static let quick = CotMotion.micro
+    static let standard = CotMotion.snappy
+    static let travel = CotMotion.snappy
+    static let sunburst = CotMotion.smooth
+    static let springCard = CotMotion.smooth
+    static let press = CotMotion.micro
+    static let chartReveal = CotMotion.gentle
+    static let staggeredEntrance = CotMotion.snappy
     static let pageTransition: AnyTransition = .opacity
 }
 
@@ -2572,15 +2572,9 @@ final class DashboardHeroCoverStore {
         guard !b64.isEmpty,
               let data = Data(base64Encoded: b64),
               let cg = Self.normalizedCGImage(from: data, maxDimension: 1920)
+                ?? ImageDownsamplingCache.downsampleCGImage(from: data, maxPixelSize: 1920)
         else {
-            if !b64.isEmpty,
-               let data = Data(base64Encoded: b64),
-               let fallback = NSImage(data: data)
-            {
-                self.coverImage = fallback
-            } else {
-                self.coverImage = nil
-            }
+            self.coverImage = nil
             return
         }
         self.coverImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -2645,7 +2639,7 @@ final class DashboardHeroCoverStore {
             }
             return true
         }
-        guard let image = NSImage(contentsOf: url) else { return false }
+        guard let image = ImageDownsamplingCache.downsample(from: url, maxPointSize: 1200, scale: 2.0) else { return false }
         return self.setCoverImage(image)
     }
     
@@ -3143,12 +3137,16 @@ private struct DashboardAchievementHeroBar<EmbeddedRow1: View>: View {
     let onBack: (() -> Void)?
     let embeddedRow1: () -> EmbeddedRow1
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var coverStore = DashboardHeroCoverStore.shared
     @State private var serialCode: String
     @State private var hasProLicense: Bool
     @State private var isDanmakuEnabled: Bool
     @State private var activityGate = AppActivityRenderGate.shared
     @State private var isWindowVisible = true
+    @State private var isDanmakuHovered = false
+    @State private var isDanmakuSettled = false
+    @State private var danmakuSettleTask: Task<Void, Never>?
     @State private var isBackHovered = false
     @State private var isToggleHovered = false
     @State private var isCoverButtonHovered = false
@@ -3344,9 +3342,22 @@ private struct DashboardAchievementHeroBar<EmbeddedRow1: View>: View {
         .onAppear {
             self.lastSampleAspectBucket = aspectBucket
             self.refreshAdaptiveTones()
+            self.armDanmakuShowcaseWindow()
             guard !self.hasAppeared else { return }
             withAnimation(DashMotion.resolve(DashMotion.chartReveal.delay(0.08))) {
                 self.hasAppeared = true
+            }
+        }
+        .onDisappear {
+            self.danmakuSettleTask?.cancel()
+            self.danmakuSettleTask = nil
+        }
+        .onChange(of: self.isDanmakuEnabled) { _, enabled in
+            if enabled {
+                self.armDanmakuShowcaseWindow()
+            } else {
+                self.danmakuSettleTask?.cancel()
+                self.isDanmakuSettled = true
             }
         }
         .onChange(of: coverImageID) { _, _ in
@@ -3427,10 +3438,15 @@ private struct DashboardAchievementHeroBar<EmbeddedRow1: View>: View {
             ZStack {
                 if self.isDanmakuEnabled && !self.isAdjustingCover {
                     GeometryReader { stageGeo in
-                        let danmakuPaused = AnimationConstants.isReducedMotionEnabled
-                            || !self.activityGate.isAppActive
-                            || !self.isWindowVisible
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: danmakuPaused)) { timeline in
+                        let shouldTickDanmaku = IdleRenderPolicy.shouldAnimateAmbientStage(
+                            hasContent: !self.danmakuItems.isEmpty,
+                            isInteracting: self.isDanmakuHovered,
+                            isSettled: self.isDanmakuSettled,
+                            reduceMotion: self.reduceMotion || AnimationConstants.isReducedMotionEnabled,
+                            isAppActive: self.activityGate.isAppActive,
+                            isWindowVisible: self.isWindowVisible
+                        )
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldTickDanmaku)) { timeline in
                             let elapsed = max(0, timeline.date.timeIntervalSince(self.startDate))
                             self.adaptiveDanmakuStage(
                                 size: stageGeo.size,
@@ -3441,6 +3457,15 @@ private struct DashboardAchievementHeroBar<EmbeddedRow1: View>: View {
                         }
                     }
                     .clipped()
+                    .onHover { hovering in
+                        self.isDanmakuHovered = hovering
+                        if !hovering {
+                            self.armDanmakuShowcaseWindow(durationSeconds: 3.0)
+                        } else {
+                            self.danmakuSettleTask?.cancel()
+                            self.isDanmakuSettled = false
+                        }
+                    }
                     .transition(.opacity)
                 }
                 
@@ -3472,6 +3497,23 @@ private struct DashboardAchievementHeroBar<EmbeddedRow1: View>: View {
             }
             .padding(.horizontal, max(4, padH * 0.6))
             .frame(height: rowHeight)
+        }
+    }
+    
+    
+    private func armDanmakuShowcaseWindow(durationSeconds: Double = 8.0) {
+        self.danmakuSettleTask?.cancel()
+        guard self.isDanmakuEnabled, !self.danmakuItems.isEmpty else {
+            self.isDanmakuSettled = true
+            return
+        }
+        self.isDanmakuSettled = false
+        self.danmakuSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(durationSeconds))
+            guard !Task.isCancelled else { return }
+            if !self.isDanmakuHovered {
+                self.isDanmakuSettled = true
+            }
         }
     }
     
@@ -4263,22 +4305,35 @@ private struct HeroPhotoFadeBackdrop: View {
                     let targetAspect = targetW / targetH
                     
                     if self.fitMode == .fit {
+                        let coverID = "\(ObjectIdentifier(coverImage))"
+                        let ambientBackdrop = ImageDownsamplingCache.shared.cachedPreblurredImage(
+                            from: coverImage,
+                            cacheKey: "hero-fit-ambient-\(coverID)",
+                            radius: 28,
+                            maxPixelSize: 640
+                        ) ?? coverImage
+                        let mainImage = self.blurStyle.radius > 0.4
+                            ? (ImageDownsamplingCache.shared.cachedPreblurredImage(
+                                from: coverImage,
+                                cacheKey: "hero-fit-main-\(coverID)",
+                                radius: self.blurStyle.radius,
+                                maxPixelSize: 1280
+                            ) ?? coverImage)
+                            : coverImage
                         ZStack(alignment: .center) {
-                            Image(nsImage: coverImage)
+                            Image(nsImage: ambientBackdrop)
                                 .resizable()
                                 .interpolation(.medium)
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: targetW, height: targetH)
-                                .blur(radius: 28, opaque: true)
                                 .scaleEffect(1.08)
                                 .clipped()
                             
-                            Image(nsImage: coverImage)
+                            Image(nsImage: mainImage)
                                 .resizable()
                                 .interpolation(.high)
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: targetW, height: targetH)
-                                .blur(radius: self.blurStyle.radius)
                         }
                         .frame(width: targetW, height: targetH)
                         .clipped()
@@ -4289,17 +4344,22 @@ private struct HeroPhotoFadeBackdrop: View {
                         let overflowY = max(0, renderedH - targetH)
                         let xOffset = -overflowX * CGFloat(max(0.0, min(1.0, self.focalX)))
                         let yOffset = -overflowY * CGFloat(max(0.0, min(1.0, self.focalY)))
-                        let scaleOverflow: CGFloat = self.blurStyle.radius > 0 ? 1.03 : 1.0
+                        let coverID = "\(ObjectIdentifier(coverImage))"
+                        let displayImage = self.blurStyle.radius > 0.4
+                            ? (ImageDownsamplingCache.shared.cachedPreblurredImage(
+                                from: coverImage,
+                                cacheKey: "hero-fill-\(coverID)",
+                                radius: self.blurStyle.radius,
+                                maxPixelSize: 1280
+                            ) ?? coverImage)
+                            : coverImage
                         
-                        Image(nsImage: coverImage)
+                        Image(nsImage: displayImage)
                             .resizable()
                             .interpolation(.high)
                             .frame(width: renderedW, height: renderedH)
                             .offset(x: xOffset, y: yOffset)
                             .frame(width: targetW, height: targetH, alignment: .topLeading)
-                            .scaleEffect(scaleOverflow)
-                            .blur(radius: self.blurStyle.radius, opaque: true)
-                            .frame(width: targetW, height: targetH)
                             .clipped()
                     }
                     
@@ -6068,6 +6128,9 @@ private struct TrendAreaChartView: View {
             Canvas { context, size in
                 guard size.width.isFinite, size.height.isFinite,
                       size.width > 12, size.height > 12, !curve.samples.isEmpty else { return }
+                if self.reveal < 0.999 {
+                    context.clip(to: Path(CGRect(x: 0, y: 0, width: max(1, size.width * self.reveal), height: size.height)))
+                }
                 let padTop: CGFloat = self.detailed ? 12 : 4
                 let padBottom: CGFloat = self.detailed ? 20 : 4
                 let padX: CGFloat = self.detailed ? 8 : 4
@@ -6141,10 +6204,6 @@ private struct TrendAreaChartView: View {
                         }
                     }
                 }
-            }
-            .mask(alignment: .leading) {
-                Rectangle()
-                    .frame(width: max(1, geo.size.width * self.reveal))
             }
             .onAppear {
                 guard self.reveal < 1.0 else { return }

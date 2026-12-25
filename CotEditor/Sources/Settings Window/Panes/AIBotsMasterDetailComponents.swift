@@ -637,16 +637,22 @@ struct CustomBotInspectorView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.begin { response in
-            guard response == .OK,
-                  let url = panel.url,
-                  let data = try? Data(contentsOf: url)
-            else { return }
-            Task { @MainActor in
-                self.pendingAvatarData = data
-                self.avatarAssetID = nil
-                self.avatarArtworkID = nil
-                self.previewImage = NSImage(data: data)
-                self.savedBannerVisible = false
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                let loaded: (data: Data, preview: NSImage)? = await Task.detached(priority: .userInitiated) {
+                    guard let preview = ImageDownsamplingCache.downsample(from: url, maxPointSize: 192, scale: 2.0),
+                          let png = UserProfileManager.processedAvatarPNGData(from: preview)
+                    else { return nil }
+                    return (png, preview)
+                }.value
+                guard let loaded else { return }
+                await MainActor.run {
+                    self.pendingAvatarData = loaded.data
+                    self.avatarAssetID = nil
+                    self.avatarArtworkID = nil
+                    self.previewImage = loaded.preview
+                    self.savedBannerVisible = false
+                }
             }
         }
     }
@@ -666,7 +672,7 @@ struct CustomBotInspectorView: View {
         updated.avatarAssetID = self.avatarAssetID
         updated.avatarArtworkID = self.avatarArtworkID
         if let pendingAvatarData,
-           let rawImg = NSImage(data: pendingAvatarData),
+           let rawImg = ImageDownsamplingCache.downsample(from: pendingAvatarData, maxPointSize: 256, scale: 2.0),
            let png = UserProfileManager.processedAvatarPNGData(from: rawImg)
         {
             updated.avatarBase64 = png.base64EncodedString()
@@ -674,13 +680,13 @@ struct CustomBotInspectorView: View {
         self.botStore.updateCustomBot(updated)
         self.pendingAvatarData = nil
         self.previewImage = nil
-        withAnimation(.easeOut(duration: 0.15)) {
+        withAnimation(CotMotion.resolve(CotMotion.micro)) {
             self.savedBannerVisible = true
         }
         Task {
             try? await Task.sleep(for: .seconds(2))
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                     self.savedBannerVisible = false
                 }
             }

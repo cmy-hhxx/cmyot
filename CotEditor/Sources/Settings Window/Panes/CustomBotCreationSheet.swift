@@ -268,15 +268,21 @@ struct CustomBotCreationSheet: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.begin { response in
-            guard response == .OK,
-                  let url = panel.url,
-                  let data = try? Data(contentsOf: url)
-            else { return }
-            Task { @MainActor in
-                self.avatarData = data
-                self.avatarAssetID = nil
-                self.avatarArtworkID = nil
-                self.previewImage = NSImage(data: data)
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                let loaded: (data: Data, preview: NSImage)? = await Task.detached(priority: .userInitiated) {
+                    guard let preview = ImageDownsamplingCache.downsample(from: url, maxPointSize: 192, scale: 2.0),
+                          let png = UserProfileManager.processedAvatarPNGData(from: preview)
+                    else { return nil }
+                    return (png, preview)
+                }.value
+                guard let loaded else { return }
+                await MainActor.run {
+                    self.avatarData = loaded.data
+                    self.avatarAssetID = nil
+                    self.avatarArtworkID = nil
+                    self.previewImage = loaded.preview
+                }
             }
         }
     }
@@ -302,7 +308,7 @@ struct CustomBotCreationSheet: View {
             existing.avatarAssetID = self.avatarAssetID
             existing.avatarArtworkID = self.avatarArtworkID
             if let avatarData = self.avatarData,
-               let rawImg = NSImage(data: avatarData),
+               let rawImg = ImageDownsamplingCache.downsample(from: avatarData, maxPointSize: 256, scale: 2.0),
                let png = UserProfileManager.processedAvatarPNGData(from: rawImg)
             {
                 existing.avatarBase64 = png.base64EncodedString()

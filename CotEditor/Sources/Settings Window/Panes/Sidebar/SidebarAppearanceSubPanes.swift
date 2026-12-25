@@ -519,10 +519,19 @@ struct SidebarAppIconSettingsPane: View {
                         onDragEnd: { self.dragStartOffset = nil },
                         onDropTargetedChange: { targeted in self.isDropTargeted = targeted },
                         onDropURLs: { urls in
-                            if let first = urls.first(where: { NSImage(contentsOf: $0) != nil }),
-                               let image = NSImage(contentsOf: first)
-                            {
-                                _ = self.iconManager.saveCustomImage(image)
+                            Task {
+                                let image: NSImage? = await Task.detached(priority: .userInitiated) {
+                                    for url in urls {
+                                        if let img = ImageDownsamplingCache.downsample(from: url, maxPointSize: 512, scale: 2.0) {
+                                            return img
+                                        }
+                                    }
+                                    return nil
+                                }.value
+                                guard let image else { return }
+                                await MainActor.run {
+                                    _ = self.iconManager.saveCustomImage(image)
+                                }
                             }
                         },
                         onDropImages: { images in
@@ -816,12 +825,15 @@ struct SidebarAppIconSettingsPane: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.begin { response in
-            guard response == .OK,
-                  let url = panel.url,
-                  let image = NSImage(contentsOf: url)
-            else { return }
-            Task { @MainActor in
-                _ = self.iconManager.saveCustomImage(image)
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                let image = await Task.detached(priority: .userInitiated) {
+                    ImageDownsamplingCache.downsample(from: url, maxPointSize: 512, scale: 2.0)
+                }.value
+                guard let image else { return }
+                await MainActor.run {
+                    _ = self.iconManager.saveCustomImage(image)
+                }
             }
         }
     }
@@ -1116,14 +1128,21 @@ struct SidebarWallpaperSettingsPane: View {
                     editorBase
                         .overlay(alignment: .topLeading) {
                             if let artwork, !drawInViewport.isEmpty {
-                                Image(nsImage: artwork)
+                                let previewImage = previewBlur > 0.4
+                                    ? (ImageDownsamplingCache.shared.cachedPreblurredImage(
+                                        from: artwork,
+                                        cacheKey: "wallpaper-preview-\(selectedItem?.id ?? "none")",
+                                        radius: previewBlur,
+                                        maxPixelSize: 640
+                                    ) ?? artwork)
+                                    : artwork
+                                Image(nsImage: previewImage)
                                     .resizable()
                                     .interpolation(.high)
                                     .frame(width: max(1, drawInViewport.width), height: max(1, drawInViewport.height))
                                     .position(x: drawInViewport.midX, y: drawInViewport.midY)
-                                    .blur(radius: previewBlur)
                                     .opacity(previewAlpha)
-                                    .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.20), value: selectedItem?.id)
+                                    .cotAnimation(CotMotion.snappy, value: selectedItem?.id)
                             }
                         }
                         .frame(width: viewportRect.width, height: viewportRect.height)

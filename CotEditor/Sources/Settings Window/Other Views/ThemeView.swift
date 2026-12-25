@@ -536,7 +536,7 @@ private struct ThemeEditorView: View {
             HStack {
                 Spacer()
                 Button(String(localized: "Show theme file information", table: "ThemeEditor"), systemImage: "info") {
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) {
                         self.isMetadataPresenting.toggle()
                     }
                 }

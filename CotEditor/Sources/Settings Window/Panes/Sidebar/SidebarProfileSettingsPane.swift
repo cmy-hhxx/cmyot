@@ -138,7 +138,7 @@ struct SidebarProfileSettingsPane: View {
             }
             
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                     self.isCreatingUser.toggle()
                 }
             } label: {
@@ -308,18 +308,24 @@ struct SidebarProfileSettingsPane: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.begin { response in
-            guard response == .OK, let url = panel.url,
-                  let image = NSImage(contentsOf: url),
-                  let data = UserProfileManager.processedAvatarPNGData(from: image),
-                  let processed = NSImage(data: data)
-            else { return }
-            Task { @MainActor in
-                _ = UserMediaLibraryStore.shared.importURLs([url], preferredKind: .avatar)
-                if forActive {
-                    self.profileManager.updateProfile(id: self.profileManager.activeProfile.id, avatarData: .some(data))
-                } else {
-                    self.newUserAvatarData = data
-                    self.newUserAvatarImage = processed
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                let decoded: (data: Data, image: NSImage)? = await Task.detached(priority: .userInitiated) {
+                    guard let image = ImageDownsamplingCache.downsample(from: url, maxPointSize: 256, scale: 2.0),
+                          let data = UserProfileManager.processedAvatarPNGData(from: image),
+                          let processed = ImageDownsamplingCache.downsample(from: data, maxPointSize: 128, scale: 2.0)
+                    else { return nil }
+                    return (data, processed)
+                }.value
+                guard let decoded else { return }
+                await MainActor.run {
+                    _ = UserMediaLibraryStore.shared.importURLs([url], preferredKind: .avatar)
+                    if forActive {
+                        self.profileManager.updateProfile(id: self.profileManager.activeProfile.id, avatarData: .some(decoded.data))
+                    } else {
+                        self.newUserAvatarData = decoded.data
+                        self.newUserAvatarImage = decoded.image
+                    }
                 }
             }
         }

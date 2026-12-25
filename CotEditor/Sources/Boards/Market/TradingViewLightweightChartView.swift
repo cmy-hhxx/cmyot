@@ -52,7 +52,10 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
     
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        #if DEBUG
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        #endif
         
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -80,7 +83,9 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
     
     
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.stopLoading()
         nsView.navigationDelegate = nil
+        nsView.loadHTMLString("", baseURL: nil)
     }
     
     
@@ -220,7 +225,7 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
     
     // MARK: - Bundled Library & HTML Shell
     
-    static func bundledLibraryJS() -> String {
+    private nonisolated static let cachedBundledLibraryJS: String = {
         if let url = Bundle.main.url(forResource: "lightweight-charts.standalone.production", withExtension: "js"),
            let js = try? String(contentsOf: url, encoding: .utf8)
         {
@@ -232,6 +237,11 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
             return js
         }
         return ""
+    }()
+    
+    
+    static func bundledLibraryJS() -> String {
+        Self.cachedBundledLibraryJS
     }
     
     

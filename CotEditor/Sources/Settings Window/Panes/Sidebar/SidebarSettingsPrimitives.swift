@@ -301,7 +301,7 @@ struct SettingsItemRow<Control: View>: View {
         .frame(minHeight: SettingsDesignTokens.rowHeight)
         .background(Color.primary.opacity(self.isRowHovered ? 0.024 : 0))
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(CotMotion.resolve(CotMotion.micro)) {
                 self.isRowHovered = hovering
             }
         }

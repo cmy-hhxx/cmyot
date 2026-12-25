@@ -1031,6 +1031,13 @@ import AppKit
         let targetFrame = NSRect(x: indicatorX, y: 2, width: berthWidth, height: berthHeight)
         let wasHidden = self.insertionIndicator.isHidden
         self.insertionIndicator.isHidden = false
+        let indicatorCornerR = (Self.tabHeight - 4) / 2
+        self.insertionIndicator.layer?.shadowPath = CGPath(
+            roundedRect: CGRect(origin: .zero, size: targetFrame.size),
+            cornerWidth: indicatorCornerR,
+            cornerHeight: indicatorCornerR,
+            transform: nil
+        )
         if wasHidden || AnimationConstants.isReducedMotionEnabled {
             self.insertionIndicator.frame = targetFrame
         } else {
@@ -1797,6 +1804,10 @@ private final class TabStripContainerView: NSView {
         let fieldWidth = max(48, self.bounds.width - x - 8)
         self.inlineTextField?.frame = NSRect(x: x, y: 0, width: fieldWidth, height: h)
         (self.inlineTextField?.cell as? TabRenameTextFieldCell)?.expectedLineHeight = lineHeight
+        if let layer = self.layer, layer.shadowOpacity > 0, !self.bounds.isEmpty {
+            let r = min(layer.cornerRadius, min(self.bounds.width, self.bounds.height) * 0.5)
+            layer.shadowPath = CGPath(roundedRect: self.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
+        }
     }
     
     
@@ -2132,6 +2143,12 @@ private final class TabStripContainerView: NSView {
             layer.shadowOpacity = targetShadowOpacity
             layer.shadowRadius = targetShadowRadius
             layer.shadowOffset = .zero
+            if targetShadowOpacity > 0, !self.bounds.isEmpty {
+                let r = min(layer.cornerRadius, min(self.bounds.width, self.bounds.height) * 0.5)
+                layer.shadowPath = CGPath(roundedRect: self.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
+            } else {
+                layer.shadowPath = nil
+            }
             
             CATransaction.begin()
             CATransaction.setAnimationDuration(duration)

@@ -1427,9 +1427,15 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
                                    defaultValue: "Choose an image to run local OCR + AI recognition",
                                    table: "AI")
         openPanel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = openPanel.url, let image = NSImage(contentsOf: url) else { return }
-            Task { @MainActor in
-                self?.processOCR(image: image, on: window)
+            guard response == .OK, let url = openPanel.url else { return }
+            Task {
+                let image = await Task.detached(priority: .userInitiated) {
+                    ImageDownsamplingCache.downsample(from: url, maxPointSize: 1600, scale: 2.0)
+                }.value
+                guard let image else { return }
+                await MainActor.run {
+                    self?.processOCR(image: image, on: window)
+                }
             }
         }
     }

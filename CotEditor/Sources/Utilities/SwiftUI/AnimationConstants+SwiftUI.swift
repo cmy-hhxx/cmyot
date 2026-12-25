@@ -27,37 +27,43 @@ import SwiftUI
 
 extension Animation {
 
-    /// Standard transition animation (250ms, easeInOut).
-    ///
-    /// Matches `AnimationConstants.standard` on the AppKit side.
-    static let cotStandard = Animation.easeInOut(duration: AnimationConstants.standard)
+    /// Standard interruptible spring transition animation.
+    static let cotStandard = CotMotion.snappy
 
-    /// Micro-interaction animation (150ms, easeOut).
-    ///
-    /// Matches `AnimationConstants.fast` on the AppKit side.
-    static let cotFast = Animation.easeOut(duration: AnimationConstants.fast)
+    /// Micro-interaction interruptible spring animation.
+    static let cotFast = CotMotion.micro
 
-    /// Large layout transition animation (350ms, easeInOut).
-    ///
-    /// Matches `AnimationConstants.slow` on the AppKit side.
-    static let cotSlow = Animation.easeInOut(duration: AnimationConstants.slow)
+    /// Large layout interruptible spring transition animation.
+    static let cotSlow = CotMotion.gentle
 
-    /// Spring animation for drag and reorder interactions.
-    ///
-    /// Matches `AnimationConstants.reorderAnimation` on the AppKit side.
-    static let cotReorder = AnimationConstants.reorderAnimation
+    /// Interruptible spring animation for drag, scrub, and reorder velocity handoff.
+    static let cotReorder = CotMotion.interactive
+}
+
+
+private struct CotReducedMotionAnimationModifier<V: Equatable>: ViewModifier {
+
+    let animation: Animation
+    let value: V
+
+    @Environment(\.accessibilityReduceMotion) private var envReduceMotion
+
+    func body(content: Content) -> some View {
+        let reduced = self.envReduceMotion || AnimationConstants.isReducedMotionEnabled
+        content.animation(reduced ? nil : self.animation, value: self.value)
+    }
 }
 
 
 extension View {
 
-    /// Applies an animation that respects the user's reduced-motion preference.
+    /// Applies an interruptible animation that respects both SwiftUI and AppKit reduced-motion settings.
     ///
     /// - Parameters:
     ///   - animation: The animation to apply when motion is allowed.
     ///   - value: The value that triggers the animation when it changes.
     func cotAnimation<V: Equatable>(_ animation: Animation, value: V) -> some View {
 
-        self.animation(AnimationConstants.isReducedMotionEnabled ? .none : animation, value: value)
+        self.modifier(CotReducedMotionAnimationModifier(animation: animation, value: value))
     }
 }

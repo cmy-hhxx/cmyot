@@ -77,7 +77,11 @@ final class ToolbarButlerBotButtonView: NSView {
     private var delegatedTasksWindow: NSWindow?
     private var automationsWindow: NSWindow?
     private var panelMoveObserver: (any NSObjectProtocol)?
-    private var prewarmTask: Task<Void, Never>?
+    private var idleUnloadTask: Task<Void, Never>?
+    private var memoryPressureToken: UUID?
+    
+    /// Exposed for memory-governance tests: true only while a live floating panel (and its WebView) is allocated.
+    var hasAllocatedFloatingPanel: Bool { self.panel != nil }
     
     private var shouldProtectFromOutsideDismiss: Bool {
         self.isPinnedPanel
@@ -120,6 +124,11 @@ final class ToolbarButlerBotButtonView: NSView {
         ])
         
         self.refreshTooltip()
+        self.memoryPressureToken = MemoryPressureCoordinator.shared.register { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.unloadFloatingPanelIfHidden()
+            }
+        }
         self.identityObserver = NotificationCenter.default.addObserver(
             forName: CotButlerManager.identityDidChangeNotification,
             object: nil,
@@ -169,7 +178,10 @@ final class ToolbarButlerBotButtonView: NSView {
     
     
     isolated deinit {
-        self.prewarmTask?.cancel()
+        self.idleUnloadTask?.cancel()
+        if let memoryPressureToken {
+            MemoryPressureCoordinator.shared.unregister(memoryPressureToken)
+        }
         if let identityObserver {
             NotificationCenter.default.removeObserver(identityObserver)
         }
@@ -177,7 +189,7 @@ final class ToolbarButlerBotButtonView: NSView {
             NotificationCenter.default.removeObserver(openHubObserver)
         }
         ButlerToolbarTipBubbleController.shared.unregisterAnchor(self)
-        self.closeFloatingPanel()
+        self.destroyFloatingPanel()
     }
     
     
@@ -190,15 +202,9 @@ final class ToolbarButlerBotButtonView: NSView {
         super.viewDidMoveToWindow()
         if self.window != nil {
             ButlerToolbarTipBubbleController.shared.registerAnchor(self)
-            if self.panel == nil, self.prewarmTask == nil {
-                self.prewarmTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(900))
-                    guard !Task.isCancelled else { return }
-                    self?.prewarmFloatingPanelIfNeeded()
-                }
-            }
         } else {
             ButlerToolbarTipBubbleController.shared.unregisterAnchor(self)
+            self.unloadFloatingPanelIfHidden()
         }
     }
     
@@ -517,9 +523,26 @@ final class ToolbarButlerBotButtonView: NSView {
     }
     
     
-    private func prewarmFloatingPanelIfNeeded() {
-        guard let hostWindow = self.window, self.panel == nil else { return }
-        _ = self.buildFloatingPanelIfNeeded(hostWindow: hostWindow)
+    /// Unloads the floating `WKWebView` panel whenever hidden and not actively streaming,
+    /// terminating the resident `WebContent` subprocess to reclaim cross-process `phys_footprint`.
+    func unloadFloatingPanelIfHidden() {
+        guard !self.isPanelVisible,
+              self.panel != nil,
+              !CotButlerManager.shared.isStreaming,
+              !ButlerMeetingRoomManager.shared.isActive,
+              !ButlerMeetingRoomManager.shared.isConvening
+        else { return }
+        self.destroyFloatingPanel()
+    }
+    
+    
+    private func scheduleHiddenPanelUnload() {
+        self.idleUnloadTask?.cancel()
+        self.idleUnloadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.unloadFloatingPanelIfHidden()
+        }
     }
     
     
@@ -536,6 +559,8 @@ final class ToolbarButlerBotButtonView: NSView {
     
     private func showFloatingPanel() {
         guard let hostWindow = self.window else { return }
+        self.idleUnloadTask?.cancel()
+        self.idleUnloadTask = nil
         ButlerToolbarTipBubbleController.shared.dismiss(animated: false)
         _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
         
@@ -787,6 +812,7 @@ final class ToolbarButlerBotButtonView: NSView {
             panel.contentView?.layer?.transform = CATransform3DIdentity
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
+            self.scheduleHiddenPanelUnload()
             return
         }
         if let layer = panel.contentView?.layer {
@@ -810,13 +836,27 @@ final class ToolbarButlerBotButtonView: NSView {
                 panel.contentView?.layer?.transform = CATransform3DIdentity
                 panel.parent?.removeChildWindow(panel)
                 panel.orderOut(nil)
+                self.scheduleHiddenPanelUnload()
             }
         }
     }
     
     
     private func destroyFloatingPanel() {
-        self.closeFloatingPanel(animated: false)
+        self.idleUnloadTask?.cancel()
+        self.idleUnloadTask = nil
+        self.teardownMonitors()
+        if self.isPanelVisible {
+            self.isPanelVisible = false
+            Self.openPanelCount = max(0, Self.openPanelCount - 1)
+        }
+        if let panel = self.panel {
+            Self.persistPanelFrame(panel.frame)
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            panel.contentViewController = nil
+            panel.contentView = nil
+        }
         self.panel = nil
         self.panelHosting = nil
     }

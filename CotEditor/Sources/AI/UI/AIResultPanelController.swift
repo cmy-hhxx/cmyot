@@ -81,8 +81,15 @@ final class AIResultPanelController: NSWindowController {
     private let scrollView = NSScrollView()
     private let cardView = AIResultCardView()
     private let chartCardView = AIResultCardView()
-    private let webView = WKWebView(frame: .zero)
+    private var webView: WKWebView?
     private var chartHeightConstraint: NSLayoutConstraint?
+    
+    /// Exposed for memory-governance verification: stays `false` for plain-text/Markdown AI results.
+    var hasLoadedWebView: Bool { self.webView != nil }
+    
+    private nonisolated(unsafe) static let htmlBlockRegex = try? NSRegularExpression(
+        pattern: "```(?:html|HTML)\\s*\\n([\\s\\S]*?)```"
+    )
     private let replaceButton = NSButton(title: "", target: nil, action: nil)
     private let insertButton = NSButton(title: "", target: nil, action: nil)
     private let copyButton = NSButton(title: "", target: nil, action: nil)
@@ -120,6 +127,13 @@ final class AIResultPanelController: NSWindowController {
     required init?(coder: NSCoder) {
         
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    
+    isolated deinit {
+        self.copyResetTask?.cancel()
+        self.partialRenderTask?.cancel()
+        self.teardownChartWebView()
     }
     
     
@@ -194,6 +208,43 @@ final class AIResultPanelController: NSWindowController {
     }
     
     
+    /// Lazily allocates a non-persistent `WKWebView` only when an interactive HTML chart is actually presented.
+    private func ensureChartWebView() -> WKWebView {
+        if let existing = self.webView {
+            return existing
+        }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let created = WKWebView(frame: .zero, configuration: config)
+        created.translatesAutoresizingMaskIntoConstraints = false
+        created.setValue(false, forKey: "drawsBackground")
+        created.wantsLayer = true
+        created.layer?.cornerRadius = 9
+        created.layer?.masksToBounds = true
+        self.chartCardView.addSubview(created)
+        NSLayoutConstraint.activate([
+            created.topAnchor.constraint(equalTo: self.chartCardView.topAnchor, constant: 1),
+            created.leadingAnchor.constraint(equalTo: self.chartCardView.leadingAnchor, constant: 1),
+            created.trailingAnchor.constraint(equalTo: self.chartCardView.trailingAnchor, constant: -1),
+            created.bottomAnchor.constraint(equalTo: self.chartCardView.bottomAnchor, constant: -1),
+        ])
+        self.webView = created
+        return created
+    }
+    
+    
+    /// Releases the chart `WKWebView` so its `WebContent` subprocess terminates as soon as the sheet dismisses.
+    func teardownChartWebView() {
+        self.chartCardView.isHidden = true
+        self.chartHeightConstraint?.constant = 0
+        guard let webView = self.webView else { return }
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+        webView.removeFromSuperview()
+        self.webView = nil
+    }
+    
+    
     /// Displays an interactive HTML chart inside the top chart card.
     ///
     /// - Parameter html: Complete HTML document string.
@@ -201,7 +252,7 @@ final class AIResultPanelController: NSWindowController {
         
         self.chartCardView.isHidden = false
         self.chartHeightConstraint?.constant = 344
-        self.webView.loadHTMLString(html, baseURL: nil)
+        self.ensureChartWebView().loadHTMLString(html, baseURL: nil)
     }
     
     
@@ -388,14 +439,8 @@ final class AIResultPanelController: NSWindowController {
         buttons.spacing = 10
         buttons.translatesAutoresizingMaskIntoConstraints = false
         
-        self.webView.translatesAutoresizingMaskIntoConstraints = false
-        self.webView.setValue(false, forKey: "drawsBackground")
-        self.webView.wantsLayer = true
-        self.webView.layer?.cornerRadius = 9
-        self.webView.layer?.masksToBounds = true
         self.chartCardView.translatesAutoresizingMaskIntoConstraints = false
         self.chartCardView.isHidden = true
-        self.chartCardView.addSubview(self.webView)
         
         let chartHeight = self.chartCardView.heightAnchor.constraint(equalToConstant: 0)
         self.chartHeightConstraint = chartHeight
@@ -423,10 +468,6 @@ final class AIResultPanelController: NSWindowController {
             bodyStack.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -12),
             
             chartHeight,
-            self.webView.topAnchor.constraint(equalTo: self.chartCardView.topAnchor, constant: 1),
-            self.webView.leadingAnchor.constraint(equalTo: self.chartCardView.leadingAnchor, constant: 1),
-            self.webView.trailingAnchor.constraint(equalTo: self.chartCardView.trailingAnchor, constant: -1),
-            self.webView.bottomAnchor.constraint(equalTo: self.chartCardView.bottomAnchor, constant: -1),
             
             self.scrollView.topAnchor.constraint(equalTo: self.cardView.topAnchor, constant: 1),
             self.scrollView.leadingAnchor.constraint(equalTo: self.cardView.leadingAnchor, constant: 1),
@@ -442,9 +483,8 @@ final class AIResultPanelController: NSWindowController {
     /// Extracts a fenced `html` code block from a Markdown response, if present.
     private static func extractHTMLBlock(from markdown: String) -> (html: String, remainingMarkdown: String)? {
         
-        let pattern = "```(?:html|HTML)\\s*\\n([\\s\\S]*?)```"
         guard
-            let regex = try? NSRegularExpression(pattern: pattern),
+            let regex = Self.htmlBlockRegex,
             let match = regex.firstMatch(in: markdown, range: NSRange(location: 0, length: (markdown as NSString).length)),
             match.numberOfRanges >= 2
         else { return nil }
@@ -541,10 +581,15 @@ final class AIResultPanelController: NSWindowController {
     }
     
     
-    /// Closes the sheet.
+    /// Closes the sheet and tears down any chart WebView to reclaim its WebContent process immediately.
     private func dismiss() {
         
         self.copyResetTask?.cancel()
+        self.partialRenderTask?.cancel()
+        self.partialRenderTask = nil
+        self.orbHost.rootView = ThinkingOrbsParticleView(mode: .composing, size: 20, paused: true)
+        self.orbHost.isHidden = true
+        self.teardownChartWebView()
         
         guard let window, let parent = window.sheetParent else { return }
         

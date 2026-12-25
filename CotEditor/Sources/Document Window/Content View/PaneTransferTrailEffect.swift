@@ -246,6 +246,12 @@ enum PaneTransferTrailEffect {
             glowLayer.shadowRadius = 7
             glowLayer.shadowOpacity = 0.45
             glowLayer.shadowOffset = .zero
+            glowLayer.shadowPath = bezierPath.copy(
+                strokingWithWidth: 8.5,
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 2.0
+            )
             glowLayer.strokeStart = 0
             glowLayer.strokeEnd = 0
             glowLayer.opacity = 0

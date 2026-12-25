@@ -75,23 +75,19 @@ enum AnimationConstants {
     static var linear: CAMediaTimingFunction { CAMediaTimingFunction(name: .linear) }
 
 
-    // MARK: - SwiftUI Animations
+    // MARK: - SwiftUI Animations (Unified Interruptible Springs)
 
-    /// Standard SwiftUI animation for discrete transitions.
-    static let standardAnimation = Animation.easeInOut(duration: standard)
+    /// Standard SwiftUI interruptible spring for discrete transitions.
+    static let standardAnimation = CotMotion.snappy
 
-    /// SwiftUI animation for micro-interactions.
-    static let fastAnimation = Animation.easeOut(duration: fast)
+    /// SwiftUI interruptible spring for micro-interactions.
+    static let fastAnimation = CotMotion.micro
 
-    /// SwiftUI animation for larger layout transitions.
-    static let slowAnimation = Animation.easeInOut(duration: slow)
+    /// SwiftUI interruptible spring for larger layout transitions.
+    static let slowAnimation = CotMotion.gentle
 
-    /// Spring animation for drag and reorder interactions.
-    ///
-    /// - Note: `dampingFraction: 0.8` keeps the overshoot subtle so that
-    ///   reordering never feels bouncy. Do not lower this value without
-    ///   updating the motion table in DESIGN.md.
-    static let reorderAnimation = Animation.spring(response: slow, dampingFraction: 0.8)
+    /// Interruptible spring animation for drag and reorder interactions with velocity handoff.
+    static let reorderAnimation = CotMotion.interactive
 
 
     // MARK: - Reduced Motion
@@ -100,5 +96,31 @@ enum AnimationConstants {
     static var isReducedMotionEnabled: Bool {
 
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+}
+
+
+/// Unified interruptible spring motion tokens supporting velocity handoff and system Reduce Motion.
+/// Replaces scattered `.easeOut` / `.easeInOut` curves across CotEditor.
+nonisolated enum CotMotion {
+
+    /// Fast, crisp micro-interaction spring (hover chrome, button press, indicator transitions).
+    static let micro: Animation = .snappy(duration: 0.16, extraBounce: 0.0)
+
+    /// Snappy spring for tab switches, filter pills, and compact UI disclosures.
+    static let snappy: Animation = .snappy(duration: 0.24, extraBounce: 0.0)
+
+    /// Smooth, critically-damped spring for sheets, drawers, and panel show/hide transitions.
+    static let smooth: Animation = .smooth(duration: 0.30, extraBounce: 0.0)
+
+    /// Gentle spring for larger layout reflows, hero reveals, and cross-pane transitions.
+    static let gentle: Animation = .smooth(duration: 0.38, extraBounce: 0.0)
+
+    /// Gesture-driven spring with blend duration for seamless velocity handoff on drag/scrub release.
+    static let interactive: Animation = .interactiveSpring(response: 0.28, dampingFraction: 0.84, blendDuration: 0.12)
+
+    /// Resolves `animation` against Reduce Motion so callers never animate when reduced motion is requested.
+    static func resolve(_ animation: Animation, reduceMotion: Bool = AnimationConstants.isReducedMotionEnabled) -> Animation? {
+        reduceMotion ? nil : animation
     }
 }

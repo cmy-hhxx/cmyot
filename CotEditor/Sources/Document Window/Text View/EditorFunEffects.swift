@@ -1793,6 +1793,7 @@ enum TypingEffectPreset: String, CaseIterable, Identifiable, Sendable {
             let proxy = DisplayLinkProxy(owner: self)
             self.displayLinkProxy = proxy
             let link = textView.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             self.vimDisplayLink = link
         }

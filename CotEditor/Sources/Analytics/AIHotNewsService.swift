@@ -521,10 +521,18 @@ final class AIHotNewsService {
     }
     
     
+    private static let maxCoverCacheBytes = 20 * 1024 * 1024
+    private var coverByteCosts: [String: Int] = [:]
+    private var totalCoverCacheBytes: Int = 0
+    
+    
     func trimCachesForMemoryPressure() {
         let activeFeedIDs = Set(self.items.map(\.id))
         for key in Array(self.coverImages.keys) where !activeFeedIDs.contains(key) {
             self.coverImages.removeValue(forKey: key)
+            if let cost = self.coverByteCosts.removeValue(forKey: key) {
+                self.totalCoverCacheBytes = max(0, self.totalCoverCacheBytes - cost)
+            }
             self.checkedDiskCoverIDs.remove(key)
         }
         self.coverAccessOrder.removeAll { !activeFeedIDs.contains($0) }
@@ -535,20 +543,39 @@ final class AIHotNewsService {
     
     
     func storeCoverImage(_ image: NSImage, for itemID: String) {
+        if let oldCost = self.coverByteCosts[itemID] {
+            self.totalCoverCacheBytes = max(0, self.totalCoverCacheBytes - oldCost)
+        }
+        let cost = ImageDownsamplingCache.estimatedByteCost(for: image)
         self.coverImages[itemID] = image
+        self.coverByteCosts[itemID] = cost
+        self.totalCoverCacheBytes += cost
         self.coverAccessOrder.removeAll { $0 == itemID }
         self.coverAccessOrder.append(itemID)
-        if self.coverAccessOrder.count > Self.maxCachedCovers {
+        
+        if self.coverAccessOrder.count > Self.maxCachedCovers || self.totalCoverCacheBytes > Self.maxCoverCacheBytes {
             let activeFeedIDs = Set(self.items.map(\.id))
             var idx = 0
-            while self.coverAccessOrder.count > Self.maxCachedCovers && idx < self.coverAccessOrder.count {
+            while (self.coverAccessOrder.count > Self.maxCachedCovers || self.totalCoverCacheBytes > Self.maxCoverCacheBytes)
+                && idx < self.coverAccessOrder.count
+            {
                 let candidate = self.coverAccessOrder[idx]
-                if activeFeedIDs.contains(candidate) && self.coverAccessOrder.count > activeFeedIDs.count {
+                if candidate == itemID {
+                    idx += 1
+                    continue
+                }
+                if self.totalCoverCacheBytes <= Self.maxCoverCacheBytes
+                    && activeFeedIDs.contains(candidate)
+                    && self.coverAccessOrder.count > activeFeedIDs.count
+                {
                     idx += 1
                     continue
                 }
                 self.coverAccessOrder.remove(at: idx)
                 self.coverImages.removeValue(forKey: candidate)
+                if let removedCost = self.coverByteCosts.removeValue(forKey: candidate) {
+                    self.totalCoverCacheBytes = max(0, self.totalCoverCacheBytes - removedCost)
+                }
                 if !activeFeedIDs.contains(candidate) {
                     self.checkedDiskCoverIDs.remove(candidate)
                 }
@@ -2807,18 +2834,8 @@ final class AIHotNewsService {
     
     
     nonisolated static func downsampledThumbnail(from data: Data, maxPixelSize: CGFloat = AIHotNewsService.retinaCoverMaxPixelSize) -> NSImage? {
-        let cfData = data as CFData
-        guard let source = CGImageSourceCreateWithData(cfData, nil) else {
-            return NSImage(data: data)
-        }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return NSImage(data: data)
+        guard let cg = ImageDownsamplingCache.downsampleCGImage(from: data, maxPixelSize: maxPixelSize) else {
+            return nil
         }
         let scale: CGFloat = cg.width >= 360 ? 2.0 : 1.0
         return NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
@@ -2827,34 +2844,15 @@ final class AIHotNewsService {
     
     nonisolated static func downsampledThumbnail(fromFileAt url: URL, maxPixelSize: CGFloat = AIHotNewsService.retinaCoverMaxPixelSize) -> NSImage? {
         guard FileManager.default.fileExists(atPath: url.path),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+              let cg = ImageDownsamplingCache.downsampleCGImage(from: url, maxPixelSize: maxPixelSize)
         else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
         let scale: CGFloat = cg.width >= 360 ? 2.0 : 1.0
         return NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
     }
     
     
     private nonisolated static func retinaAwareImage(fromFileAt url: URL) -> NSImage? {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else {
-            return nil
-        }
-        let cfData = data as CFData
-        guard let source = CGImageSourceCreateWithData(cfData, nil),
-              let cg = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        else {
-            return NSImage(data: data)
-        }
-        let scale: CGFloat = cg.width >= 360 ? 2.0 : 1.0
-        return NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
+        Self.downsampledThumbnail(fromFileAt: url, maxPixelSize: Self.retinaCoverMaxPixelSize)
     }
     
     

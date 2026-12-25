@@ -174,7 +174,7 @@ private struct MinimalCloseConfirmCardView: View {
                             }
                     } else {
                         Button {
-                            withAnimation(.easeOut(duration: 0.14)) {
+                            withAnimation(CotMotion.resolve(CotMotion.micro)) {
                                 self.isEditingFileName = true
                             }
                         } label: {

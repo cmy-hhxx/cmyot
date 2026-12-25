@@ -145,14 +145,14 @@ struct LocalDatabaseSettingsView: View {
         let text = reclaimed > 0
             ? AppLanguage.text("已释放 \(StorageCardFormatters.bytes(reclaimed))", en: "Freed \(StorageCardFormatters.bytes(reclaimed))")
             : AppLanguage.text("已整理", en: "Compacted")
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(CotMotion.resolve(CotMotion.micro)) {
             self.compactStatusText = text
         }
         Task {
             try? await Task.sleep(for: .seconds(2.5))
             await MainActor.run {
                 if self.compactStatusText == text {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                         self.compactStatusText = nil
                     }
                 }

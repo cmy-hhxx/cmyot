@@ -771,14 +771,14 @@ private struct SidebarSettingsRootView: View {
     
     
     private func setTemporaryStatus(_ msg: String) {
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(CotMotion.resolve(CotMotion.micro)) {
             self.dbStatusMessage = msg
         }
         Task {
             try? await Task.sleep(for: .seconds(4))
             await MainActor.run {
                 if self.dbStatusMessage == msg {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                         self.dbStatusMessage = nil
                     }
                 }

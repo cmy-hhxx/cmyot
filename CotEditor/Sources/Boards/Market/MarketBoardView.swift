@@ -92,6 +92,7 @@ private struct WatchlistSparklineView: View {
 private struct MarketChartLoadingHairline: View {
     
     let accentColor: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: CGFloat = -0.35
     
     var body: some View {
@@ -100,11 +101,12 @@ private struct MarketChartLoadingHairline: View {
             Capsule()
                 .fill(self.accentColor.opacity(0.75))
                 .frame(width: max(48, w * 0.28), height: 1.8)
-                .offset(x: self.phase * w)
+                .offset(x: self.reduceMotion ? (w * 0.36) : (self.phase * w))
         }
         .frame(height: 2)
         .clipped()
         .onAppear {
+            guard !self.reduceMotion && !AnimationConstants.isReducedMotionEnabled else { return }
             withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: false)) {
                 self.phase = 1.05
             }
@@ -130,6 +132,7 @@ struct MarketBoardView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var showMovingAverages: Bool = true
     @State private var hoveredRowID: String?
+    @State private var isWindowVisible: Bool = true
     @Namespace private var periodPillNamespace
     
     private var canvasBackground: Color {
@@ -340,7 +343,7 @@ struct MarketBoardView: View {
                 RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                     .strokeBorder(isSelected ? self.tokens.hairlineStrong : Color.clear, lineWidth: 0.6)
             )
-            .animation(.easeOut(duration: 0.14), value: isHovered)
+            .cotAnimation(CotMotion.micro, value: isHovered)
             .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isSelected)
             .animation(.snappy(duration: 0.28), value: price ?? 0)
             .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
@@ -453,7 +456,7 @@ struct MarketBoardView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
+                    } else if self.isWindowVisible {
                         TradingViewLightweightChartView(
                             instrument: inst,
                             period: self.boardState.marketPeriod,
@@ -464,6 +467,9 @@ struct MarketBoardView: View {
                         )
                         .equatable()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
                     Text(AppLanguage.text("搜索代码或选择自选标的", en: "Select a symbol"))
@@ -478,7 +484,7 @@ struct MarketBoardView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: isRefreshing)
+        .cotAnimation(CotMotion.micro, value: isRefreshing)
         .background(
             self.hasCustomBackground
                 ? self.tokens.card.opacity(self.tokens.isDark ? 0.44 : 0.62)
@@ -490,6 +496,7 @@ struct MarketBoardView: View {
                 .strokeBorder(self.tokens.hairline, lineWidth: 0.75)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .observeWindowRenderActivity(self.$isWindowVisible)
     }
     
     
@@ -685,7 +692,7 @@ struct MarketBoardView: View {
         HStack(spacing: 6) {
             if self.boardState.marketPeriod != .intraday {
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) {
                         self.showMovingAverages.toggle()
                     }
                 } label: {

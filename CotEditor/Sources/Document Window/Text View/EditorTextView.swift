@@ -233,8 +233,19 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     private var resizePressSprings: [BoundingBoxHandle: BoundingBoxMorphSpring] = {
         Dictionary(uniqueKeysWithValues: BoundingBoxHandle.allCases.map { ($0, BoundingBoxMorphSpring()) })
     }()
-    private var resizeSpringTimer: Timer?
-    private var resizeSpringLastTimestamp: TimeInterval = 0
+    private final class ResizeSpringDisplayLinkProxy: NSObject {
+        weak var owner: EditorTextView?
+        init(owner: EditorTextView) { self.owner = owner }
+        @objc func step(_ link: CADisplayLink) {
+            MainActor.assumeIsolated {
+                self.owner?.stepResizeSprings(timestamp: link.timestamp)
+            }
+        }
+    }
+    
+    private var resizeSpringDisplayLink: CADisplayLink?
+    private var resizeSpringDisplayLinkProxy: ResizeSpringDisplayLinkProxy?
+    private var resizeSpringLastTimestamp: CFTimeInterval = 0
     private var visibleDimensionPills: (showWidth: Bool, showHeight: Bool, anchorCorner: BoundingBoxHandle) = (false, false, .bottomRight)
     private var dimensionPillHideWorkItem: DispatchWorkItem?
     private var widthPillRect: NSRect = .zero
@@ -360,8 +371,7 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     isolated deinit {
         self.ghostRefreshTask?.cancel()
         self.ghostRefreshTask = nil
-        self.resizeSpringTimer?.invalidate()
-        self.resizeSpringTimer = nil
+        self.stopResizeSpringDisplayLink()
         self.dimensionPillHideWorkItem?.cancel()
         self.dimensionPillHideWorkItem = nil
         if let monitor = self.commandFlagsMonitor {
@@ -3715,22 +3725,43 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     }
     
     
-    private func startResizeSpringTimerIfNeeded() {
+    private func stopResizeSpringDisplayLink() {
         
-        guard self.resizeSpringTimer == nil else { return }
-        self.resizeSpringLastTimestamp = ProcessInfo.processInfo.systemUptime
-        self.resizeSpringTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.stepResizeSprings()
-            }
-        }
+        self.resizeSpringDisplayLink?.invalidate()
+        self.resizeSpringDisplayLink = nil
+        self.resizeSpringDisplayLinkProxy = nil
     }
     
     
-    private func stepResizeSprings() {
+    private func startResizeSpringTimerIfNeeded() {
         
-        let now = ProcessInfo.processInfo.systemUptime
-        let dt = CGFloat(min(0.032, max(0.001, now - self.resizeSpringLastTimestamp)))
+        guard self.resizeSpringDisplayLink == nil else { return }
+        guard !AnimationConstants.isReducedMotionEnabled, self.window != nil else {
+            for handle in BoundingBoxHandle.allCases {
+                _ = self.resizeMorphSprings[handle]?.step(dt: 1.0)
+                _ = self.resizePressSprings[handle]?.step(dt: 1.0)
+            }
+            self.needsDisplay = true
+            return
+        }
+        let proxy = ResizeSpringDisplayLinkProxy(owner: self)
+        self.resizeSpringDisplayLinkProxy = proxy
+        let link = self.displayLink(target: proxy, selector: #selector(ResizeSpringDisplayLinkProxy.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        self.resizeSpringLastTimestamp = CACurrentMediaTime()
+        link.add(to: .main, forMode: .common)
+        self.resizeSpringDisplayLink = link
+    }
+    
+    
+    private func stepResizeSprings(timestamp: CFTimeInterval = 0) {
+        
+        guard self.window != nil else {
+            self.stopResizeSpringDisplayLink()
+            return
+        }
+        let now = timestamp > 0 ? timestamp : CACurrentMediaTime()
+        let dt = CGFloat(min(0.032, max(1.0 / 240.0, now - self.resizeSpringLastTimestamp)))
         self.resizeSpringLastTimestamp = now
         
         var anyMoving = false
@@ -3749,8 +3780,7 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             self.needsDisplay = true
         }
         if !anyMoving {
-            self.resizeSpringTimer?.invalidate()
-            self.resizeSpringTimer = nil
+            self.stopResizeSpringDisplayLink()
         }
     }
     
@@ -6056,17 +6086,12 @@ extension EditorTextView {
         
         var candidateWords: [String] = []
         
-        // add words in document
+        // add words in document (zero-regex fast prefix scan for low typing latency)
         if self.completionWordTypes.contains(.document),
            // do nothing if the partial word is a symbol
            charRange.length > 1 || partialWord.first?.isLetter == true
         {
-            let pattern = "\\b" + NSRegularExpression.escapedPattern(for: partialWord) + "\\w+\\b"
-            
-            candidateWords += try! NSRegularExpression(pattern: pattern)
-                .matches(in: self.string, range: self.string.range)
-                .map(\.range)
-                .map(string.substring(with:))
+            candidateWords += Self.documentCompletionWords(in: string, matchingPrefix: partialWord)
         }
         
         // add words defined in syntax
@@ -6092,6 +6117,68 @@ extension EditorTextView {
         }
         
         return candidateWords
+    }
+    
+    
+    private nonisolated static let completionWordCharSet: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "_")
+        return set
+    }()
+    
+    
+    /// Zero-regex document word completion scanner that avoids compiling an `NSRegularExpression` on every keystroke.
+    nonisolated static func documentCompletionWords(
+        in text: NSString,
+        matchingPrefix prefix: String,
+        maxMatches: Int = 256
+    ) -> [String] {
+        let totalLength = text.length
+        let prefixLength = (prefix as NSString).length
+        guard totalLength > prefixLength, prefixLength > 0 else { return [] }
+        
+        let wordChars = Self.completionWordCharSet
+        var results: [String] = []
+        var seen: Set<String> = []
+        results.reserveCapacity(min(maxMatches, 32))
+        
+        var searchLocation = 0
+        while searchLocation < totalLength, results.count < maxMatches {
+            let searchRange = NSRange(location: searchLocation, length: totalLength - searchLocation)
+            let hit = text.range(of: prefix, options: .literal, range: searchRange)
+            guard hit.location != NSNotFound else { break }
+            
+            let afterPrefix = NSMaxRange(hit)
+            var isWordStart = true
+            if hit.location > 0 {
+                let prevUnit = text.character(at: hit.location - 1)
+                if let scalar = UnicodeScalar(prevUnit), wordChars.contains(scalar) {
+                    isWordStart = false
+                }
+            }
+            
+            if isWordStart, afterPrefix < totalLength {
+                var end = afterPrefix
+                while end < totalLength {
+                    let unit = text.character(at: end)
+                    if let scalar = UnicodeScalar(unit), wordChars.contains(scalar) {
+                        end += 1
+                    } else {
+                        break
+                    }
+                }
+                if end > afterPrefix {
+                    let word = text.substring(with: NSRange(location: hit.location, length: end - hit.location))
+                    if seen.insert(word).inserted {
+                        results.append(word)
+                    }
+                    searchLocation = end
+                    continue
+                }
+            }
+            searchLocation = max(hit.location + 1, afterPrefix)
+        }
+        return results
     }
     
     

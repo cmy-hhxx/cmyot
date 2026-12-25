@@ -370,14 +370,20 @@ nonisolated final class PlainTextInlineImageStore: @unchecked Sendable {
     private let lock = NSLock()
     private let imageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 64
-        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.countLimit = 24
+        cache.totalCostLimit = 32 * 1024 * 1024
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     private let thumbnailCache: NSCache<NSString, CachedCGThumbnail> = {
         let cache = NSCache<NSString, CachedCGThumbnail>()
-        cache.countLimit = 128
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 64
+        cache.totalCostLimit = 24 * 1024 * 1024
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     private var missingImageKeys: Set<String> = []
@@ -540,10 +546,11 @@ nonisolated final class PlainTextInlineImageStore: @unchecked Sendable {
         }
         
         if let url = self.imageURL(for: identifier, documentURL: documentURL),
-           let loaded = NSImage(contentsOf: url)
+           let cg = ImageDownsamplingCache.downsampleCGImage(from: url, maxPixelSize: 2048)
         {
-            let logicalSize = Self.naturalImageSize(for: loaded)
-            let cost = Self.estimatedByteCost(for: loaded, logicalSize: logicalSize)
+            let logicalSize = Self.logicalSize(pixelWidth: cg.width, pixelHeight: cg.height, hintedSize: .zero)
+            let loaded = NSImage(cgImage: cg, size: logicalSize)
+            let cost = ImageDownsamplingCache.estimatedByteCost(for: cg)
             self.lock.withLock {
                 self.missingImageKeys.remove(cacheKey)
                 self.imageCache.setObject(loaded, forKey: cacheKey as NSString, cost: cost)

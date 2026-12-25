@@ -313,15 +313,21 @@ final class UserMediaLibraryStore {
     
     @ObservationIgnored private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 32 * 1024 * 1024
-        cache.countLimit = 120
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 64
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     
     @ObservationIgnored private let fullImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        cache.countLimit = 16
+        cache.totalCostLimit = 20 * 1024 * 1024
+        cache.countLimit = 6
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     
@@ -452,7 +458,7 @@ final class UserMediaLibraryStore {
         if let cg = Self.normalizedCGImage(fromURL: url, maxDimension: maxDim) {
             return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         }
-        return NSImage(contentsOf: url)
+        return ImageDownsamplingCache.downsample(from: url, maxPointSize: maxDim * 0.5, scale: 2.0)
     }
     
     func thumbnailImage(for asset: UserMediaAsset, maxPixelSize: CGFloat = 320) -> NSImage? {
@@ -483,7 +489,7 @@ final class UserMediaLibraryStore {
             self.fullImageCache.setObject(image, forKey: key, cost: Self.estimatedCost(of: image))
             return image
         }
-        if let fallback = NSImage(contentsOf: url) {
+        if let fallback = ImageDownsamplingCache.downsample(from: url, maxPointSize: maxDim * 0.5, scale: 2.0) {
             self.fullImageCache.setObject(fallback, forKey: key, cost: Self.estimatedCost(of: fallback))
             return fallback
         }

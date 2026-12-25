@@ -196,7 +196,7 @@ struct WeeklyReportCenterView: View {
                     isCollapsed: self.isSearchHUDCollapsed,
                     tokens: tokens,
                     onToggleCollapse: {
-                        withAnimation(.easeOut(duration: 0.15)) { self.isSearchHUDCollapsed.toggle() }
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) { self.isSearchHUDCollapsed.toggle() }
                     },
                     onSelectHit: { hitID in
                         self.unfocusSearchField()
@@ -732,7 +732,7 @@ struct WeeklyReportCenterView: View {
         
         Button {
             self.state.refreshOpenSources()
-            withAnimation(.easeOut(duration: 0.16)) { self.state.isGeneratorActive = true }
+            withAnimation(CotMotion.resolve(CotMotion.micro)) { self.state.isGeneratorActive = true }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "doc.badge.plus")
@@ -1001,7 +1001,7 @@ struct WeeklyReportCenterView: View {
             Color.black.opacity(self.colorScheme == .dark ? 0.50 : 0.24)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.14)) { self.state.isGeneratorActive = false }
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) { self.state.isGeneratorActive = false }
                 }
             
             VStack(spacing: 0) {
@@ -1011,7 +1011,7 @@ struct WeeklyReportCenterView: View {
                         .foregroundStyle(tokens.primaryInk)
                     Spacer()
                     Button {
-                        withAnimation(.easeOut(duration: 0.14)) { self.state.isGeneratorActive = false }
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) { self.state.isGeneratorActive = false }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .semibold))
@@ -1232,7 +1232,7 @@ struct WeeklyReportCenterView: View {
     
     private func handleEscapePop() -> Bool {
         if self.state.isGeneratorActive {
-            withAnimation(.easeOut(duration: 0.14)) { self.state.isGeneratorActive = false }
+            withAnimation(CotMotion.resolve(CotMotion.micro)) { self.state.isGeneratorActive = false }
             return true
         }
         if self.isEditing {
@@ -1392,7 +1392,7 @@ struct WeeklyReportCenterView: View {
     
     private func showToast(_ message: String) {
         self.toastTask?.cancel()
-        withAnimation(.easeOut(duration: 0.14)) { self.toastMessage = message }
+        withAnimation(CotMotion.resolve(CotMotion.micro)) { self.toastMessage = message }
         self.toastTask = Task {
             try? await Task.sleep(for: .milliseconds(1600))
             guard !Task.isCancelled else { return }

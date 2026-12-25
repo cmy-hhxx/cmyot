@@ -749,7 +749,10 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
     
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        #if DEBUG
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        #endif
         let userContent = WKUserContentController()
         userContent.add(WeakScriptMessageProxy(target: context.coordinator), name: "cotAgent")
         
@@ -821,8 +824,11 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
     
     
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.stopLoading()
+        nsView.configuration.userContentController.removeAllUserScripts()
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "cotAgent")
         nsView.navigationDelegate = nil
+        nsView.loadHTMLString("", baseURL: nil)
         if coordinator.controller.webView === nsView {
             coordinator.controller.webView = nil
             coordinator.controller.isBridgeReady = false

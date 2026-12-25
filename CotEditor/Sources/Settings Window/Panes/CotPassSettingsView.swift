@@ -1815,8 +1815,6 @@ struct LeiBoxFlutedPrismView: View {
                         )
                     }
                 }
-                .blur(radius: 0.95)
-                .scaleEffect(1.016)
             }
             .clipped()
     }

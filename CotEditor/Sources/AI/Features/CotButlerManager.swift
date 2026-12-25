@@ -1214,9 +1214,7 @@ final class CotButlerManager {
         {
             return parsed
         }
-        guard text.contains("@") else { return nil }
-        let pattern = #"@([^\s@，,。！？!?：:;；()（）\[\]【】]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard text.contains("@"), let regex = Self.inlineMentionRegex else { return nil }
         let nsText = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else { return nil }
@@ -1245,15 +1243,18 @@ final class CotButlerManager {
     }
     
     
+    private nonisolated(unsafe) static let inlineMentionRegex = try? NSRegularExpression(
+        pattern: #"@([^\s@，,。！？!?：:;；()（）\[\]【】]+)"#
+    )
+    
+    
     /// Matches inline `@文档名` tokens against open tabs, workspace files, stored documents, and weekly reports.
     func resolveInlineDocumentMentions(
         in text: String,
         excluding existing: [ButlerDocumentAttachment],
         workspacePath: String?
     ) -> [ButlerDocumentAttachment] {
-        guard text.contains("@") else { return [] }
-        let pattern = #"@([^\s@，,。！？!?：:;；()（）\[\]【】]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard text.contains("@"), let regex = Self.inlineMentionRegex else { return [] }
         let nsText = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else { return [] }

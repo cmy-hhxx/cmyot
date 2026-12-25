@@ -930,7 +930,7 @@ struct AIModelsSettingsView: View {
                             onSelectActive: { self.selectActiveSlot(slotID) },
                             onToggleExpand: { self.toggleExpanded(slotID) },
                             onStartRename: {
-                                withAnimation(.easeOut(duration: 0.12)) {
+                                withAnimation(CotMotion.resolve(CotMotion.micro)) {
                                     self.renamingID = slotID
                                 }
                             },
@@ -1146,7 +1146,7 @@ struct AIModelsSettingsView: View {
             
             if self.expandedID != nil {
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) {
                         self.expandedID = nil
                     }
                 } label: {
@@ -1717,7 +1717,14 @@ private struct AIBotInlineInspectorView: View {
     }
     
     private var displayedPortrait: NSImage? {
-        if let data = self.pendingAvatarData, let img = NSImage(data: data) {
+        if let data = self.pendingAvatarData,
+           let img = ImageDownsamplingCache.shared.cachedDownsampledImage(
+               for: data,
+               cacheKey: "pending-bot-avatar-\(self.botID.rawValue)-\(data.count)",
+               maxPointSize: 128,
+               scale: 2.0
+           )
+        {
             return img
         }
         if self.pendingResetAvatar {
@@ -2013,13 +2020,13 @@ private struct AIBotInlineInspectorView: View {
         }
         self.onEndpointsUpdated()
         
-        withAnimation(.easeOut(duration: 0.15)) {
+        withAnimation(CotMotion.resolve(CotMotion.micro)) {
             self.savedBannerVisible = true
         }
         Task {
             try? await Task.sleep(for: .seconds(2))
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                     self.savedBannerVisible = false
                 }
             }

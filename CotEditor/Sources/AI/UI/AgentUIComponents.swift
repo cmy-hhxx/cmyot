@@ -212,6 +212,68 @@ nonisolated struct GatedPeriodicTimelineSchedule: TimelineSchedule, Sendable, Eq
 }
 
 
+/// Pure, deterministic idle-wakeup governance rules shared by all `TimelineView` call sites.
+/// Guarantees zero background/resting CPU wakeups while keeping active interactions fluid.
+nonisolated enum IdleRenderPolicy {
+    
+    /// Determines whether an `AgentOrbView` should drive a live frame loop.
+    /// Resting `.idle`, settled `.done`, and settled `.error` states freeze at 0 wakeups unless hovered.
+    static func shouldAnimateOrb(
+        state: AgentOrbState,
+        isSettled: Bool,
+        isHovering: Bool,
+        reduceMotion: Bool,
+        explicitlyPaused: Bool,
+        isAppActive: Bool,
+        isWindowVisible: Bool
+    ) -> Bool {
+        guard !reduceMotion, !explicitlyPaused, isAppActive, isWindowVisible else { return false }
+        if isHovering { return true }
+        switch state {
+            case .idle:
+                return false
+            case .done, .error:
+                return !isSettled
+            case .thinking, .searching, .listening:
+                return true
+        }
+    }
+    
+    
+    /// Computes the coarsest safe refresh interval for countdown todo badges, returning `nil` (paused)
+    /// when no item displays a live countdown (empty list or timeless items only).
+    static func todoRefreshInterval(for todos: [UserReminder], now: Date) -> TimeInterval? {
+        var nearestAbsSeconds: TimeInterval?
+        for item in todos where item.hasDeadline {
+            let distance = abs(item.dueDate.timeIntervalSince(now))
+            if let current = nearestAbsSeconds {
+                nearestAbsSeconds = min(current, distance)
+            } else {
+                nearestAbsSeconds = distance
+            }
+        }
+        guard let nearest = nearestAbsSeconds else { return nil }
+        if nearest < 65 { return 1.0 }
+        if nearest < 86_400 { return 30.0 }
+        return 300.0
+    }
+    
+    
+    /// Determines whether an ambient/danmaku stage should tick frames or rest statically at 0 wakeups.
+    static func shouldAnimateAmbientStage(
+        hasContent: Bool,
+        isInteracting: Bool,
+        isSettled: Bool,
+        reduceMotion: Bool,
+        isAppActive: Bool,
+        isWindowVisible: Bool
+    ) -> Bool {
+        guard hasContent, !reduceMotion, isAppActive, isWindowVisible else { return false }
+        return isInteracting || !isSettled
+    }
+}
+
+
 nonisolated enum MarkdownRenderCache {
     
     private final class StorageBox: @unchecked Sendable {
@@ -493,19 +555,24 @@ struct DissolveThinkingOrbView: View, Equatable {
     
     var body: some View {
         let tokens = BeautifulUITokens.resolve(isDark: self.colorScheme == .dark)
-        let settledDone = (self.state == .done && self.isDoneSettled && self.hoverPoint == nil)
-        let isPausedNow = self.reduceMotion
-            || self.paused
-            || !self.activityGate.isAppActive
-            || !self.isWindowVisible
-            || settledDone
-        let interval: TimeInterval = (self.state == .idle && self.hoverPoint == nil) ? (1.0 / 30.0) : (1.0 / 60.0)
+        let isHovering = (self.hoverPoint != nil)
+        let shouldAnimate = IdleRenderPolicy.shouldAnimateOrb(
+            state: self.state,
+            isSettled: self.isDoneSettled,
+            isHovering: isHovering,
+            reduceMotion: self.reduceMotion,
+            explicitlyPaused: self.paused,
+            isAppActive: self.activityGate.isAppActive,
+            isWindowVisible: self.isWindowVisible
+        )
+        let settledTerminal = ((self.state == .done || self.state == .error) && self.isDoneSettled && !isHovering)
+        let interval: TimeInterval = (self.state == .idle && !isHovering) ? (1.0 / 30.0) : (1.0 / 60.0)
         
-        TimelineView(.animation(minimumInterval: interval, paused: isPausedNow)) { timeline in
+        TimelineView(.animation(minimumInterval: interval, paused: !shouldAnimate)) { timeline in
             Canvas(rendersAsynchronously: true) { context, canvasSize in
-                let effectiveNow: TimeInterval = if self.reduceMotion {
+                let effectiveNow: TimeInterval = if self.reduceMotion || (self.state == .idle && !isHovering) {
                     0.6
-                } else if settledDone {
+                } else if settledTerminal {
                     max(0.6, self.transitionStart + 10.0)
                 } else {
                     timeline.date.timeIntervalSinceReferenceDate
@@ -521,7 +588,7 @@ struct DissolveThinkingOrbView: View, Equatable {
         .frame(width: self.size, height: self.size)
         .observeWindowRenderActivity(self.$isWindowVisible)
         .onAppear {
-            if self.state == .done {
+            if self.state == .done || self.state == .error {
                 self.isDoneSettled = true
             }
         }
@@ -541,10 +608,10 @@ struct DissolveThinkingOrbView: View, Equatable {
             self.previousState = oldValue
             self.transitionStart = Date().timeIntervalSinceReferenceDate
             self.isDoneSettled = false
-            if newValue == .done {
+            if newValue == .done || newValue == .error {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(700))
-                    if self.state == .done {
+                    if self.state == newValue {
                         self.isDoneSettled = true
                     }
                 }
@@ -1142,6 +1209,7 @@ struct BeautifulUIPixelLoader: View {
     var variant: BeautifulUILoaderVariant = .drive
     var showTimer: Bool = true
     var startedAt: Date = Date()
+    var paused: Bool = false
     
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1154,7 +1222,7 @@ struct BeautifulUIPixelLoader: View {
     
     var body: some View {
         let tokens = BeautifulUITokens.resolve(isDark: self.colorScheme == .dark)
-        let isPaused = self.reduceMotion || !self.activityGate.isAppActive || !self.isWindowVisible
+        let isPaused = self.paused || self.reduceMotion || !self.activityGate.isAppActive || !self.isWindowVisible
         
         TimelineView(GatedPeriodicTimelineSchedule(from: self.startedAt, by: 0.08, paused: isPaused)) { context in
             let elapsed = max(0, context.date.timeIntervalSince(self.startedAt))
@@ -2071,7 +2139,7 @@ struct AgentChatTranscriptSurface: View {
                 }
                 .onChange(of: displayMessages.count) { _, _ in
                     if let lastID = displayMessages.last?.id {
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
                             proxy.scrollTo(lastID, anchor: .bottom)
                         }
                     }

@@ -252,20 +252,29 @@ final class WallpaperManager {
     @ObservationIgnored private lazy var ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let rawImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        cache.countLimit = 12
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 4
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 16 * 1024 * 1024
-        cache.countLimit = 48
+        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.countLimit = 32
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     private let blurredImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.totalCostLimit = 48 * 1024 * 1024
-        cache.countLimit = 16
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 6
+        MemoryPressureCoordinator.shared.register { [weak cache] in
+            cache?.removeAllObjects()
+        }
         return cache
     }()
     @ObservationIgnored private var persistDebounceTask: Task<Void, Never>?
@@ -581,11 +590,10 @@ final class WallpaperManager {
     func saveCustomWallpaper(from url: URL, title: String? = nil) -> WallpaperItem? {
         let resolvedTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? url.deletingPathExtension().lastPathComponent
-        if let normalized = Self.downsampledImage(from: url, maxPixelSize: 2400) {
-            return self.saveCustomWallpaper(normalized, title: resolvedTitle)
-        }
-        guard let fallback = NSImage(contentsOf: url) else { return nil }
-        return self.saveCustomWallpaper(fallback, title: resolvedTitle)
+        guard let normalized = Self.downsampledImage(from: url, maxPixelSize: 2400)
+            ?? ImageDownsamplingCache.downsample(from: url, maxPointSize: 1200, scale: 2.0)
+        else { return nil }
+        return self.saveCustomWallpaper(normalized, title: resolvedTitle)
     }
     
     
@@ -597,7 +605,9 @@ final class WallpaperManager {
             self.selectWallpaper(id: existing.id, enableIfDisabled: true)
             return existing
         }
-        if let normalized = Self.downsampledImage(from: fileURL, maxPixelSize: 2400) ?? NSImage(contentsOf: fileURL) {
+        if let normalized = Self.downsampledImage(from: fileURL, maxPixelSize: 2400)
+            ?? ImageDownsamplingCache.downsample(from: fileURL, maxPointSize: 1200, scale: 2.0)
+        {
             return self.storeCustomWallpaper(normalized, customID: wallpaperID, title: title)
         }
         return nil
@@ -608,7 +618,9 @@ final class WallpaperManager {
     @discardableResult
     func refreshMediaLibraryBackground(assetID: String, title: String, fileURL: URL) -> WallpaperItem? {
         let wallpaperID = Self.mediaLibraryWallpaperID(for: assetID)
-        guard let normalized = Self.downsampledImage(from: fileURL, maxPixelSize: 2400) ?? NSImage(contentsOf: fileURL) else {
+        guard let normalized = Self.downsampledImage(from: fileURL, maxPixelSize: 2400)
+            ?? ImageDownsamplingCache.downsample(from: fileURL, maxPointSize: 1200, scale: 2.0)
+        else {
             return nil
         }
         self.rawImageCache.removeObject(forKey: wallpaperID as NSString)

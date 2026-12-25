@@ -1071,11 +1071,15 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     }
     
     
+    private nonisolated(unsafe) static let weeklyPeriodRegex = try? NSRegularExpression(
+        pattern: #"^(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])-(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$"#
+    )
+    
+    
     private static func datesFromWeeklyPeriodLabel(_ label: String, calendar: Calendar) -> [Date] {
         
         // Parse `YYYYMMDD-MMDD` e.g. `20261012-1016`
-        let pattern = #"^(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])-(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = Self.weeklyPeriodRegex,
               let match = regex.firstMatch(in: label, range: NSRange(location: 0, length: (label as NSString).length))
         else { return [] }
         

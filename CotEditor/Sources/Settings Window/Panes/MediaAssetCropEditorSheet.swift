@@ -216,7 +216,7 @@ struct MediaAssetCropEditorSheet: View {
                     },
                     onDragEnd: {
                         self.dragStartSpec = nil
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
                             self.isInteracting = false
                         }
                     },
@@ -224,7 +224,7 @@ struct MediaAssetCropEditorSheet: View {
                         if phase == .began { self.isInteracting = true }
                         self.spec.scale = max(1.0, min(4.0, self.spec.scale * (1.0 + Double(delta))))
                         if phase == .ended || phase == .cancelled {
-                            withAnimation(.easeOut(duration: 0.18)) { self.isInteracting = false }
+                            withAnimation(CotMotion.resolve(CotMotion.micro)) { self.isInteracting = false }
                         }
                     },
                     onScrollZoom: { delta in
@@ -343,7 +343,7 @@ struct MediaAssetCropEditorSheet: View {
                 
                 if self.asset.kind == .avatar && self.spec.aspectPreset == .square {
                     Button {
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
                             self.previewCircularMask.toggle()
                         }
                     } label: {
