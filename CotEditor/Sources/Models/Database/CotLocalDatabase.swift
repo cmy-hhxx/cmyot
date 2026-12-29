@@ -66,6 +66,11 @@ nonisolated struct StoredDocumentRecord: Identifiable, Codable, Sendable, Equata
     var groupName: String = ""
     var deletedAt: Date?
     var createdAt: Date? = nil
+    var lifecycleStage: DocumentLifecycleStage = .inbox
+    var derivedFromJSON: String = "[]"
+    var compactedIntoID: String? = nil
+    var digestSummary: String = ""
+    var contentFingerprint: String = ""
 }
 
 
@@ -292,6 +297,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         static let proactiveDndEndHour = "proactive.dndEndHour"
         static let proactiveCooldownStateJSON = "proactive.cooldownStateJSON"
         static let proactiveTipTriageJSON = "proactive.tipTriageJSON"
+        static let documentCenterMaxCanonicalDocs = "documentCenter.maxCanonicalDocs"
     }
     
     static let weeklyReportsDidChangeNotification = Notification.Name("CotLocalDatabaseWeeklyReportsDidChange")
@@ -303,8 +309,11 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     
     static let shared = CotLocalDatabase()
     
-    /// Recently saved/updated documents in the local database.
+    /// Recently saved/updated active documents (Working Set canonical docs + Triage Inbox) in the local database.
     private(set) var documents: [StoredDocumentRecord] = []
+    
+    /// Cold-archived document snapshots (including provenance source drafts absorbed into canonical docs).
+    private(set) var archivedDocuments: [StoredDocumentRecord] = []
     
     /// Document snapshots moved to the Document Center trash.
     private(set) var trashedDocuments: [StoredDocumentRecord] = []
@@ -629,6 +638,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         }
         
         let nowDate = Date(timeIntervalSince1970: now)
+        let fingerprint = StoredDocumentRecord.computeContentFingerprint(title: title, content: content)
         if let trashIdx = self.trashedDocuments.firstIndex(where: { $0.id == resolvedID }) {
             let existing = self.trashedDocuments.remove(at: trashIdx)
             let resolvedGroup = normalizedGroup ?? existing.groupName
@@ -642,9 +652,36 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
                 updatedAt: nowDate,
                 groupName: resolvedGroup,
                 deletedAt: existing.deletedAt,
-                createdAt: existing.createdAt ?? nowDate
+                createdAt: existing.createdAt ?? nowDate,
+                lifecycleStage: existing.lifecycleStage,
+                derivedFromJSON: existing.derivedFromJSON,
+                compactedIntoID: existing.compactedIntoID,
+                digestSummary: existing.digestSummary,
+                contentFingerprint: fingerprint
             )
             self.trashedDocuments.insert(updated, at: 0)
+            self.documentsRevision &+= 1
+        } else if let archIdx = self.archivedDocuments.firstIndex(where: { $0.id == resolvedID }) {
+            let existing = self.archivedDocuments.remove(at: archIdx)
+            let resolvedGroup = normalizedGroup ?? existing.groupName
+            let updated = StoredDocumentRecord(
+                id: resolvedID,
+                title: title,
+                filePath: filePath,
+                syntax: syntax,
+                content: content,
+                highlightsJSON: highlightsJSON,
+                updatedAt: nowDate,
+                groupName: resolvedGroup,
+                deletedAt: nil,
+                createdAt: existing.createdAt ?? nowDate,
+                lifecycleStage: .archived,
+                derivedFromJSON: existing.derivedFromJSON,
+                compactedIntoID: existing.compactedIntoID,
+                digestSummary: existing.digestSummary,
+                contentFingerprint: fingerprint
+            )
+            self.archivedDocuments.insert(updated, at: 0)
             self.documentsRevision &+= 1
         } else {
             let existing: StoredDocumentRecord? = if let idx = self.documents.firstIndex(where: { $0.id == resolvedID }) {
@@ -663,7 +700,12 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
                 updatedAt: nowDate,
                 groupName: resolvedGroup,
                 deletedAt: nil,
-                createdAt: existing?.createdAt ?? nowDate
+                createdAt: existing?.createdAt ?? nowDate,
+                lifecycleStage: existing?.lifecycleStage ?? .inbox,
+                derivedFromJSON: existing?.derivedFromJSON ?? "[]",
+                compactedIntoID: existing?.compactedIntoID,
+                digestSummary: existing?.digestSummary ?? "",
+                contentFingerprint: fingerprint
             )
             self.documents.insert(updated, at: 0)
             if self.documents.count > 200 {
@@ -690,9 +732,10 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         }()
         
         let sql: String
+        let cols = Self.documentSelectColumns
         if lookupIDs != nil, !trimmedPath.isEmpty {
             sql = """
-            SELECT id, title, file_path, syntax, content, highlights_json, updated_at, COALESCE(group_name, ''), COALESCE(deleted_at, 0), COALESCE(created_at, updated_at)
+            SELECT \(cols)
             FROM documents
             WHERE deleted_at IS NULL AND (id = ? OR id = ? OR id = ? OR file_path = ? OR id = ?)
             ORDER BY updated_at DESC
@@ -700,7 +743,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
             """
         } else if lookupIDs != nil {
             sql = """
-            SELECT id, title, file_path, syntax, content, highlights_json, updated_at, COALESCE(group_name, ''), COALESCE(deleted_at, 0), COALESCE(created_at, updated_at)
+            SELECT \(cols)
             FROM documents
             WHERE deleted_at IS NULL AND (id = ? OR id = ? OR id = ?)
             ORDER BY updated_at DESC
@@ -708,7 +751,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
             """
         } else {
             sql = """
-            SELECT id, title, file_path, syntax, content, highlights_json, updated_at, COALESCE(group_name, ''), COALESCE(deleted_at, 0), COALESCE(created_at, updated_at)
+            SELECT \(cols)
             FROM documents
             WHERE deleted_at IS NULL AND (file_path = ? OR id = ?)
             ORDER BY updated_at DESC
@@ -2443,6 +2486,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         self.ensureDocumentsExtendedColumnsExist()
         self.executeSQL("""
         CREATE INDEX IF NOT EXISTS idx_documents_active_updated ON documents(deleted_at, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_documents_lifecycle ON documents(deleted_at, lifecycle_stage, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_documents_trash_deleted ON documents(deleted_at DESC) WHERE deleted_at IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_documents_file_path ON documents(file_path) WHERE file_path IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_documents_group_name ON documents(group_name) WHERE group_name != '';
@@ -2520,6 +2564,21 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         if !existing.contains("created_at") {
             self.executeSQL("ALTER TABLE documents ADD COLUMN created_at REAL;")
             self.executeSQL("UPDATE documents SET created_at = updated_at WHERE created_at IS NULL;")
+        }
+        if !existing.contains("lifecycle_stage") {
+            self.executeSQL("ALTER TABLE documents ADD COLUMN lifecycle_stage TEXT NOT NULL DEFAULT 'inbox';")
+        }
+        if !existing.contains("derived_from_json") {
+            self.executeSQL("ALTER TABLE documents ADD COLUMN derived_from_json TEXT NOT NULL DEFAULT '[]';")
+        }
+        if !existing.contains("compacted_into_id") {
+            self.executeSQL("ALTER TABLE documents ADD COLUMN compacted_into_id TEXT;")
+        }
+        if !existing.contains("digest_summary") {
+            self.executeSQL("ALTER TABLE documents ADD COLUMN digest_summary TEXT NOT NULL DEFAULT '';")
+        }
+        if !existing.contains("content_fingerprint") {
+            self.executeSQL("ALTER TABLE documents ADD COLUMN content_fingerprint TEXT NOT NULL DEFAULT '';")
         }
     }
     
@@ -2716,7 +2775,15 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     }
     
     
-    private static func decodeStoredDocumentRow(_ stmt: OpaquePointer?) -> StoredDocumentRecord? {
+    static let documentSelectColumns = """
+        id, title, file_path, syntax, content, highlights_json, updated_at,
+        COALESCE(group_name, ''), COALESCE(deleted_at, 0), COALESCE(created_at, updated_at),
+        COALESCE(lifecycle_stage, 'inbox'), COALESCE(derived_from_json, '[]'),
+        compacted_into_id, COALESCE(digest_summary, ''), COALESCE(content_fingerprint, '')
+        """
+    
+    
+    static func decodeStoredDocumentRow(_ stmt: OpaquePointer?) -> StoredDocumentRecord? {
         
         guard
             let stmt,
@@ -2740,6 +2807,31 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         }
         let deletedTS = sqlite3_column_double(stmt, 8)
         let createdTS = sqlite3_column_double(stmt, 9)
+        let rawStage: String = if let stageCStr = sqlite3_column_text(stmt, 10) {
+            String(cString: stageCStr)
+        } else {
+            DocumentLifecycleStage.inbox.rawValue
+        }
+        let derivedFromJSON: String = if let provCStr = sqlite3_column_text(stmt, 11) {
+            String(cString: provCStr)
+        } else {
+            "[]"
+        }
+        let compactedIntoID: String? = {
+            guard let intoCStr = sqlite3_column_text(stmt, 12) else { return nil }
+            let value = String(cString: intoCStr)
+            return value.isEmpty ? nil : value
+        }()
+        let digestSummary: String = if let digCStr = sqlite3_column_text(stmt, 13) {
+            String(cString: digCStr)
+        } else {
+            ""
+        }
+        let contentFingerprint: String = if let fpCStr = sqlite3_column_text(stmt, 14) {
+            String(cString: fpCStr)
+        } else {
+            ""
+        }
         
         return StoredDocumentRecord(
             id: String(cString: idCStr),
@@ -2751,18 +2843,24 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
             updatedAt: Date(timeIntervalSince1970: ts),
             groupName: groupName,
             deletedAt: deletedTS > 0 ? Date(timeIntervalSince1970: deletedTS) : nil,
-            createdAt: createdTS > 0 ? Date(timeIntervalSince1970: createdTS) : nil
+            createdAt: createdTS > 0 ? Date(timeIntervalSince1970: createdTS) : nil,
+            lifecycleStage: DocumentLifecycleStage(rawValue: rawStage) ?? .inbox,
+            derivedFromJSON: derivedFromJSON,
+            compactedIntoID: compactedIntoID,
+            digestSummary: digestSummary,
+            contentFingerprint: contentFingerprint
         )
     }
     
     
     func reloadDocuments() {
         
+        let cols = Self.documentSelectColumns
         let activeSQL = """
-        SELECT id, title, file_path, syntax, content, highlights_json, updated_at, COALESCE(group_name, ''), COALESCE(deleted_at, 0), COALESCE(created_at, updated_at)
+        SELECT \(cols)
         FROM documents
-        WHERE deleted_at IS NULL
-        ORDER BY updated_at DESC
+        WHERE deleted_at IS NULL AND COALESCE(lifecycle_stage, 'inbox') != 'archived'
+        ORDER BY CASE WHEN lifecycle_stage = 'canonical' THEN 0 ELSE 1 END, updated_at DESC
         LIMIT 200;
         """
         var activeItems: [StoredDocumentRecord] = []
@@ -2776,8 +2874,26 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         }
         sqlite3_finalize(activeStmt)
         
+        let archivedSQL = """
+        SELECT \(cols)
+        FROM documents
+        WHERE deleted_at IS NULL AND lifecycle_stage = 'archived'
+        ORDER BY updated_at DESC
+        LIMIT 300;
+        """
+        var archivedItems: [StoredDocumentRecord] = []
+        var archivedStmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, archivedSQL, -1, &archivedStmt, nil) == SQLITE_OK {
+            while sqlite3_step(archivedStmt) == SQLITE_ROW {
+                if let rec = Self.decodeStoredDocumentRow(archivedStmt) {
+                    archivedItems.append(rec)
+                }
+            }
+        }
+        sqlite3_finalize(archivedStmt)
+        
         let trashSQL = """
-        SELECT id, title, file_path, syntax, content, highlights_json, updated_at, COALESCE(group_name, ''), COALESCE(deleted_at, 0), COALESCE(created_at, updated_at)
+        SELECT \(cols)
         FROM documents
         WHERE deleted_at IS NOT NULL
         ORDER BY deleted_at DESC
@@ -2795,6 +2911,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         sqlite3_finalize(trashStmt)
         
         self.documents = activeItems
+        self.archivedDocuments = archivedItems
         self.trashedDocuments = trashItems
         self.documentsRevision &+= 1
         
