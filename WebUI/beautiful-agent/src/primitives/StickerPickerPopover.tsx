@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import Icon from "./Icon";
 import type { StickerItem } from "../types";
 
 type StickerPickerPopoverProps = {
@@ -101,10 +102,7 @@ const StickerPickerPopover = memo(function StickerPickerPopover({
       {/* Search + Upload header */}
       <div className="flex items-center gap-1.5 border-b border-line px-2.5 py-2">
         <div className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] bg-inset px-2">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-ink-3">
-            <circle cx="11" cy="11" r="7" />
-            <path d="M21 21l-4.3-4.3" />
-          </svg>
+          <Icon name="search" size={13} className="text-ink-3" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -122,9 +120,7 @@ const StickerPickerPopover = memo(function StickerPickerPopover({
           onClick={onUploadSticker}
           className="flex h-7.5 shrink-0 items-center gap-1 rounded-[7px] bg-inset px-2 text-[12px] font-medium text-ink transition-colors hover:bg-hover-2"
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <Icon name="plus" size={12} />
           <span>{locale === "zh" ? "上传" : "Add"}</span>
         </button>
       </div>

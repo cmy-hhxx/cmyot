@@ -116,6 +116,7 @@ extension Logger {
     @IBOutlet private weak var snippetMenu: NSMenu?
     @IBOutlet private weak var multipleReplaceMenu: NSMenu?
     @IBOutlet private weak var scriptMenu: NSMenu?
+    private var aiToolsMenu: NSMenu?
     private var weeklyReportsMenu: NSMenu?
     
     
@@ -972,6 +973,7 @@ extension Logger {
             }
             .store(in: &self.menuUpdateObservers)
         
+        self.installAIToolsTopMenu()
         self.installWeeklyReportTopMenu()
         self.installErrorLogWindowMenuItems()
     }
@@ -1017,6 +1019,136 @@ extension Logger {
             return false
         }
         _ = insertAfterConsole(in: mainMenu)
+    }
+    
+    
+    /// Installs the dedicated `AI` menu in the top menu bar so every AI and workspace-workflow
+    /// command has an official main-interface home and is indexed by Quick Actions (Command Bar).
+    private func installAIToolsTopMenu() {
+        
+        guard let mainMenu = NSApp.mainMenu else { return }
+        if let existing = self.aiToolsMenu {
+            Self.populateAIToolsMenu(existing)
+            return
+        }
+        
+        let title = AppLanguage.text("AI", en: "AI")
+        let topItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: title)
+        submenu.autoenablesItems = true
+        submenu.delegate = self
+        topItem.submenu = submenu
+        self.aiToolsMenu = submenu
+        
+        Self.populateAIToolsMenu(submenu)
+        
+        let insertionIndex = max(1, mainMenu.items.count - 3)
+        mainMenu.insertItem(topItem, at: insertionIndex)
+    }
+    
+    
+    /// Builds the canonical `AI` menu items routed through the responder chain for MainMenu & Quick Actions.
+    static func populateAIToolsMenu(_ menu: NSMenu) {
+        
+        menu.removeAllItems()
+        menu.autoenablesItems = true
+        
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("问总管", en: "Ask Butler"),
+            action: #selector(DocumentViewController.askButlerWithSelection(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("翻译选区", en: "Translate Selection"),
+            action: #selector(DocumentViewController.translateSelection(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("总结选区", en: "Summarize Selection"),
+            action: #selector(DocumentViewController.summarizeSelection(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("解释选区", en: "Explain Selection"),
+            action: #selector(DocumentViewController.explainSelection(_:)),
+            keyEquivalent: ""
+        ))
+        
+        menu.addItem(.separator())
+        
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("规整排版", en: "Clean & Format"),
+            action: #selector(DocumentViewController.cleanAndStructureText(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("AI 语义重构", en: "Semantic Restructure"),
+            action: #selector(DocumentViewController.semanticRestructureText(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("对齐表格", en: "Align Table"),
+            action: #selector(DocumentViewController.alignMarkdownTable(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AIAction.interactiveChart.title,
+            action: #selector(DocumentViewController.generateInteractiveChart(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AppLanguage.text("生成流程图演示", en: "Flow Presentation"),
+            action: #selector(DocumentViewController.generateFlowPresentation(_:)),
+            keyEquivalent: ""
+        ))
+        
+        menu.addItem(.separator())
+        
+        menu.addItem(NSMenuItem(
+            title: AIAction.ocrPolish.title,
+            action: #selector(DocumentViewController.runOCRAndAI(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AIAction.weeklyReportItem.title,
+            action: #selector(DocumentViewController.generateWeeklyReportItem(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AIAction.weeklyReport.title,
+            action: #selector(DocumentViewController.generateWeeklyReport(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: AIAction.organizeAndMerge.title,
+            action: #selector(DocumentViewController.organizeAndMergeAllDocuments(_:)),
+            keyEquivalent: ""
+        ))
+        
+        if PiKernelManager.shared.isAvailable {
+            let piSubmenu = NSMenu(title: AppLanguage.text("终端 Pi Bot", en: "Pi Bot in Terminal"))
+            piSubmenu.autoenablesItems = true
+            for botID in AIBotID.allCases where botID != .ghost && botID != .persona && botID != .readingCompanion {
+                guard AIBotStore.shared.config(for: botID).isEnabled else { continue }
+                let botItem = NSMenuItem(
+                    title: "\(botID.displayName)  \(botID.handle)",
+                    action: #selector(DocumentViewController.launchPiBotFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                botItem.representedObject = botID.rawValue
+                piSubmenu.addItem(botItem)
+            }
+            if !piSubmenu.items.isEmpty {
+                menu.addItem(.separator())
+                let piRoot = NSMenuItem(
+                    title: AppLanguage.text("终端 Pi Bot", en: "Pi Bot in Terminal"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                piRoot.submenu = piSubmenu
+                menu.addItem(piRoot)
+            }
+        }
     }
     
     
@@ -1089,7 +1221,7 @@ extension Logger {
         submenu.addItem(headerItem)
         
         if reports.isEmpty {
-            let emptyItem = NSMenuItem(title: "（暂无已导入周报，请点击上方“导入历史周报…”）", action: nil, keyEquivalent: "")
+            let emptyItem = NSMenuItem(title: AppLanguage.text("暂无历史周报", en: "No Weekly Reports"), action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
             submenu.addItem(emptyItem)
             return
@@ -1182,6 +1314,8 @@ extension AppDelegate: NSMenuDelegate {
         switch menu {
             case self.encodingsMenu:
                 self.updateEncodingMenu(menu, checksDocument: true)
+            case self.aiToolsMenu:
+                Self.populateAIToolsMenu(menu)
             default:
                 break
         }

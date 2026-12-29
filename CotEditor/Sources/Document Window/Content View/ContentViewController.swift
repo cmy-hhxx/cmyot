@@ -39,6 +39,7 @@ enum WorkspaceCenterKind: String, CaseIterable, Identifiable {
 enum WorkspaceCenterIcons {
     
     private static let defaultSize = NSSize(width: 18, height: 18)
+    @MainActor private static var iconCache: [String: NSImage] = [:]
     
     
     /// Renders an SF Symbol inside a `size` toolbar canvas at its natural optical size.
@@ -52,6 +53,11 @@ enum WorkspaceCenterIcons {
         isActive: Bool = false,
         size: NSSize = defaultSize
     ) -> NSImage {
+        let accentKey = isActive ? StudioPaletteManager.shared.selectedID.rawValue : "template"
+        let cacheKey = "\(name)|\(accentKey)|\(Int(size.width.rounded()))x\(Int(size.height.rounded()))"
+        if let cached = self.iconCache[cacheKey] {
+            return cached
+        }
         let pointSize = 14.0 * size.height / 18.0
         var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
         if isActive {
@@ -84,6 +90,7 @@ enum WorkspaceCenterIcons {
             return true
         }
         image.isTemplate = !isActive
+        self.iconCache[cacheKey] = image
         return image
     }
     

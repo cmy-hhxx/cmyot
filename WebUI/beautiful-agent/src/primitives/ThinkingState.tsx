@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import Icon from "./Icon";
 import type { ThinkingStep } from "../types";
 
 /* ─────────────────────────────────────────────────────────
@@ -166,20 +167,12 @@ export default function ThinkingState({
         </span>
 
         {hasContent && (
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="var(--ink-3)"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="shrink-0 transition-transform duration-300"
+          <Icon
+            name="chevronDown"
+            size={13}
+            className="text-ink-3 transition-transform duration-300"
             style={{ transform: expanded ? "rotate(180deg)" : "rotate(0)" }}
-          >
-            <path d="M6 9l6 6 6-6" />
-          </svg>
+          />
         )}
       </button>
 
@@ -232,13 +225,9 @@ export default function ThinkingState({
                             style={{ animation: "spin 700ms linear infinite" }}
                           />
                         ) : step.status === "error" ? (
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--red)" strokeWidth="2.4" strokeLinecap="round" className="shrink-0">
-                            <path d="M18 6L6 18M6 6l12 12" />
-                          </svg>
+                          <Icon name="x" size={14} className="text-red" />
                         ) : (
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--green)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-                            <path d="M20 6L9 17l-5-5" />
-                          </svg>
+                          <Icon name="check" size={14} className="text-green" />
                         )}
 
                         <span className="shrink-0 text-[13px] font-medium text-ink">{step.label}</span>

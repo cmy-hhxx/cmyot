@@ -19,6 +19,7 @@ struct FormalVerificationTests {
         #expect(!agentHTML.isEmpty)
         #expect(agentHTML.contains("requestAnimationFrame"))
         #expect(agentHTML.contains("showEffort:!1"))
+        #expect(agentHTML.contains("1.75"))
         for emoji in ["✨", "🚀", "🎉", "🤖"] {
             #expect(!agentHTML.contains(emoji))
         }
@@ -136,6 +137,93 @@ struct FormalVerificationTests {
         #expect(!excerpt.contains("---"))
         #expect(!excerpt.contains("```"))
         #expect(excerpt.count <= 24)
+    }
+    
+    
+    @Test func lessIsMoreUIUXContractsHoldAcrossMenusToolbarAndIcons() throws {
+        // 1. MainMenu AI tools register moved global/AI workflows for Command Bar indexing
+        let aiMenu = NSMenu(title: "AI")
+        AppDelegate.populateAIToolsMenu(aiMenu)
+        let aiSelectors = Set(aiMenu.items.compactMap(\.action))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.askButlerWithSelection(_:))))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.cleanAndStructureText(_:))))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.semanticRestructureText(_:))))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.generateFlowPresentation(_:))))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.organizeAndMergeAllDocuments(_:))))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.generateWeeklyReport(_:))))
+        #expect(aiSelectors.contains(#selector(DocumentViewController.runOCRAndAI(_:))))
+        
+        // 2. Editor context menu stays native, context-scoped, free of duplicate actions, and within budget
+        let doc = Document()
+        let textView = EditorTextView(textStorage: doc.textStorage, lineEndingScanner: doc.lineEndingScanner)
+        textView.string = "Alpha line\nBeta line\n"
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        
+        let noSelectionMenu = textView.makeContextMenu()
+        #expect(noSelectionMenu.items.allSatisfy { $0.view == nil || $0.view is ContextMenuQuickHighlightRowView })
+        #expect(noSelectionMenu.items.first?.action == #selector(NSText.cut(_:)))
+        let noSelTopItems = noSelectionMenu.items.filter { !$0.isSeparatorItem }
+        #expect(noSelTopItems.count <= EditorContextMenuMetrics.maxTopLevelItems)
+        let noSelSubmenus = noSelectionMenu.items.compactMap(\.submenu)
+        #expect(noSelSubmenus.count <= EditorContextMenuMetrics.maxSubmenuCount)
+        for submenu in noSelSubmenus {
+            #expect(submenu.items.allSatisfy { $0.submenu == nil })
+        }
+        
+        textView.setSelectedRange(NSRange(location: 0, length: 5))
+        let selectedMenu = textView.makeContextMenu()
+        #expect(selectedMenu.items.allSatisfy { $0.view == nil || $0.view is ContextMenuQuickHighlightRowView })
+        let topSelectors = selectedMenu.items.compactMap(\.action)
+        #expect(Set(topSelectors).count == topSelectors.count)
+        let selectedSubmenus = selectedMenu.items.compactMap(\.submenu)
+        #expect(selectedSubmenus.count <= EditorContextMenuMetrics.maxSubmenuCount)
+        for submenu in selectedSubmenus {
+            #expect(submenu.items.allSatisfy { $0.submenu == nil })
+        }
+        
+        textView.isEditable = false
+        let readOnlyMenu = textView.makeContextMenu()
+        #expect(!readOnlyMenu.items.contains(where: { $0.action == #selector(NSText.cut(_:)) }))
+        #expect(!readOnlyMenu.items.contains(where: { $0.action == #selector(NSText.paste(_:)) }))
+        #expect(readOnlyMenu.items.contains(where: { $0.action == #selector(NSText.copy(_:)) }))
+        
+        // 3. Butler button right-click menu stays concise with 1-level progressive disclosure
+        let butlerButton = ToolbarButlerBotButtonView()
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let butlerMenu = try #require(butlerButton.menu(for: event))
+        let butlerTopItems = butlerMenu.items.filter { !$0.isSeparatorItem }
+        #expect(butlerTopItems.count <= 6)
+        let butlerSubmenus = butlerMenu.items.compactMap(\.submenu)
+        #expect(butlerSubmenus.count == 1)
+        #expect(butlerSubmenus[0].items.allSatisfy { $0.submenu == nil })
+        
+        // 4. Native bot SF Symbols remain restrained and valid
+        let bannedSymbols: Set<String> = ["crown.fill", "theatermasks.fill", "bolt.horizontal.fill", "sparkles"]
+        for botID in AIBotID.allCases {
+            #expect(!bannedSymbols.contains(botID.symbolName))
+            #expect(NSImage(systemSymbolName: botID.symbolName, accessibilityDescription: nil) != nil)
+        }
+        
+        // 5. Default toolbar consolidates display controls and allows customization
+        let windowController = DocumentWindowController(document: doc)
+        let toolbar = NSToolbar(identifier: "TestDefaultToolbar")
+        let defaultIDs = windowController.toolbarDefaultItemIdentifiers(toolbar).map(\.rawValue)
+        #expect(defaultIDs.contains("com.coteditor.CotEditor.ToolbarItem.displayOptions"))
+        #expect(!defaultIDs.contains("com.coteditor.CotEditor.ToolbarItem.textScaleScrubber"))
+        #expect(!defaultIDs.contains("com.coteditor.CotEditor.ToolbarItem.appearanceMode"))
+        #expect(!defaultIDs.contains("com.coteditor.CotEditor.ToolbarItem.settings"))
+        let immovableIDs = windowController.toolbarImmovableItemIdentifiers(toolbar).map(\.rawValue)
+        #expect(!immovableIDs.contains("com.coteditor.CotEditor.ToolbarItem.workspaceDock"))
     }
     
     

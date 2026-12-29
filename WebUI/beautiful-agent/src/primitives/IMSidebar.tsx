@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import GlideMenu from "./GlideMenu";
+import Icon from "./Icon";
 import type {
   BoardFilter,
   BotActivityItem,
@@ -95,10 +96,7 @@ function GroupAvatarMosaic({
   if (members.length === 0) {
     return (
       <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-inset text-ink-2 shadow-hairline">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-          <circle cx="9" cy="8.5" r="2.8" />
-          <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
-        </svg>
+        <Icon name="user" size={13} />
       </span>
     );
   }
@@ -234,12 +232,7 @@ const MessagesTabList = memo(function MessagesTabList({
             }`}
           >
             <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-inset text-ink-2 shadow-hairline">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="8" height="8" rx="2" />
-                <rect x="13" y="3" width="8" height="5" rx="1.8" />
-                <rect x="13" y="11" width="8" height="10" rx="2" />
-                <rect x="3" y="14" width="8" height="7" rx="1.8" />
-              </svg>
+              <Icon name="layoutGrid" size={14} />
             </span>
             <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">
               {locale === "zh" ? "总管主页" : "Butler Home"}
@@ -261,18 +254,11 @@ const MessagesTabList = memo(function MessagesTabList({
             onClick={() => onToggleGroupCollapsed("chats")}
             className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
           >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
+            <Icon
+              name="chevronRight"
+              size={11}
               className={`transition-transform duration-150 ${collapsedGroupMap.chats ? "" : "rotate-90"}`}
-            >
-              <path d="M9 6l6 6-6 6" />
-            </svg>
+            />
             <span>{locale === "zh" ? "私聊" : "Direct"}</span>
           </button>
         </div>
@@ -309,18 +295,11 @@ const MessagesTabList = memo(function MessagesTabList({
                           aria-label="Toggle sessions"
                           className="flex size-4 shrink-0 items-center justify-center text-ink-3 hover:text-ink"
                         >
-                          <svg
-                            width="9"
-                            height="9"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.3"
-                            strokeLinecap="round"
+                          <Icon
+                            name="chevronRight"
+                            size={10}
                             className={`transition-transform duration-150 ${isExpanded ? "rotate-90" : ""}`}
-                          >
-                            <path d="M9 6l6 6-6 6" />
-                          </svg>
+                          />
                         </button>
                       ) : (
                         <span className="w-1 shrink-0" />
@@ -367,9 +346,7 @@ const MessagesTabList = memo(function MessagesTabList({
                             title={locale === "zh" ? "新建会话" : "New Session"}
                             className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-ink"
                           >
-                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                              <path d="M12 5v14M5 12h14" />
-                            </svg>
+                            <Icon name="plus" size={12} />
                           </button>
                         )}
                         {onDeleteBotHistory && subSessions.length > 0 && (
@@ -396,9 +373,7 @@ const MessagesTabList = memo(function MessagesTabList({
                               title={locale === "zh" ? "删除全部会话" : "Delete all sessions"}
                               className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-red"
                             >
-                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
-                              </svg>
+                              <Icon name="trash" size={12} />
                             </button>
                           )
                         )}
@@ -443,9 +418,7 @@ const MessagesTabList = memo(function MessagesTabList({
                                 title={locale === "zh" ? "删除会话" : "Delete session"}
                                 className="hidden size-4 shrink-0 items-center justify-center rounded-[4px] text-ink-3 group-hover/sub:flex hover:text-red"
                               >
-                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                                  <path d="M18 6L6 18M6 6l12 12" />
-                                </svg>
+                                <Icon name="x" size={11} />
                               </button>
                             </div>
                           );
@@ -468,18 +441,11 @@ const MessagesTabList = memo(function MessagesTabList({
             onClick={() => onToggleGroupCollapsed("groups")}
             className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
           >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
+            <Icon
+              name="chevronRight"
+              size={11}
               className={`transition-transform duration-150 ${collapsedGroupMap.groups ? "" : "rotate-90"}`}
-            >
-              <path d="M9 6l6 6-6 6" />
-            </svg>
+            />
             <span>{locale === "zh" ? "群聊" : "Groups"}</span>
           </button>
           <button
@@ -487,9 +453,7 @@ const MessagesTabList = memo(function MessagesTabList({
             onClick={onNewGroup}
             className="flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-hover-2 hover:text-ink"
           >
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
+            <Icon name="plus" size={11} />
             <span>{locale === "zh" ? "拉群" : "New"}</span>
           </button>
         </div>
@@ -566,9 +530,7 @@ const MessagesTabList = memo(function MessagesTabList({
                             g.isPinned ? "text-ink" : "text-ink-3"
                           }`}
                         >
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill={g.isPinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2.1">
-                            <path d="M12 17v5M5 9l7-7 7 7-3 3v4H8v-4z" />
-                          </svg>
+                          <Icon name="pin" size={11} filled={g.isPinned} />
                         </button>
                       )}
                       {onDissolveMeetingSession && (
@@ -581,9 +543,7 @@ const MessagesTabList = memo(function MessagesTabList({
                           title={locale === "zh" ? "解散群聊" : "Dissolve group"}
                           className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-red"
                         >
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                            <path d="M18 6L6 18M6 6l12 12" />
-                          </svg>
+                          <Icon name="x" size={11} />
                         </button>
                       )}
                     </div>
@@ -948,10 +908,7 @@ const IMSidebar = memo(function IMSidebar({
             title={locale === "zh" ? "展开侧栏" : "Expand sidebar"}
             className="flex size-8 items-center justify-center rounded-[7px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-              <rect x="3" y="4" width="18" height="16" rx="2.5" />
-              <path d="M9 4v16" />
-            </svg>
+            <Icon name="panelLeft" size={14} />
           </button>
 
           <div className="mt-3 flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
@@ -963,12 +920,7 @@ const IMSidebar = memo(function IMSidebar({
                 sidebarTab === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:bg-hover hover:text-ink"
               }`}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="8" height="8" rx="2" />
-                <rect x="13" y="3" width="8" height="5" rx="1.8" />
-                <rect x="13" y="11" width="8" height="10" rx="2" />
-                <rect x="3" y="14" width="8" height="7" rx="1.8" />
-              </svg>
+              <Icon name="layoutGrid" size={14} />
               {homeNeedsYouCount > 0 && (
                 <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-accent" />
               )}
@@ -1006,10 +958,7 @@ const IMSidebar = memo(function IMSidebar({
             title={locale === "zh" ? "收起侧栏" : "Collapse sidebar"}
             className="flex size-7 shrink-0 items-center justify-center rounded-[7px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-              <rect x="3" y="4" width="18" height="16" rx="2.5" />
-              <path d="M9 4v16" />
-            </svg>
+            <Icon name="panelLeft" size={14} />
           </button>
 
           <div className="flex min-w-0 flex-1 items-center rounded-[9px] bg-inset p-[3px] shadow-hairline">
@@ -1022,9 +971,7 @@ const IMSidebar = memo(function IMSidebar({
                   : "text-ink-3 hover:text-ink"
               }`}
             >
-              <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-                <path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L4 21l1.4-4.5A8.5 8.5 0 1 1 21 12z" />
-              </svg>
+              <Icon name="messageCircle" size={12} />
               <span>{locale === "zh" ? "消息" : "Chats"}</span>
               {totalUnread > 0 && (
                 <span className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-ink/85 px-1 text-[10px] font-semibold tabular-nums text-page">
@@ -1039,12 +986,7 @@ const IMSidebar = memo(function IMSidebar({
                 sidebarTab === "contacts" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
-              <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-                <circle cx="9" cy="8.5" r="3" />
-                <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
-                <circle cx="17.5" cy="9.5" r="2.2" />
-                <path d="M16.5 19a4.2 4.2 0 0 1 4-4" />
-              </svg>
+              <Icon name="users" size={12} />
               <span>{locale === "zh" ? "联系人" : "People"}</span>
             </button>
             <button
@@ -1054,10 +996,7 @@ const IMSidebar = memo(function IMSidebar({
                 sidebarTab === "board" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
               }`}
             >
-              <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-                <rect x="3" y="4" width="18" height="16" rx="2.5" />
-                <path d="M8 15v-3M12 15V9M16 15v-5" />
-              </svg>
+              <Icon name="barChart" size={12} />
               <span>{locale === "zh" ? "看板" : "Board"}</span>
             </button>
           </div>
@@ -1070,19 +1009,13 @@ const IMSidebar = memo(function IMSidebar({
               searchOpen ? "bg-hover-2 text-ink" : "text-ink-3 hover:bg-hover-2 hover:text-ink"
             }`}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M21 21l-4.3-4.3" />
-            </svg>
+            <Icon name="search" size={13} />
           </button>
         </div>
 
         {searchOpen && (
           <div className="mx-2.5 mt-2 flex h-7.5 items-center rounded-[8px] bg-surface px-2 shadow-hairline">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-ink-3">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M21 21l-4.3-4.3" />
-            </svg>
+            <Icon name="search" size={12} className="text-ink-3" />
             <input
               ref={searchRef}
               value={query}
@@ -1103,9 +1036,7 @@ const IMSidebar = memo(function IMSidebar({
                 onClick={() => setQuery("")}
                 className="flex size-5 items-center justify-center text-ink-3 hover:text-ink"
               >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-                  <path d="M18 6L6 18M6 6l12 12" />
-                </svg>
+                <Icon name="x" size={11} />
               </button>
             )}
           </div>
@@ -1171,10 +1102,7 @@ const IMSidebar = memo(function IMSidebar({
             onClick={onOpenSettings}
             className="flex h-8 w-full items-center justify-center gap-1.5 rounded-control bg-hover-2 text-[12.5px] font-medium text-ink transition-colors duration-150 hover:bg-line-strong"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
+            <Icon name="settings" size={13} />
             <span>{locale === "zh" ? "Bots 设置" : "Bots Settings"}</span>
           </button>
         </div>

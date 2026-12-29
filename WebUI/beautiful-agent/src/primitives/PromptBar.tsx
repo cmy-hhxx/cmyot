@@ -7,9 +7,9 @@ import {
   useState,
   forwardRef,
   memo,
-  type ReactNode,
 } from "react";
 import { createShader, playSweep, accentChain, ACCENTS } from "glimm";
+import Icon, { type IconName } from "./Icon";
 import StickerPickerPopover from "./StickerPickerPopover";
 import type {
   AttachedDocumentRef,
@@ -41,54 +41,13 @@ const RAINBOW = accentChain([
   ACCENTS.purple,
 ]);
 
-function Icon({ children, size = 15, strokeWidth = 1.8 }: { children: ReactNode; size?: number; strokeWidth?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={strokeWidth}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
-}
-
-const SOURCE_GLYPHS: Record<ContextSourceItem["glyph"], ReactNode> = {
-  doc: (
-    <g>
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <path d="M14 2v6h6M8 13h8M8 17h5" />
-    </g>
-  ),
-  selection: (
-    <g>
-      <path d="M4 7h16M4 12h10M4 17h13" />
-    </g>
-  ),
-  market: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
-  news: (
-    <g>
-      <path d="M4 5h16v14H4z" />
-      <path d="M8 9h8M8 13h5" />
-    </g>
-  ),
-  memory: (
-    <g>
-      <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-    </g>
-  ),
-  globe: (
-    <g>
-      <circle cx="12" cy="12" r="10" />
-      <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-    </g>
-  ),
+const SOURCE_GLYPHS: Record<ContextSourceItem["glyph"], IconName> = {
+  doc: "fileText",
+  selection: "alignLeft",
+  market: "barChart",
+  news: "newspaper",
+  memory: "bookmark",
+  globe: "globe",
 };
 
 function parseToken(draft: string): { kind: "at" | "slash"; query: string; start: number } | null {
@@ -610,7 +569,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                       className="relative z-10 flex h-9.5 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left"
                     >
                       <span className="flex size-5 shrink-0 items-center justify-center text-ink-2">
-                        <Icon size={15}>{SOURCE_GLYPHS.doc}</Icon>
+                        <Icon name="fileText" size={14} />
                       </span>
                       <span className="max-w-[55%] shrink-0 truncate text-[13.5px] font-medium text-ink">
                         {row.doc.title}
@@ -682,7 +641,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                       className="relative z-10 flex h-9.5 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left"
                     >
                       <span className="flex size-5 shrink-0 items-center justify-center text-ink-2">
-                        <Icon size={15}>{SOURCE_GLYPHS[row.source.glyph] ?? SOURCE_GLYPHS.doc}</Icon>
+                        <Icon name={SOURCE_GLYPHS[row.source.glyph] ?? "fileText"} size={14} />
                       </span>
                       <span className="shrink-0 text-[13.5px] font-medium text-ink">{row.source.name}</span>
                       <span className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{row.source.desc}</span>
@@ -777,9 +736,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{m.title}</span>
                     {m.tag && <span className="shrink-0 text-[12.5px] text-ink-3">{m.tag}</span>}
                     <span className={`shrink-0 text-ink ${isSelected ? "" : "invisible"}`}>
-                      <Icon size={13} strokeWidth={2.5}>
-                        <path d="M20 6L9 17l-5-5" />
-                      </Icon>
+                      <Icon name="check" size={13} />
                     </span>
                   </button>
                 );
@@ -825,9 +782,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                     onClick={() => setSelectedSticker(null)}
                     className="flex size-5 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover-2 hover:text-ink"
                   >
-                    <Icon size={11} strokeWidth={2.4}>
-                      <path d="M18 6L6 18M6 6l12 12" />
-                    </Icon>
+                    <Icon name="x" size={11} />
                   </button>
                 </div>
               )}
@@ -838,7 +793,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                   style={{ animation: "pop-in 160ms cubic-bezier(0.23,1,0.32,1) both" }}
                 >
                   <span className="shrink-0 text-ink-2">
-                    <Icon size={13.5}>{SOURCE_GLYPHS.doc}</Icon>
+                    <Icon name="fileText" size={13} />
                   </span>
                   <span className="truncate">{doc.title}</span>
                   <button
@@ -847,9 +802,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                     onClick={() => setAttachedDocs((prev) => prev.filter((d) => d.id !== doc.id))}
                     className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink"
                   >
-                    <Icon size={11} strokeWidth={2.4}>
-                      <path d="M18 6L6 18M6 6l12 12" />
-                    </Icon>
+                    <Icon name="x" size={11} />
                   </button>
                 </span>
               ))}
@@ -872,9 +825,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                     onClick={() => setSelectedBot(null)}
                     className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-accent-ink/75 transition-colors duration-100 hover:bg-hover-2 hover:text-accent-ink"
                   >
-                    <Icon size={11} strokeWidth={2.4}>
-                      <path d="M18 6L6 18M6 6l12 12" />
-                    </Icon>
+                    <Icon name="x" size={11} />
                   </button>
                 </span>
               )}
@@ -888,9 +839,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
               style={{ animation: "pop-in 180ms cubic-bezier(0.23,1,0.32,1) both" }}
             >
               <span className="mt-0.5 shrink-0 text-accent">
-                <Icon size={13} strokeWidth={2.2}>
-                  <path d="M9 10l-5 5 5 5M20 4v7a4 4 0 0 1-4 4H4" />
-                </Icon>
+                <Icon name="cornerDownLeft" size={13} />
               </span>
               <span className="line-clamp-2 min-w-0 flex-1 select-text leading-snug">{quotedExcerpt}</span>
               {onClearQuote && (
@@ -900,9 +849,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                   onClick={onClearQuote}
                   className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink"
                 >
-                  <Icon size={11} strokeWidth={2.4}>
-                    <path d="M18 6L6 18M6 6l12 12" />
-                  </Icon>
+                  <Icon name="x" size={11} />
                 </button>
               )}
             </div>
@@ -997,9 +944,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                   manualAtTab !== null ? "bg-hover text-ink" : ""
                 }`}
               >
-                <Icon size={15} strokeWidth={2}>
-                  <path d="M12 5v14M5 12h14" />
-                </Icon>
+                <Icon name="plus" size={15} />
               </button>
             ) : null}
 
@@ -1020,10 +965,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                   stickerOpen ? "bg-hover-2 text-ink" : "text-ink-2 hover:bg-hover hover:text-ink"
                 }`}
               >
-                <Icon size={15.5} strokeWidth={1.85}>
-                  <circle cx="12" cy="12" r="9.5" />
-                  <path d="M9 10h.01M15 10h.01M8.5 14.5a4 4 0 0 0 7 0" />
-                </Icon>
+                <Icon name="smile" size={15} />
               </button>
             )}
 
@@ -1042,9 +984,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
               >
                 <span className="truncate">{selectedModelTitle || "Model"}</span>
                 <span className="shrink-0 text-ink-3">
-                  <Icon size={12} strokeWidth={2.4}>
-                    <path d="M6 9l6 6 6-6" />
-                  </Icon>
+                  <Icon name="chevronDown" size={12} />
                 </span>
               </button>
             )}
@@ -1090,9 +1030,7 @@ const PromptBar = forwardRef<PromptBarHandle, PromptBarProps>(function PromptBar
                   color: canSend ? "var(--surface)" : "var(--ink-2)",
                 }}
               >
-                <Icon size={15} strokeWidth={2.4}>
-                  <path d="M12 19V5M5 12l7-7 7 7" />
-                </Icon>
+                <Icon name="arrowUp" size={15} />
               </button>
             )}
           </div>

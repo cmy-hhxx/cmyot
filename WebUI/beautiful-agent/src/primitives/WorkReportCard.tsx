@@ -1,4 +1,5 @@
 import { memo } from "react";
+import Icon from "./Icon";
 import type { AutonomousDeliverable, AutonomousWorkReport } from "../types";
 
 type WorkReportCardProps = {
@@ -28,19 +29,7 @@ const WorkReportCard = memo(function WorkReportCard({
         <div className="flex flex-col gap-1 border-t border-line pt-2">
           {report.steps.map((step, idx) => (
             <div key={`${report.missionID}-s-${idx}`} className="flex items-start gap-1.5 text-[12px] text-ink-2">
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="mt-0.5 shrink-0 text-green"
-              >
-                <path d="M20 6L9 17l-5-5" />
-              </svg>
+              <Icon name="check" size={12} className="mt-0.5 text-green" />
               <span className="min-w-0 break-words">{step}</span>
             </div>
           ))}
@@ -56,20 +45,7 @@ const WorkReportCard = memo(function WorkReportCard({
               onClick={() => onOpenDeliverable(d)}
               className="flex h-7 items-center gap-1.5 rounded-[7px] border border-line bg-page px-2.5 text-[12px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-hover"
             >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="shrink-0 text-ink-3"
-              >
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <path d="M14 2v6h6" />
-              </svg>
+              <Icon name="file" size={12} className="text-ink-3" />
               <span className="max-w-[200px] truncate">{d.title}</span>
               {d.subtitle && (
                 <span className="text-[11px] text-ink-3">{d.subtitle}</span>

@@ -954,18 +954,18 @@ nonisolated enum AIBotID: String, CaseIterable, Identifiable, Codable, Sendable 
     var symbolName: String {
         
         switch self {
-            case .butler: "crown.fill"
-            case .ghost: "bolt.horizontal.fill"
-            case .translate: "character.bubble.fill"
+            case .butler: "bubble.left.and.text.bubble.right"
+            case .ghost: "text.cursor"
+            case .translate: "character.bubble"
             case .summarize: "text.alignleft"
-            case .explain: "lightbulb.fill"
+            case .explain: "lightbulb"
             case .weeklyReport: "calendar.badge.checkmark"
             case .weeklyReportItem: "text.badge.plus"
             case .interactiveChart: "chart.xyaxis.line"
             case .ocrPolish: "doc.text.viewfinder"
-            case .organizeAndMerge: "square.stack.3d.up.fill"
+            case .organizeAndMerge: "square.stack"
             case .readingCompanion: "book.closed"
-            case .persona: "theatermasks.fill"
+            case .persona: "person.text.rectangle"
         }
     }
     

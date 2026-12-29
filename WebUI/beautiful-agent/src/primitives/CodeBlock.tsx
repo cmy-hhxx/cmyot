@@ -1,5 +1,6 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { copyTextWithFallback } from "../bridge";
+import Icon from "./Icon";
 
 /* ─────────────────────────────────────────────────────────
  * CODE BLOCK (beautifului.dev)
@@ -68,20 +69,7 @@ export default function CodeBlock({
     <div className="my-2.5 w-full overflow-hidden rounded-card bg-surface shadow-card">
       <div className="flex h-9.5 items-center gap-2 border-b border-line px-3 text-[13px]">
         <span className="inline-flex min-w-0 items-center gap-1.5">
-          <svg
-            aria-hidden
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="shrink-0 text-ink-3"
-          >
-            <path d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5" />
-          </svg>
+          <Icon name="code" size={14} className="text-ink-3" />
           <span className="truncate font-mono leading-none text-ink">{title}</span>
         </span>
 
@@ -104,14 +92,9 @@ export default function CodeBlock({
             }`}
           >
             {copied ? (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M20 6L9 17l-5-5" />
-              </svg>
+              <Icon name="check" size={12} />
             ) : (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="9" y="9" width="12" height="12" rx="2.5" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
+              <Icon name="copy" size={12} />
             )}
             {copied ? (locale === "zh" ? "已复制" : "Copied") : locale === "zh" ? "复制" : "Copy"}
           </button>

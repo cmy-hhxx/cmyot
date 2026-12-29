@@ -1458,8 +1458,9 @@ struct Round43VimMaterialProactiveDashboardTests {
         #expect(reset.isIdentity == true)
         
         let imgMenu = textView.makeInlineImageContextMenu(for: identifier, tokenRange: tokenRange)
-        #expect(imgMenu.items.contains(where: { $0.view is ContextMenuActionDockView }))
+        #expect(!imgMenu.items.contains(where: { $0.view != nil && !($0.view is ContextMenuInlineImageZoomView) }))
         #expect(imgMenu.items.contains(where: { $0.view is ContextMenuInlineImageZoomView }))
+        #expect(imgMenu.items.last?.title.contains("删除") == true || imgMenu.items.last?.title.contains("Delete") == true)
         
         // Read-only editor hides the editable live zoom rail cleanly.
         textView.isEditable = false
@@ -1552,40 +1553,19 @@ struct Round43VimMaterialProactiveDashboardTests {
         #expect(swiftClipboardImg.canPaste == false)
         #expect(swiftClipboardImg.canInsertInlineImage == false)
         
-        // Mount & lay out all custom context menu rows cleanly with zero geometry collapse
-        let dock = ContextMenuActionDockView(actions: [
-            ContextMenuDockAction(title: "剪切", symbolName: "scissors", toolTip: "⌘X", isEnabled: true) {},
-            ContextMenuDockAction(title: "拷贝", symbolName: "doc.on.doc", toolTip: "⌘C", isEnabled: true) {},
-            ContextMenuDockAction(title: "粘贴", symbolName: "doc.on.clipboard", toolTip: "⌘V", isEnabled: true) {},
-            ContextMenuDockAction(title: "全选", symbolName: "selection.pin.in.out", toolTip: "⌘A", isEnabled: true) {},
-        ])
-        dock.layoutSubtreeIfNeeded()
-        #expect(dock.bounds.width == EditorContextMenuMetrics.menuWidth)
-        #expect(dock.bounds.height == EditorContextMenuMetrics.dockHeight)
-        
-        let butlerRow = ContextMenuFeaturedActionRowView(
-            title: "问总管",
-            symbolName: "bubble.left.and.text.bubble.right",
-            badgeText: "18 字"
-        ) {}
-        butlerRow.layoutSubtreeIfNeeded()
-        #expect(butlerRow.bounds.height == EditorContextMenuMetrics.featuredRowHeight)
-        
-        let chips = ContextMenuChipStripView(chips: [
-            ContextMenuChipAction(title: "翻译", symbolName: "character.bubble", isEnabled: true) {},
-            ContextMenuChipAction(title: "总结", symbolName: "text.alignleft", isEnabled: true) {},
-            ContextMenuChipAction(title: "解释", symbolName: "lightbulb", isEnabled: true) {},
-        ])
-        chips.layoutSubtreeIfNeeded()
-        #expect(chips.bounds.height == EditorContextMenuMetrics.chipStripHeight)
-        
+        // Streamlined native context menu: zero custom card/dock views, native edit items first, bounded budget
         let doc = Document()
         let textView = EditorTextView(textStorage: doc.textStorage, lineEndingScanner: doc.lineEndingScanner)
         textView.string = "Alpha\nBeta\n"
         textView.setSelectedRange(NSRange(location: 0, length: 5))
         let menu = textView.makeContextMenu()
-        #expect(menu.items.first?.view is ContextMenuActionDockView)
+        #expect(menu.items.first?.view == nil)
+        #expect(menu.items.first?.action == #selector(NSText.cut(_:)))
         #expect(menu.minimumWidth == EditorContextMenuMetrics.menuWidth)
+        let topLevelNonSeparators = menu.items.filter { !$0.isSeparatorItem }
+        #expect(topLevelNonSeparators.count <= EditorContextMenuMetrics.maxTopLevelItems)
+        let submenus = menu.items.compactMap(\.submenu)
+        #expect(submenus.count <= EditorContextMenuMetrics.maxSubmenuCount)
     }
     
     

@@ -686,10 +686,54 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
             case #selector(closeSplitTextView):
                 return self.editorViewControllers.count > 1
                 
-            default: break
+            default:
+                if let aiValidation = self.validateAIActionItem(item) {
+                    return aiValidation
+                }
         }
         
         return super.validateUserInterfaceItem(item)
+    }
+    
+    
+    /// Validates AI & structured-formatting actions for both the top Menu Bar and Command Bar.
+    private func validateAIActionItem(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        
+        let textView = self.focusedTextView
+        let isEditable = textView?.isEditable ?? false
+        let isEmpty = textView?.string.isEmpty ?? true
+        let hasSelection = (textView?.selectedRange().length ?? 0) > 0
+        
+        switch item.action {
+            case #selector(askButlerWithSelection(_:)),
+                 #selector(runOCRAndAI(_:)),
+                 #selector(generateWeeklyReport(_:)),
+                 #selector(organizeAndMergeAllDocuments(_:)),
+                 #selector(launchPiBotFromMenu(_:)):
+                return true
+                
+            case #selector(translateSelection(_:)),
+                 #selector(summarizeSelection(_:)),
+                 #selector(explainSelection(_:)),
+                 #selector(generateWeeklyReportItem(_:)):
+                return hasSelection
+                
+            case #selector(cleanAndStructureText(_:)),
+                 #selector(alignMarkdownTable(_:)):
+                return isEditable && !isEmpty
+                
+            case #selector(semanticRestructureText(_:)),
+                 #selector(generateFlowPresentation(_:)):
+                return !isEmpty
+                
+            case #selector(generateInteractiveChart(_:)):
+                if hasSelection { return true }
+                guard let content = textView?.string, content.contains("|") else { return false }
+                return MarkdownTableFormatter.containsAnyTable(content)
+                
+            default:
+                return nil
+        }
     }
     
     

@@ -4,6 +4,7 @@ import BotActivityBoard from "./primitives/BotActivityBoard";
 import ButlerHomeView from "./primitives/ButlerHomeView";
 import BriefingCard from "./primitives/BriefingCard";
 import CreateGroupModal from "./primitives/CreateGroupModal";
+import Icon from "./primitives/Icon";
 import LoadingState from "./primitives/LoadingState";
 import MarkdownProse from "./primitives/MarkdownProse";
 import NeedsYouCard from "./primitives/NeedsYouCard";
@@ -238,10 +239,7 @@ const UserBubble = memo(function UserBubble({
               key={`${title}-${idx}`}
               className="inline-flex h-7 max-w-[240px] items-center gap-1.5 rounded-[8px] bg-inset px-2.5 text-[13px] font-medium text-ink-2 shadow-hairline"
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <path d="M14 2v6h6M8 13h8M8 17h5" />
-              </svg>
+              <Icon name="fileText" size={13} />
               <span className="truncate">{title}</span>
             </span>
           ))}
@@ -440,14 +438,9 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
                 }`}
               >
                 {copied ? (
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20 6L9 17l-5-5" />
-                  </svg>
+                  <Icon name="check" size={14} />
                 ) : (
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="9" y="9" width="12" height="12" rx="2.5" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
+                  <Icon name="copy" size={14} />
                 )}
                 <span>{copied ? (locale === "zh" ? "已复制" : "Copied") : locale === "zh" ? "复制" : "Copy"}</span>
               </button>
@@ -459,9 +452,7 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
                   title={locale === "zh" ? "重新生成" : "Retry"}
                   className="flex size-7 items-center justify-center rounded-[7px] transition-colors duration-100 hover:bg-hover-2 hover:text-ink-2"
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
-                  </svg>
+                  <Icon name="rotateCw" size={14} />
                 </button>
               )}
 
@@ -472,9 +463,7 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
                   title={locale === "zh" ? "插入到当前编辑器光标处" : "Insert at editor cursor"}
                   className="flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[13px] transition-colors duration-100 hover:bg-hover-2 hover:text-ink-2"
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 5v14M5 12l7 7 7-7" />
-                  </svg>
+                  <Icon name="arrowDown" size={14} />
                   <span>{locale === "zh" ? "插入" : "Insert"}</span>
                 </button>
               )}
@@ -486,10 +475,7 @@ const AssistantMessageBlock = memo(function AssistantMessageBlock({
                   title={locale === "zh" ? "存为新文档标签页" : "Save as new note tab"}
                   className="flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[13px] transition-colors duration-100 hover:bg-hover-2 hover:text-ink-2"
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <path d="M14 2v6h6M12 18v-6M9 15h6" />
-                  </svg>
+                  <Icon name="filePlus" size={14} />
                   <span>{locale === "zh" ? "存笔记" : "Note"}</span>
                 </button>
               )}
@@ -1158,12 +1144,7 @@ export default function App() {
             ) : mainView === "home" ? (
               <>
                 <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-inset text-ink-2 shadow-hairline">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="3" width="8" height="8" rx="2" />
-                    <rect x="13" y="3" width="8" height="5" rx="1.8" />
-                    <rect x="13" y="11" width="8" height="10" rx="2" />
-                    <rect x="3" y="14" width="8" height="7" rx="1.8" />
-                  </svg>
+                  <Icon name="layoutGrid" size={13} />
                 </span>
                 <span className="truncate text-[14px] font-semibold text-ink">
                   {state.locale === "zh" ? "总管主页" : "Butler Home"}
@@ -1236,9 +1217,7 @@ export default function App() {
                       mainView === "chat" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
                     }`}
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L4 21l1.4-4.5A8.5 8.5 0 1 1 21 12z" />
-                    </svg>
+                    <Icon name="messageCircle" size={12} />
                     <span>{state.locale === "zh" ? "会话" : "Chat"}</span>
                   </button>
                   <button
@@ -1250,12 +1229,7 @@ export default function App() {
                       mainView === "home" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink"
                     }`}
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="3" y="3" width="8" height="8" rx="2" />
-                      <rect x="13" y="3" width="8" height="5" rx="1.8" />
-                      <rect x="13" y="11" width="8" height="10" rx="2" />
-                      <rect x="3" y="14" width="8" height="7" rx="1.8" />
-                    </svg>
+                    <Icon name="layoutGrid" size={12} />
                     <span>{state.locale === "zh" ? "主页" : "Home"}</span>
                     {pendingNeedsYouCount > 0 && (
                       <span className="size-1.5 rounded-full bg-accent" />
@@ -1347,11 +1321,7 @@ export default function App() {
                       : "text-ink-3 hover:bg-hover hover:text-ink"
                   }`}
                 >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-                    <circle cx="5" cy="12" r="1.8" />
-                    <circle cx="12" cy="12" r="1.8" />
-                    <circle cx="19" cy="12" r="1.8" />
-                  </svg>
+                  <Icon name="moreHorizontal" size={15} />
                 </button>
 
                 {moreMenuOpen && (
@@ -1483,10 +1453,7 @@ export default function App() {
                   title={state.locale === "zh" ? "把当前讨论整理存入编辑器新标签" : "Save thread to editor note"}
                   className="flex h-7.5 items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] font-medium text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <path d="M14 2v6h6M12 18v-6M9 15h6" />
-                  </svg>
+                  <Icon name="filePlus" size={14} />
                   {state.locale === "zh" ? "存笔记" : "Save"}
                 </button>
                 <button
@@ -1520,9 +1487,7 @@ export default function App() {
                       : "text-ink-3 hover:bg-hover hover:text-ink"
                   }`}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill={state.isPinnedPanel ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 17v5M5 9l7-7 7 7-3 3v4H8v-4z" />
-                  </svg>
+                  <Icon name="pin" size={14} filled={state.isPinnedPanel} />
                 </button>
                 <button
                   type="button"
@@ -1530,10 +1495,7 @@ export default function App() {
                   title={state.locale === "zh" ? "在编辑器分屏中打开" : "Open in split pane"}
                   className="flex h-7.5 items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] font-medium text-ink-2 transition-colors duration-100 hover:bg-hover hover:text-ink"
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="4" width="18" height="16" rx="2.5" />
-                    <path d="M14 4v16" />
-                  </svg>
+                  <Icon name="panelRight" size={14} />
                   <span>{state.locale === "zh" ? "分屏" : "Dock"}</span>
                 </button>
               </>
@@ -1546,10 +1508,7 @@ export default function App() {
                 title={state.locale === "zh" ? "设置" : "Settings"}
                 className="flex size-8 items-center justify-center rounded-[7px] text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                </svg>
+                <Icon name="settings" size={15} />
               </button>
             )}
 
@@ -1561,9 +1520,7 @@ export default function App() {
                 aria-label={state.locale === "zh" ? "关闭悬浮窗" : "Close window"}
                 className="flex size-8 items-center justify-center rounded-[7px] text-ink-3 transition-colors duration-100 hover:bg-hover hover:text-ink"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-                  <path d="M18 6L6 18M6 6l12 12" />
-                </svg>
+                <Icon name="x" size={14} />
               </button>
             )}
           </div>
