@@ -427,6 +427,14 @@ final class ContentViewController: NSSplitViewController {
     }
     
     
+    /// Opens Document Center directly into the unified Plan-Before-Apply Compaction Preview.
+    func openDocumentCenterForCompaction() {
+        
+        self.showInWindowCenter(.documents)
+        self.documentCenterState.autoTriggerCompactionToken &+= 1
+    }
+    
+    
     /// Closes any open in-window center and returns focus to the active editor pane.
     func hideInWindowCenter() {
         
