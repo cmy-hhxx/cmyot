@@ -189,10 +189,9 @@ private struct ActionCommandView: View {
             Image(systemName: self.command.kind.systemImage)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .font(.system(size: 23))
-                .fontWeight(.light)
+                .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(self.isSelected ? .primary : .secondary)
-                .frame(width: 26, height: 22, alignment: .center)
+                .frame(width: 20, height: 18, alignment: .center)
                 .accessibilityLabel(self.command.kind.label)
                 .padding(.horizontal, 4)
             

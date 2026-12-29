@@ -2224,10 +2224,11 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     }
     
     
-    /// Builds the text view's categorized, high-craft right-click menu.
+    /// Builds a calm, native macOS right-click menu scoped strictly to the cursor or selection.
     ///
-    /// Top hero 4-tile edit dock, contextual highlight bar, categorized AI/Structure/Media/View sections,
-    /// zero tiny explainers, cached SF Symbols, and instant zero-decode clipboard detection.
+    /// Workspace-wide workflows (Weekly Report, Organize All Documents, Pi Terminal Bots, OCR) live in
+    /// the top `AI` Menu Bar and Quick Actions Command Bar so the hot editing menu stays short, native,
+    /// keyboard-navigable, and free of custom card/dock chrome or duplicate entries.
     func makeContextMenu() -> NSMenu {
         
         let menu = NSMenu()
@@ -2235,53 +2236,49 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         menu.minimumWidth = EditorContextMenuMetrics.menuWidth
         let state = self.currentContextMenuState()
         
-        // 1. Hero Top 4-Tile Edit Dock (Cut / Copy / Paste / Select All)
-        let dockItem = NSMenuItem(title: AppLanguage.text("编辑", en: "Edit"), action: nil, keyEquivalent: "")
-        dockItem.view = ContextMenuActionDockView(actions: [
-            ContextMenuDockAction(
+        // 1. Core native edit items (standard macOS order & key equivalents)
+        if state.isEditable {
+            menu.addItem(self.makeContextMenuItem(
                 title: AppLanguage.text("剪切", en: "Cut"),
-                symbolName: "scissors",
-                toolTip: AppLanguage.text("剪切 (⌘X)", en: "Cut (⌘X)"),
-                isEnabled: state.canCut
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                self?.cut(nil)
-            },
-            ContextMenuDockAction(
-                title: AppLanguage.text("拷贝", en: "Copy"),
-                symbolName: "doc.on.doc",
-                toolTip: AppLanguage.text("拷贝 (⌘C)", en: "Copy (⌘C)"),
-                isEnabled: state.canCopy
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                self?.copy(nil)
-            },
-            ContextMenuDockAction(
-                title: AppLanguage.text("粘贴", en: "Paste"),
-                symbolName: state.showsClipboardImageHint ? "photo.on.rectangle" : "doc.on.clipboard",
-                toolTip: state.showsClipboardImageHint
-                    ? AppLanguage.text("粘贴图片 (⌘V)", en: "Paste Image (⌘V)")
-                    : AppLanguage.text("粘贴 (⌘V)", en: "Paste (⌘V)"),
-                isEnabled: state.canPaste,
-                showsAccentDot: state.showsClipboardImageHint
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                self?.paste(nil)
-            },
-            ContextMenuDockAction(
-                title: AppLanguage.text("全选", en: "All"),
-                symbolName: "selection.pin.in.out",
-                toolTip: AppLanguage.text("全选 (⌘A)", en: "Select All (⌘A)"),
-                isEnabled: state.canSelectAll
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                self?.selectAll(nil)
-            },
-        ])
-        menu.addItem(dockItem)
+                symbol: "scissors",
+                action: #selector(cut(_:)),
+                target: self,
+                keyEquivalent: "x",
+                enabled: state.canCut
+            ))
+        }
+        menu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("拷贝", en: "Copy"),
+            symbol: "doc.on.doc",
+            action: #selector(copy(_:)),
+            target: self,
+            keyEquivalent: "c",
+            enabled: state.canCopy
+        ))
+        if state.isEditable {
+            menu.addItem(self.makeContextMenuItem(
+                title: state.showsClipboardImageHint
+                    ? AppLanguage.text("粘贴图片", en: "Paste Image")
+                    : AppLanguage.text("粘贴", en: "Paste"),
+                symbol: state.showsClipboardImageHint ? "photo.on.rectangle" : "doc.on.clipboard",
+                action: #selector(paste(_:)),
+                target: self,
+                keyEquivalent: "v",
+                enabled: state.canPaste
+            ))
+        }
+        menu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("全选", en: "Select All"),
+            symbol: "selection.pin.in.out",
+            action: #selector(selectAll(_:)),
+            target: self,
+            keyEquivalent: "a",
+            enabled: state.canSelectAll
+        ))
         
         // 2. Contextual 1-Click Highlight Swatch Row (selection-only & editable-only)
         if let documentViewController = self.documentViewController, state.showsHighlightBar {
+            menu.addItem(.separator())
             let swatchRowItem = NSMenuItem()
             swatchRowItem.view = ContextMenuQuickHighlightRowView(
                 target: documentViewController,
@@ -2304,17 +2301,15 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         }
         
         guard let documentViewController = self.documentViewController else {
-            menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: AppLanguage.text("行编辑", en: "Line Actions")))
-            for item in self.makeLineActionMenuItems(state: state) {
-                menu.addItem(item)
+            if state.canEditLines {
+                menu.addItem(.separator())
+                menu.addItem(self.makeLineActionsRootItem(state: state))
             }
             return menu
         }
         
         self.appendAIContextMenuSection(to: menu, state: state, controller: documentViewController)
-        self.appendStructureAndLineMenuSection(to: menu, state: state, controller: documentViewController)
-        self.appendMediaAndWorkflowMenuSection(to: menu, state: state, controller: documentViewController)
+        self.appendLocalEditMenuSection(to: menu, state: state, controller: documentViewController)
         self.appendViewMenuSection(to: menu, state: state, controller: documentViewController)
         
         return menu
@@ -2338,6 +2333,30 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         item.isEnabled = enabled
         item.image = Self.contextMenuSymbol(symbol)
         return item
+    }
+    
+    
+    private func makeLineActionsRootItem(state: EditorContextMenuState) -> NSMenuItem {
+        let lineSubmenu = NSMenu()
+        lineSubmenu.autoenablesItems = false
+        for item in self.makeLineActionMenuItems(state: state) {
+            lineSubmenu.addItem(item)
+        }
+        lineSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("合并行", en: "Join Lines"),
+            symbol: "arrow.triangle.merge",
+            action: #selector(joinLines(_:)),
+            target: self,
+            enabled: state.canEditLines
+        ))
+        let lineRoot = self.makeContextMenuItem(
+            title: AppLanguage.text("行编辑", en: "Line Actions"),
+            symbol: "text.line.first.and.arrowtriangle.forward",
+            action: nil,
+            enabled: state.canEditLines
+        )
+        lineRoot.submenu = lineSubmenu
+        return lineRoot
     }
     
     
@@ -2381,243 +2400,117 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         controller: DocumentViewController
     ) {
         menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: AppLanguage.text("AI 助手", en: "AI Assistant")))
-        
-        let isEnglish = (AppLanguage.current(in: .standard) == .english)
-        let butlerItem = NSMenuItem(title: AppLanguage.text("问总管", en: "Ask Butler"), action: nil, keyEquivalent: "")
-        butlerItem.view = ContextMenuFeaturedActionRowView(
-            title: AppLanguage.text("问总管", en: "Ask Butler"),
-            symbolName: "bubble.left.and.text.bubble.right",
-            badgeText: state.butlerContextBadge(isEnglish: isEnglish)
-        ) { [weak controller, weak menu] in
-            menu?.cancelTracking()
-            controller?.askButlerWithSelection(nil)
-        }
-        menu.addItem(butlerItem)
-        
-        let chipsItem = NSMenuItem(title: AppLanguage.text("选区快捷指令", en: "Quick AI"), action: nil, keyEquivalent: "")
-        chipsItem.view = ContextMenuChipStripView(chips: [
-            ContextMenuChipAction(
-                title: AppLanguage.text("翻译", en: "Translate"),
-                symbolName: "character.bubble",
-                isEnabled: state.hasSelection
-            ) { [weak controller, weak menu] in
-                menu?.cancelTracking()
-                controller?.translateSelection(nil)
-            },
-            ContextMenuChipAction(
-                title: AppLanguage.text("总结", en: "Summarize"),
-                symbolName: "text.alignleft",
-                isEnabled: state.hasSelection
-            ) { [weak controller, weak menu] in
-                menu?.cancelTracking()
-                controller?.summarizeSelection(nil)
-            },
-            ContextMenuChipAction(
-                title: AppLanguage.text("解释", en: "Explain"),
-                symbolName: "lightbulb",
-                isEnabled: state.hasSelection
-            ) { [weak controller, weak menu] in
-                menu?.cancelTracking()
-                controller?.explainSelection(nil)
-            },
-        ])
-        menu.addItem(chipsItem)
-        
         menu.addItem(self.makeContextMenuItem(
-            title: AppLanguage.text("一键 Pre 流程图", en: "Interactive Flow Pre"),
+            title: AppLanguage.text("问总管", en: "Ask Butler"),
+            symbol: "bubble.left.and.text.bubble.right",
+            action: #selector(DocumentViewController.askButlerWithSelection(_:)),
+            target: controller,
+            enabled: true
+        ))
+        
+        // Selection-only AI actions stay hidden when nothing is selected (Apple HIG context menu discipline).
+        guard state.hasSelection else { return }
+        
+        let aiSubmenu = NSMenu()
+        aiSubmenu.autoenablesItems = false
+        aiSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("翻译", en: "Translate"),
+            symbol: "character.bubble",
+            action: #selector(DocumentViewController.translateSelection(_:)),
+            target: controller
+        ))
+        aiSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("总结", en: "Summarize"),
+            symbol: "text.alignleft",
+            action: #selector(DocumentViewController.summarizeSelection(_:)),
+            target: controller
+        ))
+        aiSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("解释", en: "Explain"),
+            symbol: "lightbulb",
+            action: #selector(DocumentViewController.explainSelection(_:)),
+            target: controller
+        ))
+        aiSubmenu.addItem(.separator())
+        aiSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("AI 语义重构", en: "Semantic Restructure"),
+            symbol: "doc.plaintext",
+            action: #selector(DocumentViewController.semanticRestructureText(_:)),
+            target: controller
+        ))
+        aiSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("生成流程图演示", en: "Flow Presentation"),
             symbol: "rectangle.3.group",
             action: #selector(DocumentViewController.generateFlowPresentation(_:)),
-            target: controller,
-            enabled: state.canFlowPresentation
+            target: controller
         ))
+        if state.canInteractiveChart {
+            aiSubmenu.addItem(self.makeContextMenuItem(
+                title: AIAction.interactiveChart.title,
+                symbol: "chart.xyaxis.line",
+                action: #selector(DocumentViewController.generateInteractiveChart(_:)),
+                target: controller
+            ))
+        }
+        aiSubmenu.addItem(self.makeContextMenuItem(
+            title: AppLanguage.text("收编至周报", en: "Save to Weekly Report"),
+            symbol: "calendar.badge.plus",
+            action: #selector(DocumentViewController.generateWeeklyReportItem(_:)),
+            target: controller
+        ))
+        
+        let aiRoot = self.makeContextMenuItem(
+            title: AppLanguage.text("AI 处理", en: "AI Actions"),
+            symbol: "text.badge.checkmark",
+            action: nil
+        )
+        aiRoot.submenu = aiSubmenu
+        menu.addItem(aiRoot)
     }
     
     
-    private func appendStructureAndLineMenuSection(
+    private func appendLocalEditMenuSection(
         to menu: NSMenu,
         state: EditorContextMenuState,
         controller: DocumentViewController
     ) {
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: AppLanguage.text("排版与规整", en: "Format & Structure")))
+        var localItems: [NSMenuItem] = []
         
-        menu.addItem(self.makeContextMenuItem(
-            title: AppLanguage.text("清洗规整", en: "Clean & Structure"),
-            symbol: "list.bullet.indent",
-            action: #selector(DocumentViewController.cleanAndStructureText(_:)),
-            target: controller,
-            enabled: state.canCleanStructure
-        ))
-        
-        menu.addItem(self.makeContextMenuItem(
-            title: AppLanguage.text("语义规整", en: "Semantic Restructure"),
-            symbol: "doc.plaintext",
-            action: #selector(DocumentViewController.semanticRestructureText(_:)),
-            target: controller,
-            enabled: state.canSemanticRestructure
-        ))
-        
-        if state.hasTable {
-            menu.addItem(self.makeContextMenuItem(
-                title: AppLanguage.text("一键对齐表格", en: "Align Table"),
-                symbol: "arrow.left.and.right.text.vertical",
+        if state.hasTable, state.canAlignTable {
+            localItems.append(self.makeContextMenuItem(
+                title: AppLanguage.text("对齐表格", en: "Align Table"),
+                symbol: "tablecells",
                 action: #selector(DocumentViewController.alignMarkdownTable(_:)),
-                target: controller,
-                enabled: state.canAlignTable
+                target: controller
             ))
         }
         
-        let lineSubmenu = NSMenu()
-        lineSubmenu.autoenablesItems = false
-        for item in self.makeLineActionMenuItems(state: state) {
-            lineSubmenu.addItem(item)
+        if state.canCleanStructure {
+            localItems.append(self.makeContextMenuItem(
+                title: AppLanguage.text("规整排版", en: "Clean & Format"),
+                symbol: "list.bullet.indent",
+                action: #selector(DocumentViewController.cleanAndStructureText(_:)),
+                target: controller
+            ))
         }
-        lineSubmenu.addItem(self.makeContextMenuItem(
-            title: AppLanguage.text("合并行", en: "Join Lines"),
-            symbol: "arrow.triangle.merge",
-            action: #selector(joinLines(_:)),
-            target: self,
-            enabled: state.canEditLines
-        ))
-        let lineRoot = self.makeContextMenuItem(
-            title: AppLanguage.text("行编辑", en: "Line Actions"),
-            symbol: "text.line.first.and.arrowtriangle.forward",
-            action: nil,
-            enabled: state.canEditLines
-        )
-        lineRoot.submenu = lineSubmenu
-        menu.addItem(lineRoot)
-    }
-    
-    
-    private func appendMediaAndWorkflowMenuSection(
-        to menu: NSMenu,
-        state: EditorContextMenuState,
-        controller: DocumentViewController
-    ) {
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: AppLanguage.text("媒体与工作流", en: "Media & Workflows")))
         
-        if state.supportsInlineImages {
-            menu.addItem(self.makeContextMenuItem(
+        if state.canInsertInlineImage {
+            localItems.append(self.makeContextMenuItem(
                 title: AppLanguage.text("插入图片…", en: "Insert Image…"),
                 symbol: "photo.badge.plus",
                 action: #selector(DocumentViewController.insertPlainTextImage(_:)),
-                target: controller,
-                enabled: state.canInsertInlineImage
+                target: controller
             ))
         }
         
-        let emojiSubmenu = DocumentWindowController.quickEmojiMenu(onSelect: { [weak self] emoji in
-            guard let self, self.isEditable else { return }
-            self.insertText(emoji, replacementRange: self.selectedRange())
-        })
-        emojiSubmenu.addItem(.separator())
-        emojiSubmenu.addItem(self.makeContextMenuItem(
-            title: AppLanguage.text("更多表情与符号…", en: "Emoji & Symbols Panel…"),
-            symbol: "face.smiling",
-            action: #selector(NSApplication.orderFrontCharacterPalette(_:)),
-            target: nil,
-            enabled: state.isEditable
-        ))
-        let emojiRoot = self.makeContextMenuItem(
-            title: AppLanguage.text("表情与符号", en: "Emoji & Symbols"),
-            symbol: "face.smiling",
-            action: nil,
-            enabled: state.isEditable
-        )
-        emojiRoot.submenu = emojiSubmenu
-        menu.addItem(emojiRoot)
+        if state.canEditLines {
+            localItems.append(self.makeLineActionsRootItem(state: state))
+        }
         
-        menu.addItem(self.makeContextMenuItem(
-            title: AIAction.ocrPolish.title,
-            symbol: "doc.text.viewfinder",
-            action: #selector(DocumentViewController.runOCRAndAI(_:)),
-            target: controller,
-            enabled: true
-        ))
-        
-        let tableSubmenu = NSMenu()
-        tableSubmenu.autoenablesItems = false
-        tableSubmenu.addItem(self.makeContextMenuItem(
-            title: AppLanguage.text("对齐 Markdown 表格", en: "Align Markdown Table"),
-            symbol: "arrow.left.and.right.text.vertical",
-            action: #selector(DocumentViewController.alignMarkdownTable(_:)),
-            target: controller,
-            enabled: state.canAlignTable
-        ))
-        tableSubmenu.addItem(self.makeContextMenuItem(
-            title: AIAction.interactiveChart.title,
-            symbol: "chart.xyaxis.line",
-            action: #selector(DocumentViewController.generateInteractiveChart(_:)),
-            target: controller,
-            enabled: state.canInteractiveChart
-        ))
-        let tableRoot = self.makeContextMenuItem(
-            title: AppLanguage.text("表格与图表", en: "Tables & Charts"),
-            symbol: "tablecells",
-            action: nil
-        )
-        tableRoot.submenu = tableSubmenu
-        menu.addItem(tableRoot)
-        
-        let weeklySubmenu = NSMenu()
-        weeklySubmenu.autoenablesItems = false
-        weeklySubmenu.addItem(self.makeContextMenuItem(
-            title: AIAction.weeklyReportItem.title,
-            symbol: "text.badge.plus",
-            action: #selector(DocumentViewController.generateWeeklyReportItem(_:)),
-            target: controller,
-            enabled: state.hasSelection
-        ))
-        weeklySubmenu.addItem(self.makeContextMenuItem(
-            title: AIAction.weeklyReport.title,
-            symbol: "doc.text.image",
-            action: #selector(DocumentViewController.generateWeeklyReport(_:)),
-            target: controller,
-            enabled: true
-        ))
-        let weeklyRoot = self.makeContextMenuItem(
-            title: AppLanguage.text("周报助手", en: "Weekly Report"),
-            symbol: "calendar.badge.checkmark",
-            action: nil
-        )
-        weeklyRoot.submenu = weeklySubmenu
-        menu.addItem(weeklyRoot)
-        
-        menu.addItem(self.makeContextMenuItem(
-            title: AIAction.organizeAndMerge.title,
-            symbol: "square.stack.3d.up",
-            action: #selector(DocumentViewController.organizeAndMergeAllDocuments(_:)),
-            target: controller,
-            enabled: true
-        ))
-        
-        if PiKernelManager.shared.isAvailable {
-            let piSubmenu = NSMenu()
-            piSubmenu.autoenablesItems = false
-            for botID in AIBotID.allCases where botID != .ghost && botID != .persona && botID != .readingCompanion {
-                guard AIBotStore.shared.config(for: botID).isEnabled else { continue }
-                let botItem = self.makeContextMenuItem(
-                    title: "\(botID.displayName)  \(botID.handle)",
-                    symbol: botID.symbolName,
-                    action: #selector(DocumentViewController.launchPiBotFromMenu(_:)),
-                    target: controller,
-                    enabled: true
-                )
-                botItem.representedObject = botID.rawValue
-                piSubmenu.addItem(botItem)
-            }
-            if !piSubmenu.items.isEmpty {
-                let piRoot = self.makeContextMenuItem(
-                    title: AppLanguage.text("终端 Pi Bot", en: "Pi Bot in Terminal"),
-                    symbol: "terminal",
-                    action: nil
-                )
-                piRoot.submenu = piSubmenu
-                menu.addItem(piRoot)
-            }
+        guard !localItems.isEmpty else { return }
+        menu.addItem(.separator())
+        for item in localItems {
+            menu.addItem(item)
         }
     }
     
@@ -2675,7 +2568,7 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     
     /// Returns a consistently sized cached template SF Symbol image for context menu items.
     private static func contextMenuSymbol(_ name: String) -> NSImage? {
-        EditorContextMenuSymbols.image(named: name, pointSize: 13, weight: .medium)
+        EditorContextMenuSymbols.image(named: name, pointSize: 13, weight: .regular)
     }
     
     
@@ -4229,7 +4122,8 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     }
     
     
-    /// Builds the dedicated right-click menu for inline images (action dock + live stepless zoom rail + categorized geometry/file actions).
+    /// Builds the dedicated right-click menu for inline images using native macOS rows
+    /// plus a live stepless zoom rail when editable, with destructive delete isolated at the bottom.
     func makeInlineImageContextMenu(for identifier: String, tokenRange: NSRange) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -4257,57 +4151,24 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             return m
         }
         
-        // 1. Hero Top 4-Tile Image Action Dock
-        let dockItem = NSMenuItem(title: AppLanguage.text("查看大图", en: "Zoom Preview"), action: nil, keyEquivalent: "")
-        dockItem.view = ContextMenuActionDockView(actions: [
-            ContextMenuDockAction(
-                title: AppLanguage.text("大图", en: "Zoom"),
-                symbolName: "arrow.up.left.and.arrow.down.right",
-                toolTip: AppLanguage.text("查看大图", en: "Zoom Preview")
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                guard let self, let entry = self.entry(for: payload) else { return }
-                self.presentInlineImagePopover(for: entry)
-            },
-            ContextMenuDockAction(
-                title: AppLanguage.text("拷贝", en: "Copy"),
-                symbolName: "doc.on.doc",
-                toolTip: AppLanguage.text("拷贝图片", en: "Copy Image")
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                guard let self,
-                      let image = PlainTextInlineImageStore.shared.image(for: identifier, documentURL: self.currentInlineImageDocURL)
-                else { return }
-                let pboard = NSPasteboard.general
-                pboard.clearContents()
-                pboard.writeObjects([image])
-            },
-            ContextMenuDockAction(
-                title: "OCR",
-                symbolName: "text.viewfinder",
-                toolTip: AppLanguage.text("OCR 识别文字", en: "OCR & AI Polish")
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                guard let self,
-                      let image = PlainTextInlineImageStore.shared.image(for: identifier, documentURL: self.currentInlineImageDocURL),
-                      let window = self.window
-                else { return }
-                self.documentViewController?.processOCR(image: image, on: window)
-            },
-            ContextMenuDockAction(
-                title: AppLanguage.text("删除", en: "Delete"),
-                symbolName: "trash",
-                toolTip: AppLanguage.text("删除图片", en: "Delete Image"),
-                isEnabled: editable,
-                isDestructive: true
-            ) { [weak self, weak menu] in
-                menu?.cancelTracking()
-                self?.deleteInlineImageToken(range: tokenRange, identifier: identifier)
-            },
-        ])
-        menu.addItem(dockItem)
+        // 1. Primary native image actions
+        menu.addItem(item(
+            AppLanguage.text("查看大图", en: "Zoom Preview"),
+            systemImage: "arrow.up.left.and.arrow.down.right",
+            action: #selector(inlineImageContextZoomPreview(_:))
+        ))
+        menu.addItem(item(
+            AppLanguage.text("拷贝图片", en: "Copy Image"),
+            systemImage: "doc.on.doc",
+            action: #selector(inlineImageContextCopy(_:))
+        ))
+        menu.addItem(item(
+            AppLanguage.text("OCR 识别文字", en: "OCR & AI Polish"),
+            systemImage: "text.viewfinder",
+            action: #selector(inlineImageContextRunOCR(_:))
+        ))
         
-        // 2. Live Stepless Zoom Rail (continuous slider + quick scale presets)
+        // 2. Live Stepless Zoom Rail & Geometry (editable documents only)
         if editable {
             let containerW = self.effectiveInlineImageContainerWidth
             let maxImgW = PlainTextInlineImageStore.effectiveMaxImageWidth(containerWidth: containerW, glyphX: 0)
@@ -4334,7 +4195,6 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             )
             
             menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: AppLanguage.text("无极缩放", en: "Stepless Zoom")))
             let zoomItem = NSMenuItem(title: AppLanguage.text("无极缩放", en: "Stepless Zoom"), action: nil, keyEquivalent: "")
             zoomItem.view = ContextMenuInlineImageZoomView(
                 initialScale: effectiveScale,
@@ -4356,64 +4216,68 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
                 }
             )
             menu.addItem(zoomItem)
+            
+            menu.addItem(.separator())
+            menu.addItem(item(
+                AppLanguage.text("调整大小、位置与角度…", en: "Adjust Size, Position & Angle…"),
+                systemImage: "slider.horizontal.3",
+                action: #selector(inlineImageContextOpenTransformPanel(_:))
+            ))
+            menu.addItem(item(
+                AppLanguage.text("向左旋转 90°", en: "Rotate Left 90°"),
+                systemImage: "rotate.left",
+                action: #selector(inlineImageContextRotateByTag(_:)),
+                tag: -90
+            ))
+            menu.addItem(item(
+                AppLanguage.text("向右旋转 90°", en: "Rotate Right 90°"),
+                systemImage: "rotate.right",
+                action: #selector(inlineImageContextRotateByTag(_:)),
+                tag: 90
+            ))
+            
+            let alignMenu = NSMenu()
+            alignMenu.autoenablesItems = false
+            alignMenu.addItem(item(AppLanguage.text("靠左对齐", en: "Align Left"), systemImage: "align.horizontal.left", action: #selector(inlineImageContextAlignByTag(_:)), tag: 0))
+            alignMenu.addItem(item(AppLanguage.text("水平居中", en: "Align Center"), systemImage: "align.horizontal.center", action: #selector(inlineImageContextAlignByTag(_:)), tag: 1))
+            alignMenu.addItem(item(AppLanguage.text("靠右对齐", en: "Align Right"), systemImage: "align.horizontal.right", action: #selector(inlineImageContextAlignByTag(_:)), tag: 2))
+            let alignParent = NSMenuItem(
+                title: AppLanguage.text("水平对齐", en: "Align Position"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            alignParent.image = Self.contextMenuSymbol("align.horizontal.center")
+            alignParent.submenu = alignMenu
+            menu.addItem(alignParent)
+            
+            if !currentTx.isIdentity {
+                menu.addItem(item(
+                    AppLanguage.text("恢复原始大小与角度", en: "Reset Transform"),
+                    systemImage: "arrow.counterclockwise",
+                    action: #selector(inlineImageContextResetTransform(_:))
+                ))
+            }
         }
         
-        // 3. Geometry & Layout
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: AppLanguage.text("几何与排版", en: "Transform & Layout")))
-        
-        menu.addItem(item(
-            AppLanguage.text("调整大小、位置与角度…", en: "Adjust Size, Position & Angle…"),
-            systemImage: "slider.horizontal.3",
-            action: #selector(inlineImageContextOpenTransformPanel(_:)),
-            enabled: editable
-        ))
-        menu.addItem(item(
-            AppLanguage.text("向左旋转 90°", en: "Rotate Left 90°"),
-            systemImage: "rotate.left",
-            action: #selector(inlineImageContextRotateByTag(_:)),
-            tag: -90,
-            enabled: editable
-        ))
-        menu.addItem(item(
-            AppLanguage.text("向右旋转 90°", en: "Rotate Right 90°"),
-            systemImage: "rotate.right",
-            action: #selector(inlineImageContextRotateByTag(_:)),
-            tag: 90,
-            enabled: editable
-        ))
-        
-        let alignMenu = NSMenu()
-        alignMenu.autoenablesItems = false
-        alignMenu.addItem(item(AppLanguage.text("靠左对齐", en: "Align Left"), systemImage: "align.horizontal.left", action: #selector(inlineImageContextAlignByTag(_:)), tag: 0, enabled: editable))
-        alignMenu.addItem(item(AppLanguage.text("水平居中", en: "Align Center"), systemImage: "align.horizontal.center", action: #selector(inlineImageContextAlignByTag(_:)), tag: 1, enabled: editable))
-        alignMenu.addItem(item(AppLanguage.text("靠右对齐", en: "Align Right"), systemImage: "align.horizontal.right", action: #selector(inlineImageContextAlignByTag(_:)), tag: 2, enabled: editable))
-        let alignParent = NSMenuItem(
-            title: AppLanguage.text("水平对齐", en: "Align Position"),
-            action: nil,
-            keyEquivalent: ""
-        )
-        alignParent.image = Self.contextMenuSymbol("rectangle.center.inset.filled")
-        alignParent.submenu = alignMenu
-        alignParent.isEnabled = editable
-        menu.addItem(alignParent)
-        
-        menu.addItem(item(
-            AppLanguage.text("恢复原始大小与角度", en: "Reset Transform"),
-            systemImage: "arrow.counterclockwise",
-            action: #selector(inlineImageContextResetTransform(_:)),
-            enabled: editable && !currentTx.isIdentity
-        ))
-        
-        // 4. File
-        menu.addItem(.separator())
+        // 3. File & Destructive Delete (isolated at bottom per macOS HIG)
         let fileURL = PlainTextInlineImageStore.shared.imageURL(for: identifier, documentURL: docURL)
-        menu.addItem(item(
-            AppLanguage.text("在访达中显示", en: "Reveal in Finder"),
-            systemImage: "folder",
-            action: #selector(inlineImageContextRevealInFinder(_:)),
-            enabled: fileURL != nil
-        ))
+        if fileURL != nil || editable {
+            menu.addItem(.separator())
+        }
+        if fileURL != nil {
+            menu.addItem(item(
+                AppLanguage.text("在访达中显示", en: "Reveal in Finder"),
+                systemImage: "folder",
+                action: #selector(inlineImageContextRevealInFinder(_:))
+            ))
+        }
+        if editable {
+            menu.addItem(item(
+                AppLanguage.text("删除图片", en: "Delete Image"),
+                systemImage: "trash",
+                action: #selector(inlineImageContextDelete(_:))
+            ))
+        }
         
         return menu
     }

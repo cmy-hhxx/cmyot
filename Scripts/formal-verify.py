@@ -33,6 +33,7 @@ RULES: dict[str, tuple[str, str, str]] = {
     "NO_EMOJI_IN_UI_CHROME": ("UI_CLARITY", "error", "Do not place decorative emojis in UI labels/buttons"),
     "NO_CHEAP_SF_SYMBOL": ("SVG_CRAFT", "error", "Avoid decorative/cliché SF Symbols in UI chrome"),
     "NO_CHEAP_INLINE_SVG": ("SVG_CRAFT", "error", "Avoid oversized or multi-primitive inline SVGs in WebUI"),
+    "NO_SCATTERED_WEBUI_SVG": ("SVG_CRAFT", "error", "Route all WebUI icons through primitives/Icon.tsx instead of raw inline <svg>"),
     "NO_DECORATIVE_EMPTY_ICON": ("SVG_CRAFT", "error", "Avoid oversized (>= 22pt) decorative empty-state icons"),
     "NO_BLUE_HOVER_RING": ("MOTION_AND_TYPOGRAPHY", "error", "Avoid cheap blue hover borders or accent glow shadows"),
     "NO_TWITCHY_HOVER_MOTION": ("MOTION_AND_TYPOGRAPHY", "error", "Avoid hover offset/scale jumps or double-stacked hover animations"),
@@ -86,6 +87,8 @@ CHEAP_SF_SYMBOLS = {
     "star.circle",
     "star.circle.fill",
     "lasso.badge.sparkles",
+    "crown.fill",
+    "theatermasks.fill",
 }
 
 FORMATTER_CALL_RE = re.compile(
@@ -336,6 +339,12 @@ def audit_file(
                     svg_start_line,
                     "NO_CHEAP_INLINE_SVG",
                     f"Inline <svg> looks like custom/oversized decorative artwork (primitives={prim_count}); replace with native typography or Lucide/macOS symbol.",
+                )
+            elif not rel_path.endswith("/primitives/Icon.tsx"):
+                emit(
+                    svg_start_line,
+                    "NO_SCATTERED_WEBUI_SVG",
+                    "Raw inline <svg> outside primitives/Icon.tsx fragments optical stroke weight; render via <Icon name=\"...\" />.",
                 )
 
     for idx, raw in enumerate(lines):
@@ -639,6 +648,8 @@ def run_self_test() -> int:
         ("CotEditor/Sources/AI/UI/Sample.swift", 'Image(systemName: "magnifyingglass")', "NO_CHEAP_SF_SYMBOL", False),
         ("WebUI/beautiful-agent/src/Sample.tsx", 'export function Foo() { return <svg width="36" height="36"><path d="M0 0"/><circle r="1"/></svg>; }', "NO_CHEAP_INLINE_SVG", True),
         ("WebUI/beautiful-agent/src/Sample.tsx", 'export function Foo() { return <svg width="14" height="14"><rect x="3"/><rect x="14"/><rect y="14"/><rect x="14"/></svg>; }', "NO_CHEAP_INLINE_SVG", False),
+        ("WebUI/beautiful-agent/src/Sample.tsx", 'export function Foo() { return <svg width="14" height="14"><path d="M0 0"/></svg>; }', "NO_SCATTERED_WEBUI_SVG", True),
+        ("WebUI/beautiful-agent/src/primitives/Icon.tsx", 'export function Icon() { return <svg width="14" height="14"><path d="M0 0"/></svg>; }', "NO_SCATTERED_WEBUI_SVG", False),
         ("CotEditor/Sources/AI/UI/Sample.swift", 'Image(systemName: "doc").font(.system(size: 26))', "NO_DECORATIVE_EMPTY_ICON", True),
         ("CotEditor/Sources/AI/UI/Sample.swift", 'Image(systemName: "chevron.left").font(.system(size: 11))', "NO_DECORATIVE_EMPTY_ICON", False),
         ("CotEditor/Sources/Analytics/Sample.swift", '.overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isHovered ? palette.accentFill : palette.hairline))', "NO_BLUE_HOVER_RING", True),

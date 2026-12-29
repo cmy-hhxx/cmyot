@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import Icon from "./Icon";
 import type { MeetingRoomParticipant } from "../types";
 
 type MeetingMembersDrawerProps = {
@@ -232,19 +233,14 @@ const MeetingMembersDrawer = memo(function MeetingMembersDrawer({
           onClick={onClose}
           className="flex size-6 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-            <path d="M18 6L6 18M6 6l12 12" />
-          </svg>
+          <Icon name="x" size={13} />
         </button>
       </div>
 
       {participants.length > 5 && (
         <div className="border-b border-line px-2.5 py-2">
           <div className="flex h-7.5 items-center gap-1.5 rounded-[7px] bg-inset px-2">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-ink-3">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M21 21l-4.3-4.3" />
-            </svg>
+            <Icon name="search" size={13} className="text-ink-3" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}

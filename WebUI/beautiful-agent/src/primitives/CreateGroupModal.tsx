@@ -1,4 +1,5 @@
 import { memo, useEffect, useState } from "react";
+import Icon from "./Icon";
 import type { ContactSummary } from "../types";
 
 type CreateGroupModalProps = {
@@ -72,9 +73,7 @@ const CreateGroupModal = memo(function CreateGroupModal({
             onClick={onClose}
             className="flex size-7 items-center justify-center rounded-[7px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-              <path d="M18 6L6 18M6 6l12 12" />
-            </svg>
+            <Icon name="x" size={14} />
           </button>
         </div>
 
@@ -150,11 +149,7 @@ const CreateGroupModal = memo(function CreateGroupModal({
                         : "border-line-strong bg-page"
                     }`}
                   >
-                    {checked && (
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M20 6L9 17l-5-5" />
-                      </svg>
-                    )}
+                    {checked && <Icon name="check" size={11} />}
                   </span>
                 </button>
               );

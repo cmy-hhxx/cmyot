@@ -768,7 +768,7 @@ private extension NSViewController {
 
 private extension NSToolbar.Identifier {
     
-    static let document = Self("Document.personal.16")
+    static let document = Self("Document.personal.17")
     static let directoryDocument = Self("DirectoryDocument.v2")
 }
 
@@ -840,17 +840,7 @@ extension DocumentWindowController: NSToolbarDelegate {
     
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
         
-        Set(self.directoryIdentifiers).union([
-            .workspaceDock,
-            .textScaleScrubber,
-            .appearanceMode,
-            .terminal,
-            .settings,
-            .flexibleSpace,
-            .butlerBot,
-            .pinnedTodos,
-            .userProfile,
-        ])
+        Set(self.directoryIdentifiers)
     }
     
     
@@ -860,11 +850,8 @@ extension DocumentWindowController: NSToolbarDelegate {
             .workspaceDock,
             .space,
             .syntax,
-            .textScaleScrubber,
-            .space,
-            .appearanceMode,
+            .displayOptions,
             .terminal,
-            .settings,
             .flexibleSpace,
             .butlerBot,
             .pinnedTodos,
@@ -2059,7 +2046,7 @@ private struct ToolbarWorkspaceDockView: View {
         .padding(.horizontal, 3)
         .frame(height: 28)
         .fixedSize()
-        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: self.activeCenter)
+        .cotAnimation(.cotFast, value: self.activeCenter)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             self.onWidthChange(width)
         }

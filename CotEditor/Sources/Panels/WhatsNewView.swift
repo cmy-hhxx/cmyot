@@ -149,14 +149,6 @@ struct WhatsNewView: View {
         .focusScope(self.namespace)
         .scenePadding()
         .frame(width: 480)
-        .background {
-            Image(systemName: "gearshape.2")
-                .font(.system(size: 750, weight: .ultraLight))
-                .rotationEffect(.degrees(180))
-                .opacity(0.025)
-                .background()
-                .accessibilityHidden(true)
-        }
     }
 }
 

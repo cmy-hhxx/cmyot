@@ -211,45 +211,22 @@ final class ToolbarButlerBotButtonView: NSView {
     
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
+        
         let openJournal = NSMenuItem(
-            title: AppLanguage.text("打开今日总管随记", en: "Open Today's Journal"),
+            title: AppLanguage.text("今日随记", en: "Today's Journal"),
             action: #selector(self.openTodayJournal(_:)),
             keyEquivalent: ""
         )
         openJournal.target = self
         menu.addItem(openJournal)
         
-        let openSoul = NSMenuItem(
-            title: AppLanguage.text("打开 SOUL.md", en: "Open SOUL.md"),
-            action: #selector(self.openSoulDocument(_:)),
-            keyEquivalent: ""
-        )
-        openSoul.target = self
-        menu.addItem(openSoul)
-        
         let openMemory = NSMenuItem(
-            title: AppLanguage.text("打开 MEMORY.md", en: "Open MEMORY.md"),
+            title: AppLanguage.text("打开记忆 (MEMORY.md)", en: "Open MEMORY.md"),
             action: #selector(self.openMemoryDocument(_:)),
             keyEquivalent: ""
         )
         openMemory.target = self
         menu.addItem(openMemory)
-        
-        let undoMemory = NSMenuItem(
-            title: AppLanguage.text("撤销上次记忆改动", en: "Undo Last Memory Change"),
-            action: #selector(self.undoMemoryChange(_:)),
-            keyEquivalent: ""
-        )
-        undoMemory.target = self
-        menu.addItem(undoMemory)
-        
-        let memoryHistory = NSMenuItem(
-            title: AppLanguage.text("记忆历史…", en: "Memory History…"),
-            action: #selector(self.openMemoryHistory(_:)),
-            keyEquivalent: ""
-        )
-        memoryHistory.target = self
-        menu.addItem(memoryHistory)
         
         let newAutomation = NSMenuItem(
             title: AppLanguage.text("新建自动化…", en: "New Automation…"),
@@ -258,38 +235,6 @@ final class ToolbarButlerBotButtonView: NSView {
         )
         newAutomation.target = self
         menu.addItem(newAutomation)
-        
-        let automations = NSMenuItem(
-            title: AppLanguage.text("自动化…", en: "Automations…"),
-            action: #selector(self.openAutomations(_:)),
-            keyEquivalent: ""
-        )
-        automations.target = self
-        menu.addItem(automations)
-        
-        let calibrate = NSMenuItem(
-            title: AppLanguage.text("策略校准…", en: "Calibrate Policies…"),
-            action: #selector(self.openPolicyCalibration(_:)),
-            keyEquivalent: ""
-        )
-        calibrate.target = self
-        menu.addItem(calibrate)
-        
-        let delegatedTasks = NSMenuItem(
-            title: AppLanguage.text("委派任务…", en: "Delegated Tasks…"),
-            action: #selector(self.openDelegatedTasks(_:)),
-            keyEquivalent: ""
-        )
-        delegatedTasks.target = self
-        menu.addItem(delegatedTasks)
-        
-        let recordTip = NSMenuItem(
-            title: AppLanguage.text("立即弹出一条主动提醒", en: "Show Proactive Tip Now"),
-            action: #selector(self.triggerProactiveTipNow(_:)),
-            keyEquivalent: ""
-        )
-        recordTip.target = self
-        menu.addItem(recordTip)
         
         menu.addItem(.separator())
         
@@ -302,6 +247,85 @@ final class ToolbarButlerBotButtonView: NSView {
         toggleItem.state = ProactiveDailyJournalService.shared.tipsEnabled ? .on : .off
         menu.addItem(toggleItem)
         
+        // Progressive disclosure: rare maintenance & diagnostic controls live under one 1-level submenu.
+        let moreSubmenu = NSMenu()
+        
+        let openSoul = NSMenuItem(
+            title: AppLanguage.text("打开人格 (SOUL.md)", en: "Open SOUL.md"),
+            action: #selector(self.openSoulDocument(_:)),
+            keyEquivalent: ""
+        )
+        openSoul.target = self
+        moreSubmenu.addItem(openSoul)
+        
+        let undoMemory = NSMenuItem(
+            title: AppLanguage.text("撤销上次记忆改动", en: "Undo Last Memory Change"),
+            action: #selector(self.undoMemoryChange(_:)),
+            keyEquivalent: ""
+        )
+        undoMemory.target = self
+        moreSubmenu.addItem(undoMemory)
+        
+        let memoryHistory = NSMenuItem(
+            title: AppLanguage.text("记忆历史…", en: "Memory History…"),
+            action: #selector(self.openMemoryHistory(_:)),
+            keyEquivalent: ""
+        )
+        memoryHistory.target = self
+        moreSubmenu.addItem(memoryHistory)
+        
+        moreSubmenu.addItem(.separator())
+        
+        let automations = NSMenuItem(
+            title: AppLanguage.text("管理自动化…", en: "Automations…"),
+            action: #selector(self.openAutomations(_:)),
+            keyEquivalent: ""
+        )
+        automations.target = self
+        moreSubmenu.addItem(automations)
+        
+        let calibrate = NSMenuItem(
+            title: AppLanguage.text("策略校准…", en: "Calibrate Policies…"),
+            action: #selector(self.openPolicyCalibration(_:)),
+            keyEquivalent: ""
+        )
+        calibrate.target = self
+        moreSubmenu.addItem(calibrate)
+        
+        let delegatedTasks = NSMenuItem(
+            title: AppLanguage.text("委派任务…", en: "Delegated Tasks…"),
+            action: #selector(self.openDelegatedTasks(_:)),
+            keyEquivalent: ""
+        )
+        delegatedTasks.target = self
+        moreSubmenu.addItem(delegatedTasks)
+        
+        let recordTip = NSMenuItem(
+            title: AppLanguage.text("立即测试主动提醒", en: "Show Proactive Tip Now"),
+            action: #selector(self.triggerProactiveTipNow(_:)),
+            keyEquivalent: ""
+        )
+        recordTip.target = self
+        moreSubmenu.addItem(recordTip)
+        
+        moreSubmenu.addItem(.separator())
+        
+        let botsSettingsItem = NSMenuItem(
+            title: AppLanguage.text("Bots 设置…", en: "Bots Settings…"),
+            action: #selector(self.openBotsSettings(_:)),
+            keyEquivalent: ""
+        )
+        botsSettingsItem.target = self
+        moreSubmenu.addItem(botsSettingsItem)
+        
+        let moreRoot = NSMenuItem(
+            title: AppLanguage.text("更多与维护", en: "More & Maintenance"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        moreRoot.submenu = moreSubmenu
+        menu.addItem(moreRoot)
+        
         menu.addItem(.separator())
         
         let aiSettingsItem = NSMenuItem(
@@ -312,13 +336,6 @@ final class ToolbarButlerBotButtonView: NSView {
         aiSettingsItem.target = NSApp.delegate
         menu.addItem(aiSettingsItem)
         
-        let botsSettingsItem = NSMenuItem(
-            title: AppLanguage.text("Bots 设置…", en: "Bots Settings…"),
-            action: #selector(self.openBotsSettings(_:)),
-            keyEquivalent: ""
-        )
-        botsSettingsItem.target = self
-        menu.addItem(botsSettingsItem)
         return menu
     }
     

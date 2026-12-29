@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import Icon from "./Icon";
 import type { SessionSummary } from "../types";
 
 type TopicRowProps = {
@@ -77,9 +78,7 @@ const TopicRow = memo(function TopicRow({
               topic.isPinned ? "text-ink" : "text-ink-3"
             }`}
           >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill={topic.isPinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
-              <path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
-            </svg>
+            <Icon name="pin" size={12} filled={topic.isPinned} />
           </button>
           <button
             type="button"
@@ -90,9 +89,7 @@ const TopicRow = memo(function TopicRow({
             title={locale === "zh" ? "重命名" : "Rename"}
             className="flex size-5 items-center justify-center rounded-[4px] text-ink-3 hover:bg-hover-2 hover:text-ink"
           >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
-            </svg>
+            <Icon name="pencil" size={12} />
           </button>
           {canDelete && (
             <button
@@ -104,9 +101,7 @@ const TopicRow = memo(function TopicRow({
               title={locale === "zh" ? "删除" : "Delete"}
               className="flex size-5 items-center justify-center rounded-[4px] text-ink-3 hover:bg-hover-2 hover:text-ink"
             >
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
+              <Icon name="x" size={12} />
             </button>
           )}
         </div>

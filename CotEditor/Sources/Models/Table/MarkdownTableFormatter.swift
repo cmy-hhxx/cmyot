@@ -882,7 +882,7 @@ nonisolated enum MarkdownTableFormatter {
                 }).join('');
                 stage.innerHTML = `<div class="chart-pad"><div class="bar-list">${html}</div></div>`;
             } else if (mode === 'line') {
-                const w = 580, h = 220, padX = 44, padTop = 26, padBot = 32;
+                const w = 580, h = 224, padX = 48, padTop = 28, padBot = 34;
                 const plotW = w - padX * 2, plotH = h - padTop - padBot;
                 const pts = items.map((d, i) => {
                     const x = padX + (items.length <= 1 ? plotW / 2 : (i / (items.length - 1)) * plotW);
@@ -890,52 +890,56 @@ nonisolated enum MarkdownTableFormatter {
                     return { x, y, d };
                 });
                 const poly = pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-                const area = `${pts[0].x.toFixed(1)},${(padTop + plotH).toFixed(1)} ${poly} ${pts[pts.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`;
-                const grids = [0, 0.5, 1].map(f => {
-                    const gy = padTop + plotH * (1 - f);
-                    return `<line x1="${padX}" y1="${gy}" x2="${w - padX}" y2="${gy}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"/>`;
-                }).join('');
-                const nodes = pts.map(p => {
-                    const tip = esc(p.d.label + '：' + p.d.raw);
-                    return `<circle cx="${p.x}" cy="${p.y}" r="4.5" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2" style="cursor:pointer" data-tip="${tip}" onmousemove="showTip(event, this.dataset.tip)" onmouseleave="hideTip()"/>
-                        <text x="${p.x}" y="${h - 10}" text-anchor="middle" font-size="10.5" fill="var(--ink-2)">${esc(p.d.label.slice(0, 12))}</text>
-                        <text x="${p.x}" y="${p.y - 10}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ink)">${esc(p.d.raw)}</text>`;
+                const baselineY = (padTop + plotH).toFixed(1);
+                const gridLine = `<line x1="${padX}" y1="${baselineY}" x2="${w - padX}" y2="${baselineY}" stroke="var(--border)" stroke-width="1"/>`;
+                const labelStep = Math.max(1, Math.ceil(pts.length / 7));
+                const nodes = pts.map((p, idx) => {
+                    const tip = esc(p.d.label + ' · ' + p.d.raw);
+                    const showLabel = (idx % labelStep === 0) || idx === pts.length - 1;
+                    const xLabel = showLabel
+                        ? `<text x="${p.x}" y="${h - 10}" text-anchor="middle" font-size="11" fill="var(--ink-2)">${esc(p.d.label.slice(0, 10))}</text>`
+                        : '';
+                    const valLabel = showLabel
+                        ? `<text x="${p.x}" y="${p.y - 10}" text-anchor="middle" font-size="11" font-weight="600" style="font-variant-numeric:tabular-nums" fill="var(--ink)">${esc(p.d.raw)}</text>`
+                        : '';
+                    return `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--bg)" stroke="var(--accent)" stroke-width="2" style="cursor:pointer" data-tip="${tip}" onmousemove="showTip(event, this.dataset.tip)" onmouseleave="hideTip()"/>
+                        ${xLabel}${valLabel}`;
                 }).join('');
                 stage.innerHTML = `<div class="chart-pad"><svg width="100%" height="100%" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">
-                    <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01"/></linearGradient></defs>
-                    ${grids}
-                    <polygon points="${area}" fill="url(#ag)"/>
-                    <polyline fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${poly}"/>
+                    ${gridLine}
+                    <polyline fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${poly}"/>
                     ${nodes}
                 </svg></div>`;
             } else {
                 const total = Math.max(1e-6, items.reduce((s, d) => s + Math.max(0, d.val), 0));
                 let acc = 0;
-                const r = 68, cx = 104, cy = 104, circum = 2 * Math.PI * r;
+                const r = 72, cx = 104, cy = 104, circum = 2 * Math.PI * r;
                 const arcs = items.map((d, i) => {
                     const frac = Math.max(0, d.val) / total;
-                    const len = frac * circum;
+                    const len = Math.max(0, frac * circum - 1.5);
                     const offset = -acc * circum;
                     acc += frac;
                     const color = COLORS[i % COLORS.length];
-                    const tip = esc(d.label + '：' + d.raw + ' (' + (frac * 100).toFixed(1) + '%)');
-                    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="${color}" stroke-width="22"
+                    const tip = esc(d.label + ' · ' + d.raw + ' (' + (frac * 100).toFixed(1) + '%)');
+                    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="${color}" stroke-width="14"
                         stroke-dasharray="${len.toFixed(2)} ${circum.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"
                         transform="rotate(-90 ${cx} ${cy})"
                         data-tip="${tip}" onmousemove="showTip(event, this.dataset.tip)" onmouseleave="hideTip()"/>`;
                 }).join('');
+                const formattedTotal = Number.isInteger(total) ? total.toLocaleString() : total.toFixed(1);
                 const legend = items.map((d, i) => {
                     const pct = ((Math.max(0, d.val) / total) * 100).toFixed(1);
                     return `<div class="legend-row">
                         <span class="legend-dot" style="background:${COLORS[i % COLORS.length]}"></span>
                         <span class="legend-name" title="${esc(d.label)}">${esc(d.label)}</span>
-                        <span class="legend-val">${esc(d.raw)} · ${pct}%</span>
+                        <span class="legend-val" style="font-variant-numeric:tabular-nums">${esc(d.raw)} · ${pct}%</span>
                     </div>`;
                 }).join('');
                 stage.innerHTML = `<div class="chart-pad"><div class="donut-wrap">
                     <svg width="208" height="208" viewBox="0 0 208 208">
-                        <circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="var(--surface)" stroke-width="22"/>
+                        <circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="var(--surface)" stroke-width="14"/>
                         ${arcs}
+                        <text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="16" font-weight="600" style="font-variant-numeric:tabular-nums" fill="var(--ink)">${esc(formattedTotal)}</text>
                     </svg>
                     <div class="donut-legend">${legend}</div>
                 </div></div>`;

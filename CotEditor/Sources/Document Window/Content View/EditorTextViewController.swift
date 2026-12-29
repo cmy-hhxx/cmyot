@@ -355,12 +355,26 @@ final class EditorTextViewController: NSViewController, NSServicesMenuRequestor,
     
     func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
         
-        // add "Inspect Character" menu item if single character is selected
+        // Insert "Inspect Character" right after the primary edit/highlight group so Cut/Copy/Paste stay contiguous.
         if self.textView.selectsSingleCharacter == true {
-            menu.insertItem(.init(title: String(localized: "Inspect Character", table: "MainMenu"),
-                                  systemImage: "character.bubble",
-                                  action: #selector(showSelectionInfo)),
-                            at: 1)
+            let inspectItem = NSMenuItem(
+                title: String(localized: "Inspect Character", table: "MainMenu"),
+                systemImage: "character.bubble",
+                action: #selector(showSelectionInfo)
+            )
+            if let firstSep = menu.items.firstIndex(where: \.isSeparatorItem) {
+                var insertIndex = firstSep + 1
+                if insertIndex < menu.items.count, menu.items[insertIndex].view != nil {
+                    insertIndex += 1
+                    if insertIndex < menu.items.count, menu.items[insertIndex].isSeparatorItem {
+                        insertIndex += 1
+                    }
+                }
+                menu.insertItem(inspectItem, at: insertIndex)
+            } else {
+                menu.addItem(.separator())
+                menu.addItem(inspectItem)
+            }
         }
         
         return menu
