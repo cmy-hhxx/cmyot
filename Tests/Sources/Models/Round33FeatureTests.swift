@@ -1798,8 +1798,8 @@ struct Round33FeatureTests {
         let tempAnalytics = AnalyticsManager(database: tempDB)
         let organizer = ScheduledAIDocumentOrganizer(database: tempDB, analytics: tempAnalytics)
         
-        // 1. Default config: enabled at 03:00 AM
-        #expect(organizer.isEnabled == true)
+        // 1. Default config: background silent organizer is OFF by default; user must opt in explicitly
+        #expect(organizer.isEnabled == false)
         #expect(organizer.scheduledHour == 3)
         #expect(organizer.scheduledMinute == 0)
         #expect(organizer.formattedScheduledTime == "03:00")
@@ -1807,6 +1807,7 @@ struct Round33FeatureTests {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone.current
         let yesterdayHandled = "2026-11-23@03:00"
+        tempDB.set("1", forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeEnabled)
         tempDB.set(yesterdayHandled, forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeLastCycleKey)
         let freshOrganizer = ScheduledAIDocumentOrganizer(database: tempDB, analytics: tempAnalytics)
         

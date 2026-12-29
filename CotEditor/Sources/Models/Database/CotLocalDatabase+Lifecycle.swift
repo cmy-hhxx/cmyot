@@ -125,7 +125,10 @@ extension CotLocalDatabase {
         let cleanID = id.hasPrefix("doc:") ? String(id.dropFirst(4)) : id
         let prefixedID = "doc:\(cleanID)"
         
-        var setClauses: [String] = ["lifecycle_stage = ?"]
+        var setClauses: [String] = [
+            "lifecycle_stage = ?",
+            "is_pinned = CASE WHEN ? = 'canonical' THEN 1 WHEN ? = 'archived' THEN 0 ELSE is_pinned END",
+        ]
         if compactedIntoID != nil {
             setClauses.append("compacted_into_id = ?")
         }
@@ -151,7 +154,9 @@ extension CotLocalDatabase {
         if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
             var bindIndex: Int32 = 1
             sqlite3_bind_text(stmt, bindIndex, stage.rawValue, -1, self.transientDestructor)
-            bindIndex += 1
+            sqlite3_bind_text(stmt, bindIndex + 1, stage.rawValue, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, bindIndex + 2, stage.rawValue, -1, self.transientDestructor)
+            bindIndex += 3
             
             if let compactedIntoID {
                 if let value = compactedIntoID, !value.isEmpty {
@@ -283,7 +288,7 @@ extension CotLocalDatabase {
     }
     
     
-    /// Fetches archived source documents that were compacted into `canonicalID`.
+    /// Fetches archived source documents that were compacted into `canonicalID` directly via SQLite (never truncated by a memory cap).
     func provenanceSourceRecords(forCanonicalID canonicalID: String, derivedRefs: [DocumentProvenanceRef] = []) -> [StoredDocumentRecord] {
         var lookupIDs = Set<String>([canonicalID])
         let clean = canonicalID.hasPrefix("doc:") ? String(canonicalID.dropFirst(4)) : canonicalID
@@ -291,15 +296,32 @@ extension CotLocalDatabase {
         lookupIDs.insert("doc:\(clean)")
         let refSourceIDs = Set(derivedRefs.map(\.sourceID))
         
-        return self.archivedDocuments.filter { rec in
-            if let into = rec.compactedIntoID, lookupIDs.contains(into) {
-                return true
+        let sql = """
+        SELECT \(Self.documentSelectColumns)
+        FROM documents
+        WHERE deleted_at IS NULL AND lifecycle_stage = 'archived'
+        ORDER BY updated_at DESC;
+        """
+        var matched: [StoredDocumentRecord] = []
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let rec = Self.decodeStoredDocumentRow(stmt) else { continue }
+                if let into = rec.compactedIntoID, lookupIDs.contains(into) {
+                    matched.append(rec)
+                    continue
+                }
+                if refSourceIDs.contains(rec.id) {
+                    matched.append(rec)
+                    continue
+                }
+                let recClean = rec.id.hasPrefix("doc:") ? String(rec.id.dropFirst(4)) : rec.id
+                if refSourceIDs.contains(recClean) || refSourceIDs.contains("doc:\(recClean)") {
+                    matched.append(rec)
+                }
             }
-            if refSourceIDs.contains(rec.id) {
-                return true
-            }
-            let recClean = rec.id.hasPrefix("doc:") ? String(rec.id.dropFirst(4)) : rec.id
-            return refSourceIDs.contains(recClean) || refSourceIDs.contains("doc:\(recClean)")
         }
+        sqlite3_finalize(stmt)
+        return matched
     }
 }

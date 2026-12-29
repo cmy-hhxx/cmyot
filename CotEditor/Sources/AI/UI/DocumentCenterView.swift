@@ -1636,54 +1636,74 @@ nonisolated enum DocumentCenterAgentOrganizer {
         let content: String
     }
     
+    static let unclusteredTopicKey = "__unclustered__"
+    
     struct ManagedDocumentItem: Identifiable, Equatable {
         let id: String
         let dbRecordID: String?
         let title: String
+        let effectiveTitle: String
+        let promotedFromPlaceholderTitle: String?
         let filePath: String?
         let fileExists: Bool
+        let isMissingOnDisk: Bool
         let syntax: String
-        let content: String
+        let excerpt: String
         let updatedAt: Date
         let isOpenNow: Bool
         let isDirty: Bool
+        let isPinned: Bool
         let characterCount: Int
         let compactCharCount: String
         let relativeTimeText: String
         let groupName: String
-        let storedRecord: StoredDocumentRecord?
+        let topicCluster: String
         var isTrashed: Bool = false
         var lifecycleStage: DocumentLifecycleStage = .inbox
         var digestSummary: String = ""
         var provenanceRefs: [DocumentProvenanceRef] = []
         var compactedIntoID: String? = nil
         
-        var isCanonical: Bool { self.lifecycleStage == .canonical }
+        var isDiskFile: Bool {
+            guard let path = self.filePath else { return false }
+            return !path.isEmpty
+        }
+        
+        var effectiveTopic: String {
+            if !self.groupName.isEmpty, self.groupName != "未分组" {
+                return self.groupName
+            }
+            if !self.topicCluster.isEmpty, self.topicCluster != "未分组" {
+                return self.topicCluster
+            }
+            return ""
+        }
+        
+        var isCanonical: Bool { self.isPinned || self.lifecycleStage == .canonical }
         var isArchived: Bool { self.lifecycleStage == .archived }
-        var isInbox: Bool { self.lifecycleStage == .inbox && !self.isTrashed }
+        var isInbox: Bool { !self.isCanonical && !self.isArchived && !self.isTrashed }
         
         var focusSnippet: String {
             let trimmed = self.digestSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-            return DocumentCenterState.cleanExcerpt(from: self.content, maxLength: 112)
+            return trimmed.isEmpty ? self.excerpt : trimmed
         }
         
-        var previewText: String {
-            DocumentCenterState.buildPreviewText(from: self.content)
-        }
-
-        fileprivate var searchDocument: StarMapSearchEngine.SearchDocument {
-            StarMapSearchEngine.SearchDocument(title: self.title, category: self.groupName,
-                                               metadata: self.filePath ?? "", content: self.content)
+        /// Lazily fetches the single stored record on demand when opening a virtual note in the editor.
+        @MainActor var storedRecord: StoredDocumentRecord? {
+            CotLocalDatabase.shared.fetchDocumentRecord(id: self.dbRecordID ?? self.id, filePath: self.filePath)
         }
         
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.id == rhs.id
                 && lhs.title == rhs.title
+                && lhs.effectiveTitle == rhs.effectiveTitle
                 && lhs.isOpenNow == rhs.isOpenNow
                 && lhs.isDirty == rhs.isDirty
+                && lhs.isPinned == rhs.isPinned
+                && lhs.isMissingOnDisk == rhs.isMissingOnDisk
                 && lhs.characterCount == rhs.characterCount
                 && lhs.groupName == rhs.groupName
+                && lhs.topicCluster == rhs.topicCluster
                 && lhs.updatedAt == rhs.updatedAt
                 && lhs.isTrashed == rhs.isTrashed
                 && lhs.lifecycleStage == rhs.lifecycleStage
@@ -1706,10 +1726,41 @@ nonisolated enum DocumentCenterAgentOrganizer {
     var archivedItems: [ManagedDocumentItem] = []
     var trashedItems: [ManagedDocumentItem] = []
     var displayedItems: [ManagedDocumentItem] = []
+    var virtualizedRows: [VirtualizedDocumentRowModel] = []
     var groupSections: [DocumentGroupSection] = []
     var collapsedGroups: Set<String> = []
     var collapsedClusterIDs: Set<String> = []
     var defaultCollapseAll: Bool = true
+    
+    // Orthogonal Facets
+    var statusFacet: DocumentStatusFacet = .active {
+        didSet {
+            if oldValue != self.statusFacet {
+                self.syncLegacySidebarFilterFromFacets()
+                self.recomputeDisplayedItems()
+            }
+        }
+    }
+    var originFacet: DocumentOriginFacet = .all {
+        didSet {
+            if oldValue != self.originFacet {
+                self.recomputeDisplayedItems()
+            }
+        }
+    }
+    var selectedTopicFacet: String? = nil {
+        didSet {
+            if oldValue != self.selectedTopicFacet {
+                self.syncLegacySidebarFilterFromFacets()
+                self.recomputeDisplayedItems()
+            }
+        }
+    }
+    var topicFacetOptions: [TopicFacetOption] = []
+    var unclusteredCount: Int = 0
+    var pinnedCount: Int = 0
+    var pendingTriageCandidateCount: Int = 0
+    
     var timeHorizon: TimeHorizon = .all {
         didSet {
             if oldValue != self.timeHorizon {
@@ -1720,33 +1771,69 @@ nonisolated enum DocumentCenterAgentOrganizer {
     var relations: [StarMapRelationEdge] = []
     var searchHits: [StarMapSearchHit] = []
     var searchMatchesByID: [String: StarMapSearchEngine.MatchEvaluation] = [:]
+    var ftsHitsByID: [String: DocumentFTSSearchHit] = [:]
     var openCount: Int = 0
     var ungroupedCount: Int = 0
     var groupCounts: [String: Int] = [:]
-    var selectedID: String?
     
+    var selectedID: String? {
+        didSet {
+            if oldValue != self.selectedID {
+                self.loadSelectedDocumentBodyIfNeeded()
+            }
+        }
+    }
+    
+    // Lazy Single-Document Body & Persistent Revisions
+    var activeResolvedBody: ResolvedDocumentBody?
+    var activeRevisions: [DocumentRevisionRecord] = []
+    
+    // Mixed-Initiative Triage & Persistent Undo Batch
+    var pendingTriagePlan: TriagePlan?
+    var latestUndoBatch: DocumentRevisionBatchSummary?
+    var isUndoBannerVisible: Bool = false
+    
+    private var isSyncingFilter = false
     var sidebarFilter: SidebarFilter = .all {
         didSet {
-            if oldValue != self.sidebarFilter {
-                let isTrash = (self.sidebarFilter == .trash)
-                if self.showingTrash != isTrash {
-                    self.showingTrash = isTrash
-                }
-                self.recomputeDisplayedItems()
+            guard !self.isSyncingFilter, oldValue != self.sidebarFilter else { return }
+            self.isSyncingFilter = true
+            switch self.sidebarFilter {
+                case .all:
+                    self.statusFacet = .active
+                    self.selectedTopicFacet = nil
+                case .archived:
+                    self.statusFacet = .archived
+                    self.selectedTopicFacet = nil
+                case .openNow:
+                    self.statusFacet = .openNow
+                    self.selectedTopicFacet = nil
+                case .group(let name):
+                    self.statusFacet = .active
+                    self.selectedTopicFacet = name
+                case .ungrouped:
+                    self.statusFacet = .active
+                    self.selectedTopicFacet = Self.unclusteredTopicKey
+                case .trash:
+                    self.statusFacet = .trash
+                    self.selectedTopicFacet = nil
             }
+            let isTrash = (self.sidebarFilter == .trash)
+            if self.showingTrash != isTrash {
+                self.showingTrash = isTrash
+            }
+            self.isSyncingFilter = false
+            self.recomputeDisplayedItems()
         }
     }
     
     var showingTrash = false {
         didSet {
-            if oldValue != self.showingTrash {
-                if self.showingTrash && self.sidebarFilter != .trash {
-                    self.sidebarFilter = .trash
-                } else if !self.showingTrash && self.sidebarFilter == .trash {
-                    self.sidebarFilter = .all
-                }
-                self.selectedID = nil
-                self.recomputeDisplayedItems()
+            guard !self.isSyncingFilter, oldValue != self.showingTrash else { return }
+            if self.showingTrash && self.sidebarFilter != .trash {
+                self.sidebarFilter = .trash
+            } else if !self.showingTrash && self.sidebarFilter == .trash {
+                self.sidebarFilter = .all
             }
         }
     }
@@ -1757,35 +1844,19 @@ nonisolated enum DocumentCenterAgentOrganizer {
         set {
             if newValue != self.appliedSearchText {
                 self.appliedSearchText = newValue
-                self.recomputeDisplayedItems()
+                self.runSynchronousFTSSearch(for: newValue)
             }
         }
     }
     
-    // Agent Auto-Organize state
+    // Legacy properties retained for source compatibility
     struct OrganizeLogEntry: Identifiable, Sendable, Equatable {
-        enum Kind: Sendable, Equatable {
-            case deleted
-            case merged
-            case renamed
-            case groupSummary
-        }
+        enum Kind: Sendable, Equatable { case deleted, merged, renamed, groupSummary }
         let id = UUID()
         let kind: Kind
         let title: String
         let detail: String?
     }
-    
-    var isAgentOrganizing: Bool = false
-    var agentOrganizeProgressText: String = "一键整理中"
-    var agentOrganizeSummary: String?
-    var lastOrganizeMergeLogs: [String] = []
-    var lastOrganizeLogEntries: [OrganizeLogEntry] = []
-    var lastOrganizeUndoSnapshot: [OrganizeUndoEntry] = []
-    var lastOrganizeCreatedGroups: [String] = []
-    var lastOrganizeRemovedGroups: [String] = []
-    
-    // Plan-Before-Apply Compaction state
     var pendingCompactionPlan: CompactionPlan?
     var isBuildingCompactionPlan: Bool = false
     var compactionProgressText: String = ""
@@ -1794,7 +1865,10 @@ nonisolated enum DocumentCenterAgentOrganizer {
     var autoTriggerCompactionToken: Int = 0
     
     private var liveDocsByID: [String: Document] = [:]
-    @ObservationIgnored private var cachedRelationsCorpus: [StarMapRelationEngine.CorpusDocument] = []
+    private var projectionsByCanonicalID: [String: DocumentMetadataProjection] = [:]
+    private var projectionsByRecordID: [String: DocumentMetadataProjection] = [:]
+    private var allItemsByID: [String: ManagedDocumentItem] = [:]
+    private var usesStrictExplicitGroupFilter = false
     @ObservationIgnored private var initializedClusterIDs: Set<String> = []
     @ObservationIgnored private var displayRevision = 0
     
@@ -1894,222 +1968,293 @@ nonisolated enum DocumentCenterAgentOrganizer {
         self.liveDocsByID[id]
     }
     
+    func item(forID id: String) -> ManagedDocumentItem? {
+        self.allItemsByID[id]
+    }
+    
+    func selectDocument(id: String?) {
+        if self.selectedID != id {
+            self.selectedID = id
+        } else {
+            self.loadSelectedDocumentBodyIfNeeded()
+        }
+    }
+    
+    func selectStatusFacet(_ facet: DocumentStatusFacet) {
+        self.usesStrictExplicitGroupFilter = false
+        self.statusFacet = facet
+    }
+    
+    func selectTopicFacet(_ topic: String?) {
+        self.usesStrictExplicitGroupFilter = false
+        self.selectedTopicFacet = topic
+    }
+    
+    func resetFacets() {
+        self.usesStrictExplicitGroupFilter = false
+        self.originFacet = .all
+        self.selectedTopicFacet = nil
+        if !self.appliedSearchText.isEmpty {
+            self.searchText = ""
+        }
+    }
+    
+    private func syncLegacySidebarFilterFromFacets() {
+        guard !self.isSyncingFilter else { return }
+        self.isSyncingFilter = true
+        defer { self.isSyncingFilter = false }
+        switch self.statusFacet {
+            case .trash:
+                self.sidebarFilter = .trash
+                self.showingTrash = true
+            case .archived:
+                self.sidebarFilter = .archived
+                self.showingTrash = false
+            case .openNow:
+                self.sidebarFilter = .openNow
+                self.showingTrash = false
+            case .active, .pinned:
+                self.showingTrash = false
+                if let topic = self.selectedTopicFacet {
+                    self.sidebarFilter = (topic == Self.unclusteredTopicKey) ? .ungrouped : .group(topic)
+                } else {
+                    self.sidebarFilter = .all
+                }
+        }
+    }
+    
+    
+    // MARK: Fast Covering-Index Refresh (Zero 700-Doc Content Copies, Zero O(N^2) Relation Scan)
     
     func refresh() {
-        
         let now = Date()
-        let orderedOpenDocs = Self.collectOpenDocuments()
-        var dbByCanonicalKey: [String: StoredDocumentRecord] = [:]
-        for record in CotLocalDatabase.shared.documents {
-            let key = Self.canonicalKey(filePath: record.filePath, rawID: record.id)
-            if dbByCanonicalKey[key] == nil {
-                dbByCanonicalKey[key] = record
-            }
-        }
-        var archivedByCanonicalKey: [String: StoredDocumentRecord] = [:]
-        for record in CotLocalDatabase.shared.archivedDocuments {
-            let key = Self.canonicalKey(filePath: record.filePath, rawID: record.id)
-            if archivedByCanonicalKey[key] == nil {
-                archivedByCanonicalKey[key] = record
-            }
-        }
+        let db = CotLocalDatabase.shared
+        let allProjections = db.fetchAllDocumentProjections()
+        let knownGroups = db.documentGroups
         
-        let trashedKeys = Set(
-            CotLocalDatabase.shared.trashedDocuments.map {
-                Self.canonicalKey(filePath: $0.filePath, rawID: $0.id)
+        var activeProjByKey: [String: DocumentMetadataProjection] = [:]
+        var archivedProjs: [DocumentMetadataProjection] = []
+        var trashedProjs: [DocumentMetadataProjection] = []
+        var trashedKeys = Set<String>()
+        var projByRecordID: [String: DocumentMetadataProjection] = [:]
+        var projByCanonID: [String: DocumentMetadataProjection] = [:]
+        
+        for proj in allProjections {
+            projByRecordID[proj.id] = proj
+            let key = Self.canonicalKey(filePath: proj.filePath, rawID: proj.id)
+            if proj.isTrashed {
+                trashedKeys.insert(key)
+                trashedProjs.append(proj)
+            } else if proj.isArchived {
+                projByCanonID[key] = proj
+                archivedProjs.append(proj)
+            } else if activeProjByKey[key] == nil {
+                activeProjByKey[key] = proj
+                projByCanonID[key] = proj
             }
-        )
+        }
         
         var liveByKey: [String: Document] = [:]
-        var merged: [ManagedDocumentItem] = []
+        var activeItems: [ManagedDocumentItem] = []
         var usedKeys = Set<String>()
         var openTotal = 0
+        var pinnedTotal = 0
         var ungroupedTotal = 0
         var countsByGroup: [String: Int] = [:]
+        var lookupByID: [String: ManagedDocumentItem] = [:]
         
-        for doc in orderedOpenDocs {
-            guard !doc.databaseDocumentID.hasPrefix("weekly:") else { continue }
-            let filePath = doc.fileURL?.standardizedFileURL.path(percentEncoded: false)
-            let content = doc.textStorage.string
-            let dirty = doc.hasUncommittedChanges || doc.isDocumentEdited
-            
-            if filePath == nil, !doc.isExplicitlyNamed, content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !dirty {
-                continue
-            }
-            
-            let key = Self.canonicalKey(filePath: filePath, rawID: doc.databaseDocumentID)
-            guard !trashedKeys.contains(key) else { continue }
-            liveByKey[key] = doc
-            if archivedByCanonicalKey[key] != nil, !dirty {
-                continue
-            }
-            guard usedKeys.insert(key).inserted else { continue }
+        for doc in Self.collectOpenDocuments() where !doc.databaseDocumentID.hasPrefix("weekly:") {
+            guard let liveEntry = Self.makeLiveOpenEntry(
+                doc: doc,
+                now: now,
+                knownGroups: knownGroups,
+                trashedKeys: trashedKeys,
+                activeProjByKey: activeProjByKey,
+                projByCanonID: projByCanonID
+            ) else { continue }
+            liveByKey[liveEntry.key] = doc
+            if liveEntry.isArchivedClean { continue }
+            guard usedKeys.insert(liveEntry.key).inserted else { continue }
             
             openTotal += 1
-            let dbMatch = dbByCanonicalKey[key]
-            let modifiedDate = max(
-                doc.lastManualSaveDate ?? .distantPast,
-                doc.fileModificationDate ?? .distantPast,
-                dbMatch?.updatedAt ?? now
-            )
-            let fallbackID = filePath ?? (doc.databaseDocumentID.hasPrefix("doc:") ? doc.databaseDocumentID : "doc:\(doc.databaseDocumentID)")
-            let groupName = dbMatch?.groupName ?? ""
-            if groupName.isEmpty {
+            if liveEntry.projection.groupName.isEmpty {
                 ungroupedTotal += 1
             } else {
-                countsByGroup[groupName, default: 0] += 1
+                countsByGroup[liveEntry.projection.groupName, default: 0] += 1
             }
-            let charCount = content.count
-            let stage = dbMatch?.lifecycleStage ?? .inbox
-            
-            merged.append(ManagedDocumentItem(
-                id: key,
-                dbRecordID: dbMatch?.id ?? fallbackID,
-                title: doc.displayName,
-                filePath: filePath,
-                fileExists: filePath != nil,
-                syntax: doc.syntaxName,
-                content: content,
-                updatedAt: modifiedDate,
-                isOpenNow: true,
-                isDirty: dirty,
-                characterCount: charCount,
-                compactCharCount: Self.compactChars(charCount),
-                relativeTimeText: Self.relativeTime(modifiedDate, now: now),
-                groupName: groupName,
-                storedRecord: dbMatch ?? StoredDocumentRecord(
-                    id: fallbackID,
-                    title: doc.displayName,
-                    filePath: filePath,
-                    syntax: doc.syntaxName,
-                    content: content,
-                    highlightsJSON: "[]",
-                    updatedAt: modifiedDate,
-                    groupName: groupName,
-                    lifecycleStage: stage
-                ),
-                lifecycleStage: stage,
-                digestSummary: dbMatch?.digestSummary ?? "",
-                provenanceRefs: dbMatch?.provenanceRefs ?? [],
-                compactedIntoID: dbMatch?.compactedIntoID
-            ))
+            if liveEntry.projection.isPinned { pinnedTotal += 1 }
+            projByRecordID[liveEntry.projection.id] = liveEntry.projection
+            projByCanonID[liveEntry.key] = liveEntry.projection
+            activeItems.append(liveEntry.item)
+            lookupByID[liveEntry.key] = liveEntry.item
         }
         
-        for record in CotLocalDatabase.shared.documents where !record.id.hasPrefix("weekly:") {
-            let key = Self.canonicalKey(filePath: record.filePath, rawID: record.id)
+        for proj in allProjections where !proj.isTrashed && !proj.isArchived {
+            let key = Self.canonicalKey(filePath: proj.filePath, rawID: proj.id)
             guard usedKeys.insert(key).inserted else { continue }
-            
-            if record.groupName.isEmpty {
-                ungroupedTotal += 1
-            } else {
-                countsByGroup[record.groupName, default: 0] += 1
-            }
-            let charCount = record.content.count
-            merged.append(ManagedDocumentItem(
-                id: key,
-                dbRecordID: record.id,
-                title: record.title,
-                filePath: record.filePath,
-                fileExists: record.filePath != nil,
-                syntax: record.syntax,
-                content: record.content,
-                updatedAt: record.updatedAt,
-                isOpenNow: false,
-                isDirty: false,
-                characterCount: charCount,
-                compactCharCount: Self.compactChars(charCount),
-                relativeTimeText: Self.relativeTime(record.updatedAt, now: now),
-                groupName: record.groupName,
-                storedRecord: record,
-                lifecycleStage: record.lifecycleStage,
-                digestSummary: record.digestSummary,
-                provenanceRefs: record.provenanceRefs,
-                compactedIntoID: record.compactedIntoID
-            ))
+            if proj.groupName.isEmpty { ungroupedTotal += 1 } else { countsByGroup[proj.groupName, default: 0] += 1 }
+            if proj.isPinned { pinnedTotal += 1 }
+            let item = Self.makeManagedItem(key: key, projection: proj, isOpenNow: false, isDirty: false, now: now)
+            activeItems.append(item)
+            lookupByID[key] = item
         }
+        
+        let mappedArchived: [ManagedDocumentItem] = archivedProjs
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .map { proj in
+                let key = Self.canonicalKey(filePath: proj.filePath, rawID: proj.id)
+                let item = Self.makeManagedItem(key: key, projection: proj, isOpenNow: liveByKey[key] != nil, isDirty: false, now: now)
+                lookupByID[key] = item
+                return item
+            }
+        
+        let mappedTrash: [ManagedDocumentItem] = trashedProjs
+            .sorted { ($0.deletedAt ?? $0.updatedAt) > ($1.deletedAt ?? $1.updatedAt) }
+            .map { proj in
+                let key = Self.canonicalKey(filePath: proj.filePath, rawID: proj.id)
+                let item = Self.makeManagedItem(key: key, projection: proj, isOpenNow: false, isDirty: false, now: now)
+                lookupByID[key] = item
+                return item
+            }
         
         self.liveDocsByID = liveByKey
-        self.items = merged
-        self.canonicalItems = merged
-            .filter { $0.lifecycleStage == .canonical }
-            .sorted { $0.updatedAt > $1.updatedAt }
-        self.inboxItems = merged
-            .filter { $0.lifecycleStage != .canonical }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        self.projectionsByRecordID = projByRecordID
+        self.projectionsByCanonicalID = projByCanonID
+        self.allItemsByID = lookupByID
+        self.items = activeItems
+        self.canonicalItems = activeItems.filter(\.isCanonical).sorted { $0.updatedAt > $1.updatedAt }
+        self.inboxItems = activeItems.filter { !$0.isCanonical }.sorted { $0.updatedAt > $1.updatedAt }
+        self.archivedItems = mappedArchived
+        self.trashedItems = mappedTrash
         self.openCount = openTotal
+        self.pinnedCount = pinnedTotal
         self.ungroupedCount = ungroupedTotal
         self.groupCounts = countsByGroup
-        self.archivedItems = CotLocalDatabase.shared.archivedDocuments
-            .filter { !$0.id.hasPrefix("weekly:") }
-            .map { record in
-                let key = Self.canonicalKey(filePath: record.filePath, rawID: record.id)
-                let liveDoc = liveByKey[key]
-                let content = liveDoc?.textStorage.string ?? record.content
-                let charCount = content.count
-                return ManagedDocumentItem(
-                    id: key,
-                    dbRecordID: record.id,
-                    title: liveDoc?.displayName ?? record.title,
-                    filePath: record.filePath,
-                    fileExists: record.filePath != nil,
-                    syntax: record.syntax,
-                    content: content,
-                    updatedAt: record.updatedAt,
-                    isOpenNow: liveDoc != nil,
-                    isDirty: false,
-                    characterCount: charCount,
-                    compactCharCount: Self.compactChars(charCount),
-                    relativeTimeText: Self.relativeTime(record.updatedAt, now: now),
-                    groupName: record.groupName,
-                    storedRecord: record,
-                    isTrashed: false,
-                    lifecycleStage: .archived,
-                    digestSummary: record.digestSummary,
-                    provenanceRefs: record.provenanceRefs,
-                    compactedIntoID: record.compactedIntoID
-                )
-            }
-        self.trashedItems = CotLocalDatabase.shared.trashedDocuments.map { record in
-            let charCount = record.content.count
-            return ManagedDocumentItem(
-                id: Self.canonicalKey(filePath: record.filePath, rawID: record.id),
-                dbRecordID: record.id,
-                title: record.title,
-                filePath: record.filePath,
-                fileExists: record.filePath != nil,
-                syntax: record.syntax,
-                content: record.content,
-                updatedAt: record.updatedAt,
-                isOpenNow: false,
-                isDirty: false,
-                characterCount: charCount,
-                compactCharCount: Self.compactChars(charCount),
-                relativeTimeText: Self.relativeTime(record.updatedAt, now: now),
-                groupName: record.groupName,
-                storedRecord: record,
-                isTrashed: true,
-                lifecycleStage: record.lifecycleStage,
-                digestSummary: record.digestSummary,
-                provenanceRefs: record.provenanceRefs,
-                compactedIntoID: record.compactedIntoID
-            )
-        }
+        self.latestUndoBatch = db.latestRevisionBatchSummary()
+        self.pendingTriageCandidateCount = Self.estimateTriageCandidateCount(in: activeItems)
         
-        let corpus = merged.prefix(StarMapRelationEngine.corpusLimit).map { item in
-            StarMapRelationEngine.CorpusDocument(
-                id: item.id,
-                title: item.title,
-                group: item.groupName,
-                folderPath: item.filePath.map { URL(filePath: $0).deletingLastPathComponent().path(percentEncoded: false) },
-                content: item.content,
-                sortTimestamp: item.updatedAt.timeIntervalSince1970
-            )
+        if !self.appliedSearchText.isEmpty {
+            self.runSynchronousFTSSearch(for: self.appliedSearchText)
+        } else {
+            self.ftsHitsByID = [:]
+            self.recomputeDisplayedItems()
         }
-        if corpus != self.cachedRelationsCorpus {
-            self.relations = StarMapRelationEngine.buildRelations(for: corpus)
-            self.cachedRelationsCorpus = corpus
+        self.loadSelectedDocumentBodyIfNeeded()
+    }
+    
+    
+    private static func makeLiveOpenEntry(
+        doc: Document,
+        now: Date,
+        knownGroups: [String],
+        trashedKeys: Set<String>,
+        activeProjByKey: [String: DocumentMetadataProjection],
+        projByCanonID: [String: DocumentMetadataProjection]
+    ) -> (key: String, projection: DocumentMetadataProjection, item: ManagedDocumentItem, isArchivedClean: Bool)? {
+        let filePath = doc.fileURL?.standardizedFileURL.path(percentEncoded: false)
+        let dirty = doc.hasUncommittedChanges || doc.isDocumentEdited
+        let liveString = doc.textStorage.string
+        if filePath == nil, !doc.isExplicitlyNamed, liveString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !dirty {
+            return nil
         }
-        self.recomputeDisplayedItems()
+        let key = Self.canonicalKey(filePath: filePath, rawID: doc.databaseDocumentID)
+        guard !trashedKeys.contains(key) else { return nil }
+        let archivedClean = (projByCanonID[key]?.isArchived == true && !dirty)
+        
+        let dbProj = activeProjByKey[key]
+        let modifiedDate = max(
+            doc.lastManualSaveDate ?? .distantPast,
+            doc.fileModificationDate ?? .distantPast,
+            dbProj?.updatedAt ?? now
+        )
+        let fallbackID = filePath ?? (doc.databaseDocumentID.hasPrefix("doc:") ? doc.databaseDocumentID : "doc:\(doc.databaseDocumentID)")
+        let groupName = dbProj?.groupName ?? ""
+        let meta = IncrementalTopicClusterer.computeMeta(
+            title: doc.displayName,
+            filePath: filePath,
+            syntax: doc.syntaxName,
+            explicitGroup: groupName,
+            content: liveString,
+            knownClusters: knownGroups
+        )
+        let isPinned = dbProj?.isPinned ?? false
+        let synthesizedProj = DocumentMetadataProjection(
+            id: dbProj?.id ?? fallbackID,
+            rawTitle: doc.displayName,
+            displayTitle: meta.displayTitle,
+            filePath: filePath,
+            syntax: doc.syntaxName,
+            charCount: meta.charCount,
+            updatedAt: modifiedDate,
+            deletedAt: nil,
+            lifecycleStage: dbProj?.lifecycleStage ?? (isPinned ? .canonical : .inbox),
+            isPinned: isPinned,
+            topicCluster: meta.topicCluster,
+            groupName: groupName,
+            excerpt: meta.excerpt,
+            digestSummary: dbProj?.digestSummary ?? "",
+            compactedIntoID: dbProj?.compactedIntoID,
+            derivedFromJSON: dbProj?.derivedFromJSON ?? "[]",
+            diskMtime: dbProj?.diskMtime
+        )
+        let item = Self.makeManagedItem(
+            key: key,
+            projection: synthesizedProj,
+            isOpenNow: true,
+            isDirty: dirty,
+            now: now
+        )
+        return (key, synthesizedProj, item, archivedClean)
+    }
+    
+    
+    private static func makeManagedItem(
+        key: String,
+        projection: DocumentMetadataProjection,
+        isOpenNow: Bool,
+        isDirty: Bool,
+        now: Date
+    ) -> ManagedDocumentItem {
+        let hasPath = projection.isDiskFile
+        return ManagedDocumentItem(
+            id: key,
+            dbRecordID: projection.id,
+            title: projection.rawTitle,
+            effectiveTitle: projection.effectiveTitle,
+            promotedFromPlaceholderTitle: projection.promotedFromPlaceholderTitle,
+            filePath: projection.filePath,
+            fileExists: hasPath,
+            isMissingOnDisk: false,
+            syntax: projection.syntax,
+            excerpt: projection.excerpt,
+            updatedAt: projection.updatedAt,
+            isOpenNow: isOpenNow,
+            isDirty: isDirty,
+            isPinned: projection.isPinned,
+            characterCount: projection.charCount,
+            compactCharCount: Self.compactChars(projection.charCount),
+            relativeTimeText: Self.relativeTime(projection.updatedAt, now: now),
+            groupName: projection.groupName,
+            topicCluster: projection.topicCluster,
+            isTrashed: projection.isTrashed,
+            lifecycleStage: projection.lifecycleStage,
+            digestSummary: projection.digestSummary,
+            provenanceRefs: projection.provenanceRefs,
+            compactedIntoID: projection.compactedIntoID
+        )
+    }
+    
+    
+    private static func estimateTriageCandidateCount(in activeItems: [ManagedDocumentItem]) -> Int {
+        var count = 0
+        for item in activeItems where !item.isDiskFile {
+            if item.promotedFromPlaceholderTitle != nil || item.characterCount <= 12 && !item.isPinned {
+                count += 1
+            } else if item.groupName.isEmpty && !item.topicCluster.isEmpty && item.topicCluster != "日常随记" {
+                count += 1
+            }
+        }
+        return count
     }
     
     
@@ -2264,72 +2409,251 @@ nonisolated enum DocumentCenterAgentOrganizer {
     }
     
     
+    // MARK: SQLite FTS5 Search, Faceted Filtering & Lazy Single-Document Body Loading
+    
     func applySearch(_ query: String) async -> Bool {
         guard !Task.isCancelled else { return false }
-        let previousQuery = self.searchText
-        guard query != previousQuery else { return true }
-        let terms = StarMapSearchEngine.parseTerms(query)
-        if terms.isEmpty {
-            self.searchText = query
-            return true
-        }
-
-        while !Task.isCancelled && self.searchText == previousQuery {
-            let revision = self.displayRevision
-            let scope = self.searchCorpusScope()
-            let evaluations = await StarMapSearchEngine.evaluateCorpus(scope.map(\.searchDocument), terms: terms)
-            guard let evaluations, !Task.isCancelled, self.searchText == previousQuery else { return false }
-            guard revision == self.displayRevision else { continue }
-            self.appliedSearchText = query
-            self.recomputeDisplayedItems(search: (scope, evaluations))
-            return true
-        }
-        return false
+        if query == self.appliedSearchText { return true }
+        self.appliedSearchText = query
+        self.runSynchronousFTSSearch(for: query)
+        return true
     }
     
     
-    /// Builds `CompactionDoc` snapshots split cleanly into Controlled Vocabulary (`canonical`) and Triage (`inbox`).
-    func compactionDocs() -> (canonical: [CompactionDoc], inbox: [CompactionDoc]) {
-        func mapItem(_ item: ManagedDocumentItem) -> CompactionDoc {
-            CompactionDoc(
-                id: item.id,
-                dbRecordID: item.dbRecordID ?? item.id,
-                title: item.title,
-                filePath: item.filePath,
-                syntax: item.syntax,
-                content: item.content,
-                updatedAt: item.updatedAt,
-                stage: item.lifecycleStage,
-                digestSummary: item.digestSummary,
-                existingProvenance: item.provenanceRefs,
-                isOpenNow: item.isOpenNow,
-                isUntitled: DocumentCenterAgentOrganizer.isGenericUntitled(item.title, hasFilePath: item.filePath != nil)
+    private func runSynchronousFTSSearch(for rawQuery: String) {
+        let terms = StarMapSearchEngine.parseTerms(rawQuery)
+        guard !terms.isEmpty else {
+            self.ftsHitsByID = [:]
+            self.recomputeDisplayedItems()
+            return
+        }
+        
+        let rawDBHits = CotLocalDatabase.shared.searchDocumentsFTS(query: rawQuery, limit: 800)
+        var canonicalHits: [String: DocumentFTSSearchHit] = [:]
+        for (docID, hit) in rawDBHits {
+            let filePath = self.projectionsByRecordID[docID]?.filePath
+            let canonical = Self.canonicalKey(filePath: filePath, rawID: docID)
+            if let existing = canonicalHits[canonical] {
+                if hit.score > existing.score { canonicalHits[canonical] = hit }
+            } else {
+                canonicalHits[canonical] = DocumentFTSSearchHit(
+                    id: canonical,
+                    score: hit.score,
+                    totalHits: hit.totalHits,
+                    snippet: hit.snippet
+                )
+            }
+        }
+        
+        // Merge live unsaved dirty buffers so un-debounced keystrokes are immediately searchable
+        for (canonID, liveDoc) in self.liveDocsByID {
+            let eval = StarMapSearchEngine.evaluate(
+                queryTerms: terms,
+                title: liveDoc.displayName,
+                category: self.allItemsByID[canonID]?.effectiveTopic ?? "",
+                secondaryMeta: liveDoc.fileURL?.path(percentEncoded: false) ?? "",
+                content: liveDoc.textStorage.string
             )
+            if eval.isMatch {
+                let mergedScore = max(canonicalHits[canonID]?.score ?? 0, eval.score)
+                canonicalHits[canonID] = DocumentFTSSearchHit(
+                    id: canonID,
+                    score: mergedScore,
+                    totalHits: max(1, eval.totalHits),
+                    snippet: eval.snippet ?? canonicalHits[canonID]?.snippet
+                )
+            }
         }
-        return (self.canonicalItems.map(mapItem), self.inboxItems.map(mapItem))
+        
+        self.ftsHitsByID = canonicalHits
+        self.recomputeDisplayedItems()
     }
     
     
-    /// Looks up archived provenance source items that were compacted into `canonicalItem`.
+    func resolvedSelectedItem() -> ManagedDocumentItem? {
+        if let id = self.selectedID, let found = self.displayedItems.first(where: { $0.id == id }) {
+            return found
+        }
+        return self.displayedItems.first
+    }
+    
+    
+    /// Lazily resolves ONLY the single selected document's body + disk `mtime` status + revision log.
+    func loadSelectedDocumentBodyIfNeeded() {
+        guard let active = self.resolvedSelectedItem() else {
+            self.activeResolvedBody = nil
+            self.activeRevisions = []
+            return
+        }
+        let db = CotLocalDatabase.shared
+        let liveText = self.liveDocsByID[active.id]?.textStorage.string
+        if let proj = self.projectionsByCanonicalID[active.id] {
+            let resolved = db.resolveDocumentBody(for: proj, liveOpenContent: liveText)
+            self.activeResolvedBody = resolved
+            self.activeRevisions = db.fetchRevisions(forDocID: proj.id)
+        } else if let liveText {
+            self.activeResolvedBody = ResolvedDocumentBody(
+                docID: active.id,
+                content: liveText,
+                syncState: .liveOpenBuffer,
+                updatedAt: active.updatedAt
+            )
+            self.activeRevisions = []
+        } else {
+            let fallback = db.fetchDocumentBodyOnly(id: active.dbRecordID ?? active.id, filePath: active.filePath) ?? ""
+            self.activeResolvedBody = ResolvedDocumentBody(
+                docID: active.id,
+                content: fallback,
+                syncState: active.isDiskFile ? .inSync : .scratchpad,
+                updatedAt: active.updatedAt
+            )
+            self.activeRevisions = db.fetchRevisions(forDocID: active.dbRecordID ?? active.id)
+        }
+    }
+    
+    
+    /// Jumps across active/archived facets to inspect a transcluded or provenance source document.
+    @discardableResult
+    func focusDocumentAcrossFacets(targetRawOrCanonicalID rawID: String) -> Bool {
+        let clean = rawID.hasPrefix("doc:") ? String(rawID.dropFirst(4)) : rawID
+        let candidates = Set([rawID, clean, "doc:\(clean)"])
+        
+        let allItems = self.items + self.archivedItems
+        guard let hit = allItems.first(where: { item in
+            candidates.contains(item.id) || (item.dbRecordID.map { candidates.contains($0) } ?? false)
+        }) else {
+            return false
+        }
+        
+        self.originFacet = .all
+        self.selectedTopicFacet = nil
+        if !self.appliedSearchText.isEmpty {
+            self.appliedSearchText = ""
+            self.ftsHitsByID = [:]
+        }
+        self.statusFacet = hit.isArchived ? .archived : .active
+        self.recomputeDisplayedItems()
+        self.selectDocument(id: hit.id)
+        return true
+    }
+    
+    
+    // MARK: Instant Local Triage & Persistent SQLite Undo
+    
+    func buildInstantTriagePlan() -> TriagePlan {
+        let db = CotLocalDatabase.shared
+        let activeProjs = self.items.compactMap { self.projectionsByCanonicalID[$0.id] }
+        return DocumentTriageEngine.buildInstantLocalPlan(
+            projections: activeProjs,
+            knownGroups: db.documentGroups,
+            bodyLoader: { proj in
+                let canon = Self.canonicalKey(filePath: proj.filePath, rawID: proj.id)
+                if let live = self.liveDocsByID[canon] {
+                    return live.textStorage.string
+                }
+                return db.fetchDocumentBodyOnly(id: proj.id, filePath: proj.filePath) ?? ""
+            }
+        )
+    }
+    
+    
+    func mergeAIPolishedProposals(_ polished: [(id: String, title: String?, digest: String?)]) {
+        guard var plan = self.pendingTriagePlan else { return }
+        let byID = Dictionary(uniqueKeysWithValues: polished.map { ($0.id, $0) })
+        for idx in plan.proposals.indices {
+            let prop = plan.proposals[idx]
+            guard let update = byID[prop.id] else { continue }
+            if let newTitle = update.title, !newTitle.isEmpty {
+                plan.proposals[idx].proposedTitle = newTitle
+            }
+            if let newDigest = update.digest, !newDigest.isEmpty {
+                plan.proposals[idx].digestSummary = newDigest
+            }
+            plan.proposals[idx].isAIPolished = true
+        }
+        self.pendingTriagePlan = plan
+    }
+    
+    
+    func applyPendingTriagePlan(
+        closeTrashedUntitledTab: (String) -> Void
+    ) -> DocumentTriageEngine.ApplyOutcome? {
+        guard let plan = self.pendingTriagePlan else { return nil }
+        let outcome = DocumentTriageEngine.applyPlan(
+            plan,
+            database: CotLocalDatabase.shared,
+            projectionsByID: self.projectionsByRecordID,
+            liveDocLookup: { self.liveDocsByID[$0] },
+            closeTrashedUntitledTab: closeTrashedUntitledTab
+        )
+        self.pendingTriagePlan = nil
+        if outcome != nil {
+            self.isUndoBannerVisible = true
+            self.refresh()
+        }
+        return outcome
+    }
+    
+    
+    @discardableResult
+    func rollbackLatestBatch() -> Bool {
+        guard let batch = self.latestUndoBatch else { return false }
+        let ok = CotLocalDatabase.shared.rollbackRevisionBatch(batchID: batch.batchID) { entry in
+            self.restoreLiveOpenDocumentIfUntitled(entry)
+        }
+        if ok {
+            self.isUndoBannerVisible = false
+            self.refresh()
+        }
+        return ok
+    }
+    
+    
+    func restoreSingleRevision(_ revision: DocumentRevisionRecord) {
+        CotLocalDatabase.shared.restoreSingleRevisionRecord(revision) { entry in
+            self.restoreLiveOpenDocumentIfUntitled(entry)
+        }
+        self.refresh()
+    }
+    
+    
+    private func restoreLiveOpenDocumentIfUntitled(_ entry: DocumentRevisionRecord) {
+        let canon = Self.canonicalKey(filePath: entry.filePath, rawID: entry.docID)
+        guard let liveDoc = self.liveDocsByID[canon], liveDoc.fileURL == nil else { return }
+        if liveDoc.textStorage.string != entry.previousContent {
+            liveDoc.textStorage.replaceCharacters(
+                in: NSRange(location: 0, length: liveDoc.textStorage.length),
+                with: entry.previousContent
+            )
+            liveDoc.updateChangeCount(.changeCleared)
+        }
+        if liveDoc.displayName != entry.previousTitle {
+            liveDoc.displayName = entry.previousTitle
+        }
+    }
+    
+    
+    /// Looks up provenance or transcluded source items referenced by `canonicalItem`.
     func provenanceSources(for canonicalItem: ManagedDocumentItem) -> [ManagedDocumentItem] {
         let canonicalID = canonicalItem.dbRecordID ?? canonicalItem.id
         let cleanID = canonicalID.hasPrefix("doc:") ? String(canonicalID.dropFirst(4)) : canonicalID
         let matchTargets = Set([canonicalID, cleanID, "doc:\(cleanID)"])
         let refSourceIDs = Set(canonicalItem.provenanceRefs.map(\.sourceID))
         
-        return self.archivedItems.filter { arch in
-            if let into = arch.compactedIntoID, matchTargets.contains(into) {
+        let pool = self.items + self.archivedItems
+        return pool.filter { cand in
+            guard cand.id != canonicalItem.id else { return false }
+            if let into = cand.compactedIntoID, matchTargets.contains(into) {
                 return true
             }
-            if let dbID = arch.dbRecordID, refSourceIDs.contains(dbID) {
+            if let dbID = cand.dbRecordID, refSourceIDs.contains(dbID) {
                 return true
             }
-            return refSourceIDs.contains(arch.id)
+            return refSourceIDs.contains(cand.id)
         }
     }
     
     
-    /// Resolves the title of the canonical document that absorbed an archived item, if any.
     func canonicalTitle(forCompactedIntoID targetID: String?) -> String? {
         guard let targetID, !targetID.isEmpty else { return nil }
         let clean = targetID.hasPrefix("doc:") ? String(targetID.dropFirst(4)) : targetID
@@ -2337,127 +2661,190 @@ nonisolated enum DocumentCenterAgentOrganizer {
         return self.items.first(where: { item in
             if let dbID = item.dbRecordID, targets.contains(dbID) { return true }
             return targets.contains(item.id)
-        })?.title
+        })?.effectiveTitle
     }
     
     
-    private func searchCorpusScope() -> [ManagedDocumentItem] {
-        if self.showingTrash || self.sidebarFilter == .trash {
-            return self.trashedItems
-        }
-        if self.sidebarFilter == .archived {
-            return self.archivedItems
-        }
-        // Searching from the active Working Set also surfaces Cold Archive matches so history is never lost.
-        return self.scopedDocuments() + self.archivedItems
-    }
-
-
-    private func recomputeDisplayedItems(
-        search: (scope: [ManagedDocumentItem], evaluations: [StarMapSearchEngine.MatchEvaluation])? = nil
-    ) {
+    private func recomputeDisplayedItems() {
         self.displayRevision &+= 1
+        let now = Date()
+        let isSearching = !StarMapSearchEngine.parseTerms(self.appliedSearchText).isEmpty
         
-        let terms = StarMapSearchEngine.parseTerms(self.searchText)
-        
-        if self.showingTrash || self.sidebarFilter == .trash {
-            var evalByID: [String: StarMapSearchEngine.MatchEvaluation] = [:]
-            var hits: [StarMapSearchHit] = []
-            var matched: [ManagedDocumentItem] = []
-            for (index, item) in (search?.scope ?? self.trashedItems).enumerated() {
-                let eval = search?.evaluations[index] ?? item.searchDocument.evaluate(terms: terms)
-                guard eval.isMatch else { continue }
-                matched.append(item)
-                if !terms.isEmpty {
-                    evalByID[item.id] = eval
-                    hits.append(StarMapSearchHit(
-                        id: item.id,
-                        title: item.title,
-                        categoryLabel: "废纸篓",
-                        metaLabel: "\(item.compactCharCount) · \(item.relativeTimeText)",
-                        totalHits: eval.totalHits,
-                        score: eval.score,
-                        snippet: eval.snippet
-                    ))
-                }
-            }
-            let sorted = matched.sorted { lhs, rhs in
-                let scoreL = evalByID[lhs.id]?.score ?? 0
-                let scoreR = evalByID[rhs.id]?.score ?? 0
-                if scoreL != scoreR { return scoreL > scoreR }
-                return lhs.updatedAt > rhs.updatedAt
-            }
-            self.searchMatchesByID = evalByID
-            self.searchHits = hits.sorted { $0.score > $1.score }
-            self.displayedItems = sorted
-            self.groupSections = []
-            if let selectedID, sorted.contains(where: { $0.id == selectedID }) {
-                return
-            }
-            self.selectedID = sorted.first?.id
-            return
+        // 1. Base Status Pool (searching from active scopes also surfaces Cold Archive matches)
+        let statusPool: [ManagedDocumentItem] = switch self.statusFacet {
+            case .trash:
+                self.trashedItems
+            case .archived:
+                self.archivedItems
+            case .openNow:
+                isSearching ? (self.items.filter(\.isOpenNow) + self.archivedItems) : self.items.filter(\.isOpenNow)
+            case .pinned:
+                isSearching ? (self.items.filter(\.isPinned) + self.archivedItems) : self.items.filter(\.isPinned)
+            case .active:
+                isSearching ? (self.items + self.archivedItems) : self.items
         }
         
-        let baseScope = search?.scope ?? (terms.isEmpty ? self.scopedDocuments() : self.searchCorpusScope())
+        // 2. Origin Facet + Time Horizon Filter (before computing live Topic query-preview counts)
+        let originFiltered = statusPool.filter { item in
+            guard self.statusFacet == .trash || self.originFacet.matches(isDiskFile: item.isDiskFile) else {
+                return false
+            }
+            if self.timeHorizon != .all, !self.timeHorizon.matches(item.updatedAt, now: now) {
+                return false
+            }
+            if isSearching {
+                return self.ftsHitsByID[item.id] != nil
+            }
+            return true
+        }
         
-        var evalByID: [String: StarMapSearchEngine.MatchEvaluation] = [:]
-        var hits: [StarMapSearchHit] = []
+        // 3. Recompute dynamic Topic Facet query-preview counts over `originFiltered`
+        var topicCounts: [String: Int] = [:]
+        var unclustered = 0
+        for item in originFiltered {
+            let topic = item.effectiveTopic
+            if topic.isEmpty {
+                unclustered += 1
+            } else {
+                topicCounts[topic, default: 0] += 1
+            }
+        }
+        self.unclusteredCount = unclustered
+        self.topicFacetOptions = topicCounts
+            .map { TopicFacetOption(name: $0.key, count: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.name < rhs.name
+            }
         
-        if !terms.isEmpty {
-            for (index, item) in baseScope.enumerated() {
-                let eval = search?.evaluations[index] ?? item.searchDocument.evaluate(terms: terms)
-                guard eval.isMatch else { continue }
-                evalByID[item.id] = eval
-                let stageLabel: String = switch item.lifecycleStage {
-                    case .canonical: "核心"
-                    case .archived: "归档"
-                    case .inbox: item.groupName.isEmpty ? "待整理" : item.groupName
+        // 4. Apply Topic Facet (respecting legacy `sidebarFilter = .group / .ungrouped` exact `groupName` expectations)
+        let strictExplicitGroup: Bool = switch self.sidebarFilter {
+            case .group, .ungrouped: true
+            default: false
+        }
+        let topicFiltered: [ManagedDocumentItem] = if let activeTopic = self.selectedTopicFacet, self.statusFacet != .trash {
+            originFiltered.filter { item in
+                if activeTopic == Self.unclusteredTopicKey {
+                    return strictExplicitGroup ? item.groupName.isEmpty : item.effectiveTopic.isEmpty
                 }
+                return strictExplicitGroup ? (item.groupName == activeTopic) : (item.effectiveTopic == activeTopic)
+            }
+        } else {
+            originFiltered
+        }
+        
+        // 5. Rank & Sort
+        var evalMap: [String: StarMapSearchEngine.MatchEvaluation] = [:]
+        var hits: [StarMapSearchHit] = []
+        if isSearching {
+            for item in topicFiltered {
+                guard let fts = self.ftsHitsByID[item.id] else { continue }
+                evalMap[item.id] = StarMapSearchEngine.MatchEvaluation(
+                    isMatch: true,
+                    score: fts.score,
+                    totalHits: fts.totalHits,
+                    snippet: fts.snippet,
+                    matchedTerms: []
+                )
                 hits.append(StarMapSearchHit(
                     id: item.id,
-                    title: item.title,
-                    categoryLabel: stageLabel,
+                    title: item.effectiveTitle,
+                    categoryLabel: item.isArchived ? "归档" : (item.effectiveTopic.isEmpty ? "草稿" : item.effectiveTopic),
                     metaLabel: "\(item.compactCharCount) · \(item.relativeTimeText)",
-                    totalHits: eval.totalHits,
-                    score: eval.score,
-                    snippet: eval.snippet
+                    totalHits: fts.totalHits,
+                    score: fts.score,
+                    snippet: fts.snippet
                 ))
             }
         }
         
-        let sortedHits = hits.sorted { lhs, rhs in
-            if lhs.score != rhs.score { return lhs.score > rhs.score }
-            return lhs.totalHits > rhs.totalHits
-        }
-        self.searchMatchesByID = evalByID
-        self.searchHits = sortedHits
-        
-        // Keep matched items plus 1-hop related neighbors when searching so relationships stay legible
-        let matchedIDs = Set(evalByID.keys)
-        var visibleIDs = matchedIDs
-        if !terms.isEmpty {
-            for edge in self.relations {
-                if matchedIDs.contains(edge.sourceID) {
-                    visibleIDs.insert(edge.targetID)
-                } else if matchedIDs.contains(edge.targetID) {
-                    visibleIDs.insert(edge.sourceID)
+        let sortedVisible = topicFiltered.sorted { lhs, rhs in
+            if isSearching {
+                let sL = self.ftsHitsByID[lhs.id]?.score ?? 0
+                let sR = self.ftsHitsByID[rhs.id]?.score ?? 0
+                if sL != sR { return sL > sR }
+            } else {
+                if lhs.isPinned != rhs.isPinned {
+                    return lhs.isPinned && !rhs.isPinned
                 }
-            }
-        }
-        
-        let filtered = terms.isEmpty ? baseScope : baseScope.filter { visibleIDs.contains($0.id) }
-        let visible = filtered.sorted { lhs, rhs in
-            let hitL = evalByID[lhs.id]?.score ?? -1
-            let hitR = evalByID[rhs.id]?.score ?? -1
-            if hitL != hitR { return hitL > hitR }
-            if lhs.isOpenNow != rhs.isOpenNow {
-                return lhs.isOpenNow && !rhs.isOpenNow
+                if lhs.isOpenNow != rhs.isOpenNow {
+                    return lhs.isOpenNow && !rhs.isOpenNow
+                }
             }
             return lhs.updatedAt > rhs.updatedAt
         }
-        self.displayedItems = visible
         
-        // Maintain groupSections compatibility
+        self.searchMatchesByID = evalMap
+        self.searchHits = hits.sorted { $0.score > $1.score }
+        self.displayedItems = sortedVisible
+        self.virtualizedRows = sortedVisible.map { item in
+            Self.makeVirtualizedRow(for: item, searchHit: isSearching ? self.ftsHitsByID[item.id] : nil)
+        }
+        self.rebuildLegacyGroupSections(for: sortedVisible, isSearching: isSearching)
+        
+        if let topHitID = self.searchHits.first?.id, isSearching {
+            if let current = self.selectedID, self.ftsHitsByID[current] != nil, sortedVisible.contains(where: { $0.id == current }) {
+                return
+            }
+            self.selectedID = topHitID
+            return
+        }
+        
+        if let current = self.selectedID, sortedVisible.contains(where: { $0.id == current }) {
+            return
+        }
+        self.selectedID = sortedVisible.first?.id
+    }
+    
+    
+    private static func makeVirtualizedRow(
+        for item: ManagedDocumentItem,
+        searchHit: DocumentFTSSearchHit?
+    ) -> VirtualizedDocumentRowModel {
+        let originBadge: String = {
+            if let path = item.filePath, !path.isEmpty {
+                let parent = URL(filePath: path).deletingLastPathComponent().path(percentEncoded: false)
+                return (parent as NSString).abbreviatingWithTildeInPath
+            }
+            if let placeholder = item.promotedFromPlaceholderTitle {
+                return "草稿(\(placeholder))"
+            }
+            return "草稿"
+        }()
+        
+        let snippetText: String = if let hitSnippet = searchHit?.snippet, !hitSnippet.isEmpty {
+            hitSnippet
+        } else {
+            item.focusSnippet
+        }
+        
+        let countOrHits: String = if let searchHit {
+            "\(searchHit.totalHits) 处"
+        } else {
+            item.compactCharCount
+        }
+        
+        return VirtualizedDocumentRowModel(
+            id: item.id,
+            primaryTitle: item.effectiveTitle,
+            originBadge: originBadge,
+            secondaryLine: snippetText,
+            topicTag: item.isArchived ? "归档" : item.effectiveTopic,
+            timeText: item.relativeTimeText,
+            sizeOrHitText: countOrHits,
+            isSearchHitCount: searchHit != nil,
+            isDiskFile: item.isDiskFile,
+            isPinned: item.isPinned,
+            isArchived: item.isArchived,
+            isTrashed: item.isTrashed,
+            isOpenNow: item.isOpenNow,
+            isDirty: item.isDirty,
+            isMissingOnDisk: item.isMissingOnDisk
+        )
+    }
+    
+    
+    private func rebuildLegacyGroupSections(for visible: [ManagedDocumentItem], isSearching: Bool) {
         var groupedBuckets: [String: [ManagedDocumentItem]] = [:]
         var ungrouped: [ManagedDocumentItem] = []
         for item in visible {
@@ -2470,7 +2857,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
         var sections: [DocumentGroupSection] = []
         for groupName in CotLocalDatabase.shared.documentGroups {
             let bucket = groupedBuckets.removeValue(forKey: groupName) ?? []
-            if terms.isEmpty || !bucket.isEmpty {
+            if !isSearching || !bucket.isEmpty {
                 sections.append(DocumentGroupSection(name: groupName, items: bucket, isUngrouped: false))
             }
         }
@@ -2482,34 +2869,6 @@ nonisolated enum DocumentCenterAgentOrganizer {
         }
         self.groupSections = sections
         self.registerClustersForDefaultCollapse(sections.map(\.id))
-        
-        if let topHitID = sortedHits.first?.id, terms.isEmpty == false {
-            if let selectedID, evalByID[selectedID] != nil {
-                return
-            }
-            self.selectedID = topHitID
-            return
-        }
-        
-        if let selectedID, visible.contains(where: { $0.id == selectedID }) {
-            return
-        }
-        self.selectedID = visible.first?.id
-    }
-    
-    
-    private func scopedDocuments() -> [ManagedDocumentItem] {
-        let scope: [ManagedDocumentItem] = switch self.sidebarFilter {
-            case .all: self.items
-            case .archived: self.archivedItems
-            case .openNow: self.items.filter(\.isOpenNow)
-            case .group(let name): self.items.filter { $0.groupName == name }
-            case .ungrouped: self.items.filter { $0.groupName.isEmpty }
-            case .trash: []
-        }
-        guard self.timeHorizon != .all else { return scope }
-        let now = Date()
-        return scope.filter { self.timeHorizon.matches($0.updatedAt, now: now) }
     }
     
     
@@ -2620,7 +2979,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
     }
     
     
-    static func canonicalKey(filePath: String?, rawID: String) -> String {
+    nonisolated static func canonicalKey(filePath: String?, rawID: String) -> String {
         if let filePath, !filePath.isEmpty {
             return "file:\(URL(filePath: filePath).standardizedFileURL.path(percentEncoded: false))"
         }
@@ -4499,8 +4858,8 @@ struct StarMapSearchResultsHUD: View {
         self.analytics = analytics
         
         let rawEnabled = database.string(forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeEnabled)
-        // Default ON at 03:00 AM unless user explicitly toggled it off ("0")
-        self.isEnabled = (rawEnabled != "0")
+        // Default OFF: silent 03:00 AM background mutation is disabled in favor of Incremental Clustering + Mixed-Initiative Triage.
+        self.isEnabled = (rawEnabled == "1")
         
         let rawFreq = database.string(forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeFrequency)
         self.frequency = ScheduleFrequency(rawValue: rawFreq) ?? .daily
@@ -4518,11 +4877,9 @@ struct StarMapSearchResultsHUD: View {
         self.lastSummary = database.string(forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeLastSummary)
         
         if rawEnabled.isEmpty {
-            database.set("1", forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeEnabled)
+            database.set("0", forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeEnabled)
             database.set("\(self.scheduledHour)", forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeHour)
             database.set("\(self.scheduledMinute)", forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeMinute)
-            // Avoid an immediate midday run on very first install; wait cleanly for the next 03:00 slot.
-            self.markPassedSlotAsHandledIfNeeded(now: Date())
         }
     }
     
@@ -4531,7 +4888,7 @@ struct StarMapSearchResultsHUD: View {
         defer { self.suppressAutoSlotStamp = false }
         
         let rawEnabled = self.database.string(forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeEnabled)
-        self.isEnabled = (rawEnabled != "0")
+        self.isEnabled = (rawEnabled == "1")
         let rawFreq = self.database.string(forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeFrequency)
         self.frequency = ScheduleFrequency(rawValue: rawFreq) ?? .daily
         self.renameUntitledEnabled = self.database.string(forKey: CotLocalDatabase.ConfigKey.aiScheduledOrganizeRenameUntitled) != "0"
@@ -4816,59 +5173,13 @@ struct StarMapSearchResultsHUD: View {
             let mergedByPrimaryID = Dictionary(uniqueKeysWithValues: fullPlan.funnel.mergeClusters.map { ($0.primary.id, $0) })
             
             self.database.withTransaction {
-                // Background scheduled job is strictly non-destructive: move junk/merged drafts to Archive/Trash, never permanently erase.
-                if allowRegroup {
-                    for junk in fullPlan.funnel.junkToDelete {
-                        guard let item = byID[junk.item.id], item.filePath == nil else { continue }
-                        self.database.trashDocument(id: item.dbRecordID, filePath: nil)
-                        deletedJunkCount += 1
-                    }
-                    
-                    for cluster in fullPlan.funnel.mergeClusters {
-                        guard let primaryItem = byID[cluster.primary.id] else { continue }
-                        if let liveDoc = primaryItem.liveDoc {
-                            if cluster.mergedContent != liveDoc.textStorage.string {
-                                liveDoc.textStorage.replaceCharacters(
-                                    in: NSRange(location: 0, length: liveDoc.textStorage.length),
-                                    with: cluster.mergedContent
-                                )
-                                if liveDoc.fileURL == nil { liveDoc.updateChangeCount(.changeCleared) }
-                            }
-                            if cluster.bestTitle != primaryItem.title, liveDoc.fileURL == nil {
-                                liveDoc.displayName = cluster.bestTitle
-                                liveDoc.isExplicitlyNamed = true
-                            }
-                        }
-                        if cluster.bestTitle != primaryItem.title {
-                            renamedCount += 1
-                        }
-                        self.database.saveDocument(
-                            id: primaryItem.dbRecordID,
-                            title: cluster.bestTitle,
-                            filePath: primaryItem.filePath,
-                            syntax: primaryItem.syntax,
-                            content: cluster.mergedContent,
-                            groupName: cluster.bestGroup
-                        )
-                        for dup in cluster.duplicates {
-                            guard let dupItem = byID[dup.id] else { continue }
-                            self.database.archiveDocument(
-                                id: dupItem.dbRecordID,
-                                filePath: dupItem.filePath,
-                                compactedIntoID: primaryItem.dbRecordID,
-                                reloadAfter: false
-                            )
-                            mergedDupCount += 1
-                        }
-                    }
-                }
-                
+                // Strictly non-destructive metadata pass: never overwrite open/stored document bodies or move notes to Trash silently.
                 for assignment in fullPlan.assignments {
                     guard let item = byID[assignment.id] else { continue }
                     let mergedCluster = mergedByPrimaryID[assignment.id]
                     let effectiveTitle = mergedCluster?.bestTitle ?? item.title
                     let effectiveGroup = mergedCluster?.bestGroup ?? item.currentGroup
-                    let effectiveContent = mergedCluster?.mergedContent ?? item.content
+                    let effectiveContent = item.content
                     
                     let targetGroup = assignment.group
                     let wantsRename: String? = {

@@ -23,8 +23,11 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Minimalist Apple-native master-detail Document Center built around Working Set (Evergreen Core Docs),
-/// Triage Inbox, Cold Archive, Provenance lineage, and Plan-Before-Apply Compaction.
+/// Local-First Information Triage Workbench (`文档中心`):
+/// - Covering-Index list loading + FTS5 Inverted-Index search.
+/// - AppKit `NSTableView` List Virtualization (`0ms` single-click preview, zero gesture disambiguation lag).
+/// - Orthogonal Faceted Classification (Status × Origin × Topic Cluster) with high Information Scent rows.
+/// - `<16ms` Mixed-Initiative Triage Sheet with Transclusion hubs, live Before/After Diff, and persistent SQLite Revision Undo.
 struct DocumentCenterView: View {
     
     @Bindable var state: DocumentCenterState
@@ -37,7 +40,6 @@ struct DocumentCenterView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.registerWorkspaceCenterEscPop) private var registerEscPop
     @State private var db = CotLocalDatabase.shared
-    @State private var isInboxExpanded = true
     @State private var searchDraft = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
@@ -46,18 +48,18 @@ struct DocumentCenterView: View {
     @State private var renameDraft = ""
     @FocusState private var isRenameFieldFocused: Bool
     
-    @State private var maxCanonicalBudget: Int = CotLocalDatabase.shared.maxCanonicalDocuments
-    @State private var compactionTask: Task<Void, Never>?
-    @State private var isShowingPlanSheet = false
-    @State private var inspectedProvenanceSource: DocumentCenterState.ManagedDocumentItem?
+    @State private var isShowingTriageSheet = false
+    @State private var isShowingRevisionHistory = false
+    @State private var triagePolishTask: Task<Void, Never>?
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
     @State private var keyMonitor: Any?
     
     
     var body: some View {
-        let tokens = DashPalette.editorialTokens(isDark: self.colorScheme == .dark)
-        let activeItem = self.resolvedSelectedItem()
+        let isDark = (self.colorScheme == .dark)
+        let tokens = DashPalette.editorialTokens(isDark: isDark)
+        let activeItem = self.state.resolvedSelectedItem()
         let provenanceSources = activeItem.map { self.state.provenanceSources(for: $0) } ?? []
         let highlightTerms = StarMapSearchEngine.parseTerms(self.state.searchText)
         
@@ -66,39 +68,74 @@ struct DocumentCenterView: View {
                 self.topBar(tokens: tokens)
                 Rectangle().fill(tokens.hairline).frame(height: 1)
                 
-                if let banner = self.state.lastCompactionBanner {
-                    self.undoBannerBar(text: banner, tokens: tokens)
+                if let undoBatch = self.state.latestUndoBatch, self.state.isUndoBannerVisible {
+                    self.undoBannerBar(batch: undoBatch, tokens: tokens)
                     Rectangle().fill(tokens.hairline).frame(height: 1)
                 }
                 
                 HStack(spacing: 0) {
                     DocumentCenterListPane(
                         state: self.state,
-                        maxCanonicalBudget: self.maxCanonicalBudget,
-                        isInboxExpanded: self.$isInboxExpanded,
                         tokens: tokens,
-                        onSelect: { item in
+                        isDark: isDark,
+                        onSelectID: { id in
                             self.isRenaming = false
-                            self.state.selectedID = item.id
+                            self.state.selectDocument(id: id)
                         },
-                        onOpen: { self.open(item: $0) },
-                        onPromote: { self.promoteToCanonical($0) },
-                        onDemoteToInbox: { self.demoteToInbox($0) },
-                        onArchive: { self.archive($0) },
-                        onRestoreArchived: { self.restoreArchived($0, toStage: $1) },
-                        onRename: { self.beginRename($0) },
-                        onTrash: { self.trash($0) },
-                        onRestoreTrash: { self.restoreTrash($0) },
-                        onPermanentlyDelete: { self.permanentlyDelete($0) },
-                        onEmptyTrash: { self.confirmEmptyTrash() },
-                        onStartCompaction: { self.buildCompactionPlan(presentSheet: true) }
+                        onOpenID: { id in
+                            if let item = self.state.item(forID: id) {
+                                self.open(item: item)
+                            }
+                        },
+                        onTogglePinID: { id in
+                            if let item = self.state.item(forID: id) {
+                                self.togglePin(item)
+                            }
+                        },
+                        onAssignTopicID: { id, topic in
+                            if let item = self.state.item(forID: id) {
+                                self.assignTopic(item, topic: topic)
+                            }
+                        },
+                        onArchiveOrRestoreID: { id in
+                            if let item = self.state.item(forID: id) {
+                                if item.isArchived {
+                                    self.restoreArchived(item)
+                                } else {
+                                    self.archive(item)
+                                }
+                            }
+                        },
+                        onRenameID: { id in
+                            if let item = self.state.item(forID: id) {
+                                self.beginRename(item)
+                            }
+                        },
+                        onTrashID: { id in
+                            if let item = self.state.item(forID: id) {
+                                self.trash(item)
+                            }
+                        },
+                        onRestoreTrashID: { id in
+                            if let item = self.state.item(forID: id) {
+                                self.restoreTrash(item)
+                            }
+                        },
+                        onPermanentlyDeleteID: { id in
+                            if let item = self.state.item(forID: id) {
+                                self.permanentlyDelete(item)
+                            }
+                        },
+                        onEmptyTrash: { self.confirmEmptyTrash() }
                     )
-                    .frame(width: 344)
+                    .frame(width: 376)
                     
                     Rectangle().fill(tokens.hairline).frame(width: 1)
                     
                     DocumentCenterDetailPane(
                         item: activeItem,
+                        resolvedBody: self.state.activeResolvedBody,
+                        revisions: self.state.activeRevisions,
                         provenanceSources: provenanceSources,
                         highlightTerms: highlightTerms,
                         tokens: tokens,
@@ -107,15 +144,16 @@ struct DocumentCenterView: View {
                         isRenameFieldFocused: self.$isRenameFieldFocused,
                         onCommitRename: { self.commitRename(for: $0) },
                         onOpen: { self.open(item: $0) },
-                        onPromote: { self.promoteToCanonical($0) },
-                        onDemoteToInbox: { self.demoteToInbox($0) },
+                        onTogglePin: { self.togglePin($0) },
                         onArchive: { self.archive($0) },
-                        onRestoreArchived: { self.restoreArchived($0, toStage: $1) },
+                        onRestoreArchived: { self.restoreArchived($0) },
                         onTrash: { self.trash($0) },
                         onRestoreTrash: { self.restoreTrash($0) },
                         onPermanentlyDelete: { self.permanentlyDelete($0) },
-                        onCopyContent: { self.copyContent($0) },
-                        onInspectProvenanceSource: { self.inspectedProvenanceSource = $0 }
+                        onCopyContent: { self.copyContent($0, resolvedText: $1) },
+                        onCopyFilePath: { self.copyFilePath($0) },
+                        onNavigateToDocumentID: { self.navigateToDocument(rawID: $0) },
+                        onInspectRevisions: { self.isShowingRevisionHistory = true }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -127,49 +165,46 @@ struct DocumentCenterView: View {
                     .zIndex(20)
             }
         }
-        .sheet(isPresented: self.$isShowingPlanSheet) {
-            if let planBinding = Binding(self.$state.pendingCompactionPlan) {
-                DocumentCompactionPlanSheet(
+        .sheet(isPresented: self.$isShowingTriageSheet) {
+            if let planBinding = Binding(self.$state.pendingTriagePlan) {
+                DocumentTriageSheet(
                     plan: planBinding,
-                    maxCanonicalBudget: self.$maxCanonicalBudget,
-                    isRecomputing: self.state.isBuildingCompactionPlan,
                     tokens: tokens,
-                    onBudgetChanged: { newBudget in
-                        self.db.maxCanonicalDocuments = newBudget
-                        self.buildCompactionPlan(presentSheet: true)
-                    },
                     onCancel: {
-                        self.compactionTask?.cancel()
-                        self.isShowingPlanSheet = false
-                        self.state.pendingCompactionPlan = nil
+                        self.triagePolishTask?.cancel()
+                        self.isShowingTriageSheet = false
+                        self.state.pendingTriagePlan = nil
                     },
-                    onApply: { self.applyPendingCompactionPlan() }
+                    onApply: { self.applyPendingTriagePlan() }
                 )
             }
         }
-        .sheet(item: self.$inspectedProvenanceSource) { source in
-            DocumentProvenanceSheet(
-                source: source,
-                tokens: tokens,
-                onRestoreToInbox: { self.restoreArchived(source, toStage: .inbox) },
-                onClose: { self.inspectedProvenanceSource = nil }
-            )
+        .sheet(isPresented: self.$isShowingRevisionHistory) {
+            if let activeItem {
+                DocumentRevisionHistorySheet(
+                    currentTitle: activeItem.effectiveTitle,
+                    currentContent: self.state.activeResolvedBody?.content ?? "",
+                    revisions: self.state.activeRevisions,
+                    tokens: tokens,
+                    onRestore: { self.restoreRevisionSnapshot($0) },
+                    onClose: { self.isShowingRevisionHistory = false }
+                )
+            }
         }
         .onAppear {
-            self.maxCanonicalBudget = self.db.maxCanonicalDocuments
             self.state.refresh()
             self.searchDraft = self.state.searchText
             self.installKeyboardMonitor()
             self.registerEscPop? { self.handleEscapePop() }
             if self.state.autoTriggerCompactionToken > 0 {
                 self.state.autoTriggerCompactionToken = 0
-                self.buildCompactionPlan(presentSheet: true)
+                self.openInstantTriageWorkbench()
             }
         }
         .onDisappear {
             self.removeKeyboardMonitor()
             self.searchDebounceTask?.cancel()
-            self.compactionTask?.cancel()
+            self.triagePolishTask?.cancel()
             self.registerEscPop?(nil)
         }
         .onChange(of: self.db.documentsRevision) { _, _ in
@@ -178,13 +213,7 @@ struct DocumentCenterView: View {
         .onChange(of: self.state.autoTriggerCompactionToken) { _, newValue in
             guard newValue > 0 else { return }
             self.state.autoTriggerCompactionToken = 0
-            self.buildCompactionPlan(presentSheet: true)
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(for: ScheduledAIDocumentOrganizer.didCompleteOrganizeNotification)
-                .receive(on: RunLoop.main)
-        ) { _ in
-            self.state.refresh()
+            self.openInstantTriageWorkbench()
         }
         .onChange(of: self.searchDraft) { _, newValue in
             self.scheduleSearchUpdate(newValue)
@@ -195,12 +224,10 @@ struct DocumentCenterView: View {
     }
     
     
-    // MARK: Minimal Top Bar (Progressive Disclosure)
+    // MARK: Minimal Top Bar
     
     private func topBar(tokens: StudioColorTokens) -> some View {
-        let inboxCount = self.state.inboxItems.count
-        
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             if let onDismiss = self.onDismiss {
                 Button(action: onDismiss) {
                     HStack(spacing: 4) {
@@ -223,7 +250,9 @@ struct DocumentCenterView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(tokens.primaryInk)
             
-            self.scopeSegmentedBar(tokens: tokens)
+            Text("\(self.state.displayedItems.count)")
+                .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundStyle(tokens.primaryInk.opacity(0.46))
             
             Spacer(minLength: 8)
             
@@ -249,7 +278,7 @@ struct DocumentCenterView: View {
                 }
             )
             
-            self.compactionControl(inboxCount: inboxCount, tokens: tokens)
+            self.triageButton(tokens: tokens)
             
             if let onCreateNewDocument = self.onCreateNewDocument {
                 Button(action: onCreateNewDocument) {
@@ -275,118 +304,52 @@ struct DocumentCenterView: View {
     }
     
     
-    private func scopeSegmentedBar(tokens: StudioColorTokens) -> some View {
-        let isFocus = (self.state.sidebarFilter != .archived && self.state.sidebarFilter != .trash)
-        return HStack(spacing: 2) {
-            self.scopeChip(
-                title: "专注 \(self.state.canonicalItems.count)",
-                isActive: isFocus,
-                tokens: tokens
-            ) {
-                self.state.sidebarFilter = .all
+    private func triageButton(tokens: StudioColorTokens) -> some View {
+        let candidateCount = self.state.pendingTriageCandidateCount
+        return Button {
+            self.openInstantTriageWorkbench()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(candidateCount > 0 ? "整理 · \(candidateCount)" : "整理")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
             }
-            self.scopeChip(
-                title: "归档 \(self.state.archivedItems.count)",
-                isActive: self.state.sidebarFilter == .archived,
-                tokens: tokens
-            ) {
-                self.state.sidebarFilter = .archived
-            }
-            if !self.state.trashedItems.isEmpty || self.state.sidebarFilter == .trash {
-                self.scopeChip(
-                    title: "废纸篓 \(self.state.trashedItems.count)",
-                    isActive: self.state.sidebarFilter == .trash,
-                    tokens: tokens
-                ) {
-                    self.state.sidebarFilter = .trash
-                }
-            }
-        }
-        .padding(2.5)
-        .background(tokens.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-    
-    
-    private func scopeChip(title: String, isActive: Bool, tokens: StudioColorTokens, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11.5, weight: isActive ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(isActive ? tokens.primaryInk : tokens.primaryInk.opacity(0.60))
-                .padding(.horizontal, 9)
-                .frame(height: 23)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(isActive ? tokens.card : Color.clear))
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .foregroundStyle(candidateCount > 0 ? tokens.accentText : tokens.primaryInk.opacity(0.70))
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(
+                candidateCount > 0 ? tokens.positivePillBg : tokens.inset,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(candidateCount > 0 ? tokens.hairlineStrong : tokens.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
     }
     
     
-    @ViewBuilder
-    private func compactionControl(inboxCount: Int, tokens: StudioColorTokens) -> some View {
-        if self.state.isBuildingCompactionPlan {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text(self.state.compactionProgressText.isEmpty ? "计算收敛方案" : self.state.compactionProgressText)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(tokens.accentText)
-                Button("取消") {
-                    self.compactionTask?.cancel()
-                    self.state.isBuildingCompactionPlan = false
-                }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(tokens.primaryInk.opacity(0.62))
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(tokens.positivePillBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        } else {
-            Button {
-                self.buildCompactionPlan(presentSheet: true)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "tray.and.arrow.down")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(inboxCount > 0 ? "整理收敛 · \(inboxCount)" : "已收敛")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                }
-                .foregroundStyle(inboxCount > 0 ? tokens.accentText : tokens.primaryInk.opacity(0.55))
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(
-                    inboxCount > 0 ? tokens.positivePillBg : tokens.inset,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(inboxCount > 0 ? tokens.hairlineStrong : tokens.hairline, lineWidth: 0.75)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-        }
-    }
-    
-    
-    private func undoBannerBar(text: String, tokens: StudioColorTokens) -> some View {
+    private func undoBannerBar(batch: DocumentRevisionBatchSummary, tokens: StudioColorTokens) -> some View {
         HStack(spacing: 10) {
             Circle().fill(tokens.accent).frame(width: 6, height: 6)
-            Text(text)
+            Text(batch.label.isEmpty ? "已完成整理（\(batch.entryCount) 项变更）" : batch.label)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(tokens.primaryInk.opacity(0.84))
             Spacer()
-            if self.state.lastCompactionUndo != nil {
-                Button("撤销") { self.undoLastCompaction() }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tokens.accentText)
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
+            Button("撤销该批次") {
+                self.undoLatestRevisionBatch()
             }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(tokens.accentText)
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            
             Button {
-                self.state.lastCompactionBanner = nil
+                self.state.isUndoBannerVisible = false
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
@@ -418,141 +381,113 @@ struct DocumentCenterView: View {
     }
     
     
-    // MARK: Plan-Before-Apply Compaction Flow
+    // MARK: `<16ms` Local-First Mixed-Initiative Triage Flow
     
-    private func buildCompactionPlan(presentSheet: Bool) {
-        self.state.refresh()
-        let (canonicalDocs, inboxDocs) = self.state.compactionDocs()
-        guard !inboxDocs.isEmpty else {
-            self.showToast("当前已是精简状态")
+    private func openInstantTriageWorkbench() {
+        self.triagePolishTask?.cancel()
+        var plan = self.state.buildInstantTriagePlan()
+        guard !plan.isEmpty else {
+            self.showToast("当前文档标题与主题簇已整齐")
             return
         }
         
-        self.compactionTask?.cancel()
-        self.state.isBuildingCompactionPlan = true
-        self.state.compactionProgressText = "分析 \(inboxDocs.count) 篇待整理文档"
+        let shouldPolish = AIService.shared.isConfigured
+            && plan.proposals.contains(where: { $0.kind == .formalizeTitle || $0.kind == .transcludeHub })
+        plan.isAIPolishing = shouldPolish
+        self.state.pendingTriagePlan = plan
+        self.isShowingTriageSheet = true
         
-        let budget = self.maxCanonicalBudget
-        self.compactionTask = Task {
-            let plan = await DocumentCompactionEngine.buildPlan(
-                canonicalDocs: canonicalDocs,
-                inboxDocs: inboxDocs,
-                maxCanonicalBudget: budget,
-                allowRemoteAI: true,
-                onProgress: { progress in
-                    self.state.compactionProgressText = progress.label
+        if shouldPolish {
+            let snapshotPlan = plan
+            self.triagePolishTask = Task {
+                await DocumentTriageEngine.streamAIPolish(for: snapshotPlan) { polished in
+                    self.state.mergeAIPolishedProposals(polished)
                 }
-            )
-            guard !Task.isCancelled else {
-                self.state.isBuildingCompactionPlan = false
-                return
-            }
-            self.state.isBuildingCompactionPlan = false
-            self.state.compactionProgressText = ""
-            if plan.isNoOp {
-                self.showToast("当前已是精简状态")
-                return
-            }
-            self.state.pendingCompactionPlan = plan
-            if presentSheet {
-                self.isShowingPlanSheet = true
+                self.state.pendingTriagePlan?.isAIPolishing = false
             }
         }
     }
     
     
-    private func applyPendingCompactionPlan() {
-        guard let plan = self.state.pendingCompactionPlan else { return }
-        let (canonicalDocs, inboxDocs) = self.state.compactionDocs()
-        let outcome = DocumentCompactionEngine.applyPlan(
-            plan,
-            database: self.db,
-            canonicalDocs: canonicalDocs,
-            inboxDocs: inboxDocs,
-            liveDocLookup: { self.state.liveDocument(for: $0) },
-            closeMergedUntitledTab: { self.closeUntitledLiveTab(canonicalID: $0) }
-        )
-        self.isShowingPlanSheet = false
-        self.state.pendingCompactionPlan = nil
-        self.state.lastCompactionUndo = outcome.undoSnapshot
-        self.state.lastCompactionBanner = outcome.stats.summaryText
-        self.state.sidebarFilter = .all
-        self.state.refresh()
-        self.state.selectedID = self.state.canonicalItems.first?.id ?? self.state.displayedItems.first?.id
+    private func applyPendingTriagePlan() {
+        self.triagePolishTask?.cancel()
+        guard let outcome = self.state.applyPendingTriagePlan(
+            closeTrashedUntitledTab: { self.closeUntitledLiveTab(canonicalID: $0) }
+        ) else {
+            self.isShowingTriageSheet = false
+            return
+        }
+        self.isShowingTriageSheet = false
+        self.showToast(outcome.summaryText)
     }
     
     
-    private func undoLastCompaction() {
-        guard let snapshot = self.state.lastCompactionUndo else { return }
-        DocumentCompactionEngine.undoCompaction(
-            snapshot,
-            database: self.db,
-            liveDocLookup: { self.state.liveDocument(for: $0) }
-        )
-        self.state.lastCompactionUndo = nil
-        self.state.lastCompactionBanner = nil
-        self.state.refresh()
-        self.showToast("已撤销收敛")
+    private func undoLatestRevisionBatch() {
+        guard self.state.rollbackLatestBatch() else { return }
+        self.showToast("已恢复分拣前快照")
     }
     
     
-    // MARK: Document Lifecycle & Actions
+    private func restoreRevisionSnapshot(_ revision: DocumentRevisionRecord) {
+        self.state.restoreSingleRevision(revision)
+        self.showToast("已恢复历史版本")
+    }
     
-    private func promoteToCanonical(_ item: DocumentCenterState.ManagedDocumentItem) {
-        let digest = item.digestSummary.isEmpty
-            ? DocumentCompactionEngine.extractDigestSummary(from: item.content)
-            : item.digestSummary
-        self.db.promoteDocumentToCanonical(
+    
+    // MARK: Document Actions
+    
+    private func togglePin(_ item: DocumentCenterState.ManagedDocumentItem) {
+        let nextPinned = !item.isPinned
+        let bodyText = self.state.activeResolvedBody?.docID == item.id
+            ? self.state.activeResolvedBody?.content
+            : self.db.fetchDocumentBodyOnly(id: item.dbRecordID ?? item.id, filePath: item.filePath)
+        self.db.setDocumentPinned(
             id: item.dbRecordID ?? item.id,
             filePath: item.filePath,
-            digestSummary: digest,
+            isPinned: nextPinned,
             fallbackTitle: item.title,
             fallbackSyntax: item.syntax,
-            fallbackContent: item.content
+            fallbackContent: bodyText ?? ""
         )
         self.state.refresh()
-        self.state.selectedID = item.id
-        self.showToast("已设为核心文档")
+        self.showToast(nextPinned ? "已置顶" : "已取消置顶")
     }
     
     
-    private func demoteToInbox(_ item: DocumentCenterState.ManagedDocumentItem) {
-        self.db.setDocumentLifecycle(
+    private func assignTopic(_ item: DocumentCenterState.ManagedDocumentItem, topic: String) {
+        self.db.setDocumentTopicCluster(
             id: item.dbRecordID ?? item.id,
             filePath: item.filePath,
-            stage: .inbox,
-            compactedIntoID: .some(nil),
-            fallbackTitle: item.title,
-            fallbackSyntax: item.syntax,
-            fallbackContent: item.content
+            topic: topic
         )
         self.state.refresh()
-        self.showToast("已移回待整理")
+        self.showToast(topic.isEmpty ? "已清除主题" : "已归入「\(topic)」")
     }
     
     
     private func archive(_ item: DocumentCenterState.ManagedDocumentItem) {
+        let bodyText = self.db.fetchDocumentBodyOnly(id: item.dbRecordID ?? item.id, filePath: item.filePath) ?? ""
         self.db.archiveDocument(
             id: item.dbRecordID ?? item.id,
             filePath: item.filePath,
             compactedIntoID: nil,
             fallbackTitle: item.title,
             fallbackSyntax: item.syntax,
-            fallbackContent: item.content
+            fallbackContent: bodyText
         )
         self.state.refresh()
         self.showToast("已归档")
     }
     
     
-    private func restoreArchived(_ item: DocumentCenterState.ManagedDocumentItem, toStage stage: DocumentLifecycleStage) {
+    private func restoreArchived(_ item: DocumentCenterState.ManagedDocumentItem) {
         self.db.unarchiveDocument(
             id: item.dbRecordID ?? item.id,
             filePath: item.filePath,
-            toStage: stage
+            toStage: .inbox
         )
         self.state.refresh()
-        self.showToast(stage == .canonical ? "已恢复为核心文档" : "已恢复到待整理")
+        self.showToast("已移出归档")
     }
     
     
@@ -576,22 +511,24 @@ struct DocumentCenterView: View {
     
     private func permanentlyDelete(_ item: DocumentCenterState.ManagedDocumentItem) {
         let alert = NSAlert()
-        alert.messageText = "彻底删除「\(item.title)」？"
+        alert.messageText = item.isDiskFile
+            ? "从文档中心移除「\(item.effectiveTitle)」的索引快照？（磁盘原文件保留不删）"
+            : "彻底删除草稿「\(item.effectiveTitle)」？"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "彻底删除")
+        alert.addButton(withTitle: item.isDiskFile ? "移除索引" : "彻底删除")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         self.db.permanentlyDeleteDocument(id: item.dbRecordID ?? item.id, filePath: item.filePath)
         self.state.refresh()
-        self.showToast("已彻底删除")
+        self.showToast(item.isDiskFile ? "已移除索引快照" : "已彻底删除")
     }
     
     
     private func confirmEmptyTrash() {
         let alert = NSAlert()
-        alert.messageText = "清空废纸篓（\(self.state.trashedItems.count) 篇）？"
+        alert.messageText = "清空废纸篓（\(self.state.trashedItems.count) 篇本地快照）？"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "彻底删除")
+        alert.addButton(withTitle: "清空")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         self.db.emptyDocumentTrash()
@@ -601,7 +538,7 @@ struct DocumentCenterView: View {
     
     
     private func beginRename(_ item: DocumentCenterState.ManagedDocumentItem) {
-        self.state.selectedID = item.id
+        self.state.selectDocument(id: item.id)
         self.renameDraft = item.title
         self.isRenaming = true
         DispatchQueue.main.async { self.isRenameFieldFocused = true }
@@ -640,7 +577,7 @@ struct DocumentCenterView: View {
         }
         self.isRenaming = false
         self.state.refresh()
-        self.state.selectedID = targetID
+        self.state.selectDocument(id: targetID)
     }
     
     
@@ -659,10 +596,29 @@ struct DocumentCenterView: View {
     }
     
     
-    private func copyContent(_ item: DocumentCenterState.ManagedDocumentItem) {
+    private func copyContent(_ item: DocumentCenterState.ManagedDocumentItem, resolvedText: String) {
+        let payload = resolvedText.isEmpty
+            ? (self.db.fetchDocumentBodyOnly(id: item.dbRecordID ?? item.id, filePath: item.filePath) ?? "")
+            : resolvedText
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.content, forType: .string)
-        self.showToast("已复制")
+        NSPasteboard.general.setString(payload, forType: .string)
+        self.showToast("已复制全文")
+    }
+    
+    
+    private func copyFilePath(_ path: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        self.showToast("已复制路径")
+    }
+    
+    
+    private func navigateToDocument(rawID: String) {
+        if self.state.focusDocumentAcrossFacets(targetRawOrCanonicalID: rawID) {
+            self.showToast("已定位至原稿")
+        } else {
+            self.showToast("原稿不存在或已被移除")
+        }
     }
     
     
@@ -680,37 +636,7 @@ struct DocumentCenterView: View {
     }
     
     
-    // MARK: Selection, Search & Keyboard Navigation
-    
-    private func resolvedSelectedItem() -> DocumentCenterState.ManagedDocumentItem? {
-        let visible = self.visibleNavigationItems()
-        if let id = self.state.selectedID, let hit = visible.first(where: { $0.id == id }) {
-            return hit
-        }
-        return visible.first
-    }
-    
-    
-    private func visibleNavigationItems() -> [DocumentCenterState.ManagedDocumentItem] {
-        let hasQuery = !self.state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if hasQuery {
-            let pool = Dictionary(
-                uniqueKeysWithValues: (self.state.items + self.state.archivedItems + self.state.trashedItems).map { ($0.id, $0) }
-            )
-            return self.state.searchHits.compactMap { pool[$0.id] }
-        }
-        switch self.state.sidebarFilter {
-            case .archived:
-                return self.state.archivedItems
-            case .trash:
-                return self.state.trashedItems
-            default:
-                return self.isInboxExpanded
-                    ? (self.state.canonicalItems + self.state.inboxItems)
-                    : (self.state.canonicalItems.isEmpty ? self.state.inboxItems : self.state.canonicalItems)
-        }
-    }
-    
+    // MARK: Search, Escape & Keyboard Navigation
     
     private func scheduleSearchUpdate(_ newValue: String) {
         self.searchDebounceTask?.cancel()
@@ -720,7 +646,7 @@ struct DocumentCenterView: View {
             return
         }
         self.searchDebounceTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(110))
+            try? await Task.sleep(for: .milliseconds(70))
             _ = await self.state.applySearch(newValue)
         }
     }
@@ -735,12 +661,12 @@ struct DocumentCenterView: View {
     
     
     private func handleEscapePop() -> Bool {
-        if self.isShowingPlanSheet {
-            self.isShowingPlanSheet = false
+        if self.isShowingTriageSheet {
+            self.isShowingTriageSheet = false
             return true
         }
-        if self.inspectedProvenanceSource != nil {
-            self.inspectedProvenanceSource = nil
+        if self.isShowingRevisionHistory {
+            self.isShowingRevisionHistory = false
             return true
         }
         if self.isRenaming {
@@ -767,7 +693,7 @@ struct DocumentCenterView: View {
             if let tv = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView, tv.isEditable {
                 return event
             }
-            let navList = self.visibleNavigationItems()
+            let navList = self.state.displayedItems
             guard !navList.isEmpty else { return event }
             switch event.keyCode {
                 case 126:
@@ -777,7 +703,7 @@ struct DocumentCenterView: View {
                     self.stepSelection(by: 1, in: navList)
                     return nil
                 case 36:
-                    if let active = self.resolvedSelectedItem(), !active.isTrashed {
+                    if let active = self.state.resolvedSelectedItem(), !active.isTrashed {
                         self.open(item: active)
                         return nil
                     }
@@ -799,21 +725,26 @@ struct DocumentCenterView: View {
     
     private func stepSelection(by delta: Int, in list: [DocumentCenterState.ManagedDocumentItem]) {
         guard !list.isEmpty else { return }
-        let currentIdx = list.firstIndex(where: { $0.id == self.state.selectedID }) ?? 0
-        let nextIdx = (currentIdx + delta + list.count) % list.count
-        self.state.selectedID = list[nextIdx].id
+        if let currentID = self.state.selectedID,
+           let idx = list.firstIndex(where: { $0.id == currentID })
+        {
+            let next = min(list.count - 1, max(0, idx + delta))
+            self.state.selectDocument(id: list[next].id)
+        } else {
+            self.state.selectDocument(id: list[0].id)
+        }
     }
     
     
-    private func showToast(_ message: String) {
+    private func showToast(_ text: String) {
         self.toastTask?.cancel()
         withAnimation(CotMotion.resolve(CotMotion.micro)) {
-            self.toastMessage = message
+            self.toastMessage = text
         }
-        self.toastTask = Task {
+        self.toastTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.8))
             guard !Task.isCancelled else { return }
-            withAnimation(CotMotion.resolve(CotMotion.micro)) {
+            withAnimation(CotMotion.resolve(CotMotion.snappy)) {
                 self.toastMessage = nil
             }
         }

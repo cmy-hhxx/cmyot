@@ -309,14 +309,45 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     
     static let shared = CotLocalDatabase()
     
-    /// Recently saved/updated active documents (Working Set canonical docs + Triage Inbox) in the local database.
-    private(set) var documents: [StoredDocumentRecord] = []
+    /// Active documents hydrated lazily on demand; Document Center queries Covering Index projections instead.
+    var documents: [StoredDocumentRecord] {
+        _ = self.documentsRevision
+        if let cached = self._cachedDocuments {
+            return cached
+        }
+        let loaded = self.queryStoredDocuments(whereClause: "deleted_at IS NULL AND COALESCE(lifecycle_stage, 'inbox') != 'archived'",
+                                               orderBy: "CASE WHEN COALESCE(is_pinned, 0) != 0 OR lifecycle_stage = 'canonical' THEN 0 ELSE 1 END, updated_at DESC")
+        self._cachedDocuments = loaded
+        return loaded
+    }
     
-    /// Cold-archived document snapshots (including provenance source drafts absorbed into canonical docs).
-    private(set) var archivedDocuments: [StoredDocumentRecord] = []
+    /// Cold-archived document snapshots hydrated lazily on demand (no arbitrary 300-row truncation).
+    var archivedDocuments: [StoredDocumentRecord] {
+        _ = self.documentsRevision
+        if let cached = self._cachedArchivedDocuments {
+            return cached
+        }
+        let loaded = self.queryStoredDocuments(whereClause: "deleted_at IS NULL AND lifecycle_stage = 'archived'",
+                                               orderBy: "updated_at DESC")
+        self._cachedArchivedDocuments = loaded
+        return loaded
+    }
     
-    /// Document snapshots moved to the Document Center trash.
-    private(set) var trashedDocuments: [StoredDocumentRecord] = []
+    /// Trashed document snapshots hydrated lazily on demand.
+    var trashedDocuments: [StoredDocumentRecord] {
+        _ = self.documentsRevision
+        if let cached = self._cachedTrashedDocuments {
+            return cached
+        }
+        let loaded = self.queryStoredDocuments(whereClause: "deleted_at IS NOT NULL",
+                                               orderBy: "deleted_at DESC")
+        self._cachedTrashedDocuments = loaded
+        return loaded
+    }
+    
+    @ObservationIgnored private var _cachedDocuments: [StoredDocumentRecord]?
+    @ObservationIgnored private var _cachedArchivedDocuments: [StoredDocumentRecord]?
+    @ObservationIgnored private var _cachedTrashedDocuments: [StoredDocumentRecord]?
     
     /// Monotonically incremented whenever `documents` is reloaded (including in-place renames/updates).
     private(set) var documentsRevision: Int = 0
@@ -604,17 +635,43 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         let highlightsJSON = (try? String(data: JSONEncoder().encode(highlights), encoding: .utf8)) ?? "[]"
         let now = Date().timeIntervalSince1970
         let normalizedGroup = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let meta = IncrementalTopicClusterer.computeMeta(
+            title: title,
+            filePath: filePath,
+            syntax: syntax,
+            explicitGroup: normalizedGroup ?? "",
+            content: content,
+            knownClusters: self.documentGroups
+        )
+        let diskMtime: TimeInterval? = if let filePath, !filePath.isEmpty,
+            let attrs = try? FileManager.default.attributesOfItem(atPath: filePath),
+            let modDate = attrs[.modificationDate] as? Date
+        {
+            modDate.timeIntervalSince1970
+        } else {
+            nil
+        }
         
         let sql = """
-        INSERT INTO documents (id, title, file_path, syntax, content, highlights_json, group_name, updated_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, ''), ?, ?)
+        INSERT INTO documents (
+            id, title, display_title, file_path, syntax, content, highlights_json,
+            group_name, topic_cluster, excerpt, char_count, content_fingerprint, disk_mtime,
+            updated_at, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, ''), ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
+            display_title = excluded.display_title,
             file_path = excluded.file_path,
             syntax = excluded.syntax,
             content = excluded.content,
             highlights_json = excluded.highlights_json,
             group_name = COALESCE(?, documents.group_name),
+            topic_cluster = CASE WHEN COALESCE(?, documents.group_name) != '' THEN COALESCE(?, documents.group_name) ELSE excluded.topic_cluster END,
+            excerpt = excluded.excerpt,
+            char_count = excluded.char_count,
+            content_fingerprint = excluded.content_fingerprint,
+            disk_mtime = COALESCE(excluded.disk_mtime, documents.disk_mtime),
             updated_at = excluded.updated_at,
             created_at = COALESCE(documents.created_at, excluded.created_at);
         """
@@ -623,25 +680,39 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
             sqlite3_bind_text(stmt, 1, resolvedID, -1, self.transientDestructor)
             sqlite3_bind_text(stmt, 2, title, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 3, meta.displayTitle, -1, self.transientDestructor)
             if let filePath {
-                sqlite3_bind_text(stmt, 3, filePath, -1, self.transientDestructor)
+                sqlite3_bind_text(stmt, 4, filePath, -1, self.transientDestructor)
             } else {
-                sqlite3_bind_null(stmt, 3)
+                sqlite3_bind_null(stmt, 4)
             }
-            sqlite3_bind_text(stmt, 4, syntax, -1, self.transientDestructor)
-            sqlite3_bind_text(stmt, 5, content, -1, self.transientDestructor)
-            sqlite3_bind_text(stmt, 6, highlightsJSON, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 5, syntax, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 6, content, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 7, highlightsJSON, -1, self.transientDestructor)
             if let normalizedGroup {
-                sqlite3_bind_text(stmt, 7, normalizedGroup, -1, self.transientDestructor)
+                sqlite3_bind_text(stmt, 8, normalizedGroup, -1, self.transientDestructor)
             } else {
-                sqlite3_bind_null(stmt, 7)
+                sqlite3_bind_null(stmt, 8)
             }
-            sqlite3_bind_double(stmt, 8, now)
-            sqlite3_bind_double(stmt, 9, now)
-            if let normalizedGroup {
-                sqlite3_bind_text(stmt, 10, normalizedGroup, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 9, meta.topicCluster, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 10, meta.excerpt, -1, self.transientDestructor)
+            sqlite3_bind_int(stmt, 11, Int32(meta.charCount))
+            sqlite3_bind_text(stmt, 12, meta.contentFingerprint, -1, self.transientDestructor)
+            if let diskMtime {
+                sqlite3_bind_double(stmt, 13, diskMtime)
             } else {
-                sqlite3_bind_null(stmt, 10)
+                sqlite3_bind_null(stmt, 13)
+            }
+            sqlite3_bind_double(stmt, 14, now)
+            sqlite3_bind_double(stmt, 15, now)
+            if let normalizedGroup {
+                sqlite3_bind_text(stmt, 16, normalizedGroup, -1, self.transientDestructor)
+                sqlite3_bind_text(stmt, 17, normalizedGroup, -1, self.transientDestructor)
+                sqlite3_bind_text(stmt, 18, normalizedGroup, -1, self.transientDestructor)
+            } else {
+                sqlite3_bind_null(stmt, 16)
+                sqlite3_bind_null(stmt, 17)
+                sqlite3_bind_null(stmt, 18)
             }
             let rc = sqlite3_step(stmt)
             if rc != SQLITE_DONE {
@@ -650,89 +721,24 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         }
         sqlite3_finalize(stmt)
         
-        if let normalizedGroup, !normalizedGroup.isEmpty {
+        self.upsertDocumentFTSRow(
+            docID: resolvedID,
+            title: title,
+            displayTitle: meta.displayTitle,
+            topicCluster: normalizedGroup?.isEmpty == false ? normalizedGroup! : meta.topicCluster,
+            filePath: filePath,
+            content: content
+        )
+        
+        if let normalizedGroup, !normalizedGroup.isEmpty, normalizedGroup != "未分组" {
             self.registerDocumentGroupIfNeeded(normalizedGroup)
+            if !self.documentGroups.contains(normalizedGroup) {
+                self.documentGroups.append(normalizedGroup)
+            }
         }
         
-        let nowDate = Date(timeIntervalSince1970: now)
-        let fingerprint = StoredDocumentRecord.computeContentFingerprint(title: title, content: content)
-        if let trashIdx = self.trashedDocuments.firstIndex(where: { $0.id == resolvedID }) {
-            let existing = self.trashedDocuments.remove(at: trashIdx)
-            let resolvedGroup = normalizedGroup ?? existing.groupName
-            let updated = StoredDocumentRecord(
-                id: resolvedID,
-                title: title,
-                filePath: filePath,
-                syntax: syntax,
-                content: content,
-                highlightsJSON: highlightsJSON,
-                updatedAt: nowDate,
-                groupName: resolvedGroup,
-                deletedAt: existing.deletedAt,
-                createdAt: existing.createdAt ?? nowDate,
-                lifecycleStage: existing.lifecycleStage,
-                derivedFromJSON: existing.derivedFromJSON,
-                compactedIntoID: existing.compactedIntoID,
-                digestSummary: existing.digestSummary,
-                contentFingerprint: fingerprint
-            )
-            self.trashedDocuments.insert(updated, at: 0)
-            self.documentsRevision &+= 1
-        } else if let archIdx = self.archivedDocuments.firstIndex(where: { $0.id == resolvedID }) {
-            let existing = self.archivedDocuments.remove(at: archIdx)
-            let resolvedGroup = normalizedGroup ?? existing.groupName
-            let updated = StoredDocumentRecord(
-                id: resolvedID,
-                title: title,
-                filePath: filePath,
-                syntax: syntax,
-                content: content,
-                highlightsJSON: highlightsJSON,
-                updatedAt: nowDate,
-                groupName: resolvedGroup,
-                deletedAt: nil,
-                createdAt: existing.createdAt ?? nowDate,
-                lifecycleStage: .archived,
-                derivedFromJSON: existing.derivedFromJSON,
-                compactedIntoID: existing.compactedIntoID,
-                digestSummary: existing.digestSummary,
-                contentFingerprint: fingerprint
-            )
-            self.archivedDocuments.insert(updated, at: 0)
-            self.documentsRevision &+= 1
-        } else {
-            let existing: StoredDocumentRecord? = if let idx = self.documents.firstIndex(where: { $0.id == resolvedID }) {
-                self.documents.remove(at: idx)
-            } else {
-                nil
-            }
-            let resolvedGroup = normalizedGroup ?? existing?.groupName ?? ""
-            let updated = StoredDocumentRecord(
-                id: resolvedID,
-                title: title,
-                filePath: filePath,
-                syntax: syntax,
-                content: content,
-                highlightsJSON: highlightsJSON,
-                updatedAt: nowDate,
-                groupName: resolvedGroup,
-                deletedAt: nil,
-                createdAt: existing?.createdAt ?? nowDate,
-                lifecycleStage: existing?.lifecycleStage ?? .inbox,
-                derivedFromJSON: existing?.derivedFromJSON ?? "[]",
-                compactedIntoID: existing?.compactedIntoID,
-                digestSummary: existing?.digestSummary ?? "",
-                contentFingerprint: fingerprint
-            )
-            self.documents.insert(updated, at: 0)
-            if self.documents.count > 200 {
-                self.documents.removeLast(self.documents.count - 200)
-            }
-            if !resolvedGroup.isEmpty && resolvedGroup != "未分组" && !self.documentGroups.contains(resolvedGroup) {
-                self.documentGroups.append(resolvedGroup)
-            }
-            self.documentsRevision &+= 1
-        }
+        self.invalidateCachedDocumentBlobs()
+        self.documentsRevision &+= 1
     }
     
     
@@ -1046,6 +1052,12 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
             sqlite3_finalize(stmt)
         }
         
+        self.removeDocumentFTSRow(docID: id)
+        self.removeDocumentFTSRow(docID: cleanID)
+        self.removeDocumentFTSRow(docID: prefixedID)
+        if let filePath, !filePath.isEmpty {
+            self.removeDocumentFTSRow(docID: filePath)
+        }
         self.reloadDocuments()
     }
     
@@ -1074,6 +1086,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     /// Permanently deletes every snapshot currently in the trash.
     func emptyDocumentTrash() {
         
+        self.executeSQL("DELETE FROM documents_fts WHERE doc_id IN (SELECT id FROM documents WHERE deleted_at IS NOT NULL);")
         self.executeSQL("DELETE FROM documents WHERE deleted_at IS NOT NULL;")
         self.reloadDocuments()
     }
@@ -1124,14 +1137,36 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     ) {
         
         let cleanOldID = oldID.hasPrefix("doc:") ? String(oldID.dropFirst(4)) : oldID
-        let candidateOldIDs = Set([oldID, cleanOldID, "doc:\(cleanOldID)"])
+        let prefixedOldID = "doc:\(cleanOldID)"
         
-        let matchedOld = self.documents.first {
-            candidateOldIDs.contains($0.id) || (oldFilePath != nil && $0.filePath == oldFilePath)
+        func queryThinRow(ids: [String], path: String?) -> (id: String, groupName: String)? {
+            let sql = "SELECT id, COALESCE(group_name, '') FROM documents WHERE id = ? OR id = ? OR id = ? OR (? IS NOT NULL AND file_path = ?) LIMIT 1;"
+            var stmt: OpaquePointer?
+            var found: (String, String)?
+            if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, ids[0], -1, self.transientDestructor)
+                sqlite3_bind_text(stmt, 2, ids.count > 1 ? ids[1] : ids[0], -1, self.transientDestructor)
+                sqlite3_bind_text(stmt, 3, ids.count > 2 ? ids[2] : ids[0], -1, self.transientDestructor)
+                if let path, !path.isEmpty {
+                    sqlite3_bind_text(stmt, 4, path, -1, self.transientDestructor)
+                    sqlite3_bind_text(stmt, 5, path, -1, self.transientDestructor)
+                } else {
+                    sqlite3_bind_null(stmt, 4)
+                    sqlite3_bind_null(stmt, 5)
+                }
+                if sqlite3_step(stmt) == SQLITE_ROW,
+                   let idC = sqlite3_column_text(stmt, 0)
+                {
+                    let grp = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+                    found = (String(cString: idC), grp)
+                }
+            }
+            sqlite3_finalize(stmt)
+            return found
         }
-        let matchedNew = self.documents.first {
-            $0.id == newID || (newFilePath != nil && $0.filePath == newFilePath)
-        }
+        
+        let matchedOld = queryThinRow(ids: [oldID, cleanOldID, prefixedOldID], path: oldFilePath)
+        let matchedNew = queryThinRow(ids: [newID], path: newFilePath)
         
         let preservedGroup: String = {
             if let grp = matchedOld?.groupName, !grp.isEmpty { return grp }
@@ -1237,6 +1272,36 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
             }
             sqlite3_finalize(stmt)
         }
+        
+        // Recompute display_title & FTS5 entry for the renamed row without loading full corpus
+        let resolvedLookupID = (matchedOld != nil || matchedNew != nil) ? newID : oldID
+        if let body = self.fetchDocumentBodyOnly(id: resolvedLookupID, filePath: newFilePath ?? oldFilePath) {
+            let meta = IncrementalTopicClusterer.computeMeta(
+                title: newTitle,
+                filePath: newFilePath ?? oldFilePath,
+                syntax: "Plain Text",
+                explicitGroup: preservedGroup,
+                content: body,
+                knownClusters: self.documentGroups
+            )
+            let syncMetaSQL = "UPDATE documents SET display_title = ?, topic_cluster = CASE WHEN group_name != '' THEN group_name ELSE ? END WHERE id = ? OR id = ?;"
+            var metaStmt: OpaquePointer?
+            if sqlite3_prepare_v2(self.db, syncMetaSQL, -1, &metaStmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(metaStmt, 1, meta.displayTitle, -1, self.transientDestructor)
+                sqlite3_bind_text(metaStmt, 2, meta.topicCluster, -1, self.transientDestructor)
+                sqlite3_bind_text(metaStmt, 3, newID, -1, self.transientDestructor)
+                sqlite3_bind_text(metaStmt, 4, oldID, -1, self.transientDestructor)
+                sqlite3_step(metaStmt)
+            }
+            sqlite3_finalize(metaStmt)
+        }
+        if let oldRec = matchedOld, oldRec.id != newID {
+            self.removeDocumentFTSRow(docID: oldRec.id)
+        }
+        if let conflict = matchedNew, conflict.id != newID {
+            self.removeDocumentFTSRow(docID: conflict.id)
+        }
+        self.refreshDocumentFTSFromStoredRow(docID: newID)
         
         if reloadAfter {
             self.reloadDocuments()
@@ -2329,6 +2394,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     /// Reloads documents, weekly reports, and configuration entries from disk.
     func reloadAll() {
         
+        self.ensureTriageIndexAndFTSTables()
         self.reloadConfigs()
         self.reloadDocuments()
         self.reloadWeeklyReports()
@@ -2509,6 +2575,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         CREATE INDEX IF NOT EXISTS idx_documents_file_path ON documents(file_path) WHERE file_path IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_documents_group_name ON documents(group_name) WHERE group_name != '';
         """)
+        self.ensureTriageIndexAndFTSTables()
         self.ensureDailyStatsExtendedColumnsExist()
         self.ensureRemindersExtendedColumnsExist()
         self.executeSQL("CREATE INDEX IF NOT EXISTS idx_reminders_sort ON user_reminders(is_completed ASC, is_pinned DESC, due_date DESC);")
@@ -2885,75 +2952,60 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     }
     
     
+    func invalidateCachedDocumentBlobs() {
+        self._cachedDocuments = nil
+        self._cachedArchivedDocuments = nil
+        self._cachedTrashedDocuments = nil
+    }
+    
+    
+    private func queryStoredDocuments(whereClause: String, orderBy: String) -> [StoredDocumentRecord] {
+        let sql = """
+        SELECT \(Self.documentSelectColumns)
+        FROM documents
+        WHERE \(whereClause)
+        ORDER BY \(orderBy);
+        """
+        var items: [StoredDocumentRecord] = []
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let rec = Self.decodeStoredDocumentRow(stmt) {
+                    items.append(rec)
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+        return items
+    }
+    
+    
     func reloadDocuments() {
         
-        let cols = Self.documentSelectColumns
-        let activeSQL = """
-        SELECT \(cols)
-        FROM documents
-        WHERE deleted_at IS NULL AND COALESCE(lifecycle_stage, 'inbox') != 'archived'
-        ORDER BY CASE WHEN lifecycle_stage = 'canonical' THEN 0 ELSE 1 END, updated_at DESC
-        LIMIT 200;
-        """
-        var activeItems: [StoredDocumentRecord] = []
-        var activeStmt: OpaquePointer?
-        if sqlite3_prepare_v2(self.db, activeSQL, -1, &activeStmt, nil) == SQLITE_OK {
-            while sqlite3_step(activeStmt) == SQLITE_ROW {
-                if let rec = Self.decodeStoredDocumentRow(activeStmt) {
-                    activeItems.append(rec)
-                }
-            }
-        }
-        sqlite3_finalize(activeStmt)
-        
-        let archivedSQL = """
-        SELECT \(cols)
-        FROM documents
-        WHERE deleted_at IS NULL AND lifecycle_stage = 'archived'
-        ORDER BY updated_at DESC
-        LIMIT 300;
-        """
-        var archivedItems: [StoredDocumentRecord] = []
-        var archivedStmt: OpaquePointer?
-        if sqlite3_prepare_v2(self.db, archivedSQL, -1, &archivedStmt, nil) == SQLITE_OK {
-            while sqlite3_step(archivedStmt) == SQLITE_ROW {
-                if let rec = Self.decodeStoredDocumentRow(archivedStmt) {
-                    archivedItems.append(rec)
-                }
-            }
-        }
-        sqlite3_finalize(archivedStmt)
-        
-        let trashSQL = """
-        SELECT \(cols)
-        FROM documents
-        WHERE deleted_at IS NOT NULL
-        ORDER BY deleted_at DESC
-        LIMIT 200;
-        """
-        var trashItems: [StoredDocumentRecord] = []
-        var trashStmt: OpaquePointer?
-        if sqlite3_prepare_v2(self.db, trashSQL, -1, &trashStmt, nil) == SQLITE_OK {
-            while sqlite3_step(trashStmt) == SQLITE_ROW {
-                if let rec = Self.decodeStoredDocumentRow(trashStmt) {
-                    trashItems.append(rec)
-                }
-            }
-        }
-        sqlite3_finalize(trashStmt)
-        
-        self.documents = activeItems
-        self.archivedDocuments = archivedItems
-        self.trashedDocuments = trashItems
-        self.documentsRevision &+= 1
+        // Never hydrate 700 full-text bodies eagerly on save/rename/launch: invalidate lazy blob caches
+        // and read distinct group names strictly from the covering index.
+        self.invalidateCachedDocumentBlobs()
         
         var mergedGroups = self.loadStoredGroupList()
-        for item in activeItems where !item.groupName.isEmpty && item.groupName != "未分组" {
-            if !mergedGroups.contains(item.groupName) {
-                mergedGroups.append(item.groupName)
+        let groupSQL = """
+        SELECT DISTINCT group_name
+        FROM documents
+        WHERE deleted_at IS NULL AND COALESCE(lifecycle_stage, 'inbox') != 'archived' AND group_name != '';
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, groupSQL, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let ptr = sqlite3_column_text(stmt, 0) {
+                    let grp = String(cString: ptr).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !grp.isEmpty, grp != "未分组", !mergedGroups.contains(grp) {
+                        mergedGroups.append(grp)
+                    }
+                }
             }
         }
+        sqlite3_finalize(stmt)
         self.documentGroups = mergedGroups
+        self.documentsRevision &+= 1
     }
     
     

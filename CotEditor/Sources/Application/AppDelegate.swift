@@ -215,7 +215,6 @@ extension Logger {
                 try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled else { return }
                 AnalyticsManager.shared.startBackgroundDigestScheduler()
-                ScheduledAIDocumentOrganizer.shared.startScheduler()
                 ButlerToolbarTipBubbleController.shared.startListening()
                 CotProactiveDispatchService.shared.startBackgroundScheduler()
                 ButlerDailyReportService.shared.startBackgroundScheduler()
