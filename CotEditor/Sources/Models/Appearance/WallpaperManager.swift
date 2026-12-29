@@ -249,7 +249,6 @@ final class WallpaperManager {
     private let database: CotLocalDatabase
     private let storageDirectory: URL
     @ObservationIgnored private var isReloadingFromDatabase = false
-    @ObservationIgnored private lazy var ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let rawImageCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.totalCostLimit = 24 * 1024 * 1024
@@ -786,34 +785,64 @@ final class WallpaperManager {
     
     
     /// Returns a cached pre-blurred backdrop image for zero-lag editor window compositing.
+    ///
+    /// Decodes custom wallpapers directly at the compact 640px blur working size (bypassing 2048px raw decoding)
+    /// and uses a short-lived software `CIContext` so zero Metal/CoreImage GPU surfaces stay pinned at idle.
     func activeBackdropImage() -> NSImage? {
         guard self.spec.isEnabled else { return nil }
-        let raw = self.artworkImage(for: self.spec.selectedID)
         // Quantize blur radius to 2px steps so continuous slider dragging stays silky 120fps.
         let quantizedBlur = Int((self.spec.blurRadius / 2.0).rounded()) * 2
-        guard quantizedBlur >= 2 else { return raw }
+        guard quantizedBlur >= 2 else {
+            return self.artworkImage(for: self.spec.selectedID)
+        }
         
         let cacheKey = "\(self.spec.selectedID)|\(quantizedBlur)" as NSString
         if let cached = self.blurredImageCache.object(forKey: cacheKey) {
             return cached
         }
-        // Downsample large custom wallpapers to max 640px before Gaussian blur so GPU pass is instantaneous.
-        let blurInput = Self.downsample(raw, maxSide: 640)
+        
+        let (blurInput, sourceReferenceWidth) = self.compactBlurInput(for: self.spec.selectedID, maxPixelSize: 640)
         guard let cg = blurInput.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return raw
+            return blurInput
         }
         let ciInput = CIImage(cgImage: cg)
-        guard let filter = CIFilter(name: "CIGaussianBlur") else { return raw }
-        let scaledRadius = Double(quantizedBlur) * (Double(cg.width) / max(Double(raw.size.width), Double(cg.width), 1.0))
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return blurInput }
+        let scaledRadius = Double(quantizedBlur) * (Double(cg.width) / max(sourceReferenceWidth, Double(cg.width), 1.0))
         filter.setValue(ciInput.clampedToExtent(), forKey: kCIInputImageKey)
         filter.setValue(max(1.0, scaledRadius), forKey: kCIInputRadiusKey)
-        guard let output = filter.outputImage?.cropped(to: ciInput.extent),
-              let outCG = self.ciContext.createCGImage(output, from: ciInput.extent)
-        else { return raw }
         
-        let blurred = NSImage(cgImage: outCG, size: blurInput.size)
+        let transientContext = CIContext(options: [
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: true,
+        ])
+        guard let output = filter.outputImage?.cropped(to: ciInput.extent),
+              let outCG = transientContext.createCGImage(output, from: ciInput.extent)
+        else { return blurInput }
+        
+        let blurred = NSImage(cgImage: outCG, size: NSSize(width: outCG.width, height: outCG.height))
         self.blurredImageCache.setObject(blurred, forKey: cacheKey, cost: Self.estimatedImageCost(blurred))
         return blurred
+    }
+    
+    
+    /// Decodes a compact 640px working image directly from disk (avoiding a 9 MB 2048px decode when blurring).
+    private func compactBlurInput(for id: String, maxPixelSize: Int) -> (image: NSImage, sourceWidth: Double) {
+        if let cachedRaw = self.rawImageCache.object(forKey: id as NSString) {
+            return (Self.downsample(cachedRaw, maxSide: CGFloat(maxPixelSize)), Double(cachedRaw.size.width))
+        }
+        if let record = self.customRecords.first(where: { $0.id == id }) {
+            let url = self.database.ensureDiskFileFromMediaBlob(
+                namespace: .wallpaper,
+                relativePath: record.filename,
+                rootDirectory: self.storageDirectory
+            ) ?? self.storageDirectory.appending(path: record.filename)
+            if let compact = Self.downsampledImage(from: url, maxPixelSize: maxPixelSize) {
+                return (compact, 2048.0)
+            }
+        }
+        let item = Self.builtInItems.first(where: { $0.id == id }) ?? Self.builtInItems[0]
+        let rendered = Self.renderProceduralArtwork(item: item, size: NSSize(width: 640, height: 420))
+        return (rendered, Double(rendered.size.width))
     }
     
     

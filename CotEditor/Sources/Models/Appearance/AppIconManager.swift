@@ -402,18 +402,19 @@ final class AppIconManager {
     }
     
     
-    /// Applies the user's saved icon customization on app launch without rewriting default disk icon unnecessarily.
+    /// Applies the user's saved icon customization on app launch without allocating a 2048px bitmap
+    /// when the default bundle icon is active (saving ~24 MB of permanent CGImage memory).
     func applySavedAppIconOnLaunch() {
-        let image = self.cachedLaunchRenderedIcon() ?? {
-            let rendered = self.renderIcon(size: 1024)
+        guard self.spec != .default else {
+            NSApp.applicationIconImage = nil
+            return
+        }
+        let dockIcon = self.cachedLaunchRenderedIcon() ?? {
+            let rendered = self.renderDockIcon()
             self.saveLaunchRenderedIconCache(rendered)
             return rendered
         }()
-        NSApp.applicationIconImage = image
-        guard !Self.isRunningUnitTests else { return }
-        if self.spec != .default {
-            self.scheduleBundleIconSync(image: image)
-        }
+        NSApp.applicationIconImage = dockIcon
     }
     
     
@@ -421,11 +422,24 @@ final class AppIconManager {
     func applyIconToSystemAndDock() {
         self.dockApplyTask?.cancel()
         self.refreshPreview()
-        let fullIcon = self.renderIcon(size: 1024)
-        self.saveLaunchRenderedIconCache(fullIcon)
-        NSApp.applicationIconImage = fullIcon
+        guard self.spec != .default else {
+            NSApp.applicationIconImage = nil
+            return
+        }
+        let dockIcon = self.renderDockIcon()
+        self.saveLaunchRenderedIconCache(dockIcon)
+        NSApp.applicationIconImage = dockIcon
         guard !Self.isRunningUnitTests else { return }
+        let fullIcon = self.renderIcon(size: 1024)
         self.scheduleBundleIconSync(image: fullIcon)
+    }
+    
+    
+    /// Renders a 256px (128pt @2x) Dock icon (~256 KB instead of 16–24 MB for a 1024pt bitmap).
+    private func renderDockIcon() -> NSImage {
+        let rendered = self.renderIcon(size: 256)
+        rendered.size = NSSize(width: 128, height: 128)
+        return rendered
     }
     
     
@@ -697,9 +711,9 @@ final class AppIconManager {
               let metaData = try? Data(contentsOf: self.launchCacheMetaURL),
               let saved = String(data: metaData, encoding: .utf8),
               saved == expected,
-              let img = NSImage(contentsOf: self.launchCacheImageURL)
+              let cg = ImageDownsamplingCache.downsampleCGImage(from: self.launchCacheImageURL, maxPixelSize: 256)
         else { return nil }
-        return img
+        return NSImage(cgImage: cg, size: NSSize(width: 128, height: 128))
     }
     
     
@@ -745,10 +759,15 @@ final class AppIconManager {
         self.dockApplyTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled, let self else { return }
-            let fullIcon = self.renderIcon(size: 1024)
-            self.saveLaunchRenderedIconCache(fullIcon)
-            NSApp.applicationIconImage = fullIcon
+            guard self.spec != .default else {
+                NSApp.applicationIconImage = nil
+                return
+            }
+            let dockIcon = self.renderDockIcon()
+            self.saveLaunchRenderedIconCache(dockIcon)
+            NSApp.applicationIconImage = dockIcon
             guard !Self.isRunningUnitTests else { return }
+            let fullIcon = self.renderIcon(size: 1024)
             self.scheduleBundleIconSync(image: fullIcon)
         }
     }
@@ -756,7 +775,12 @@ final class AppIconManager {
     
     private func scheduleBundleIconSync(image: NSImage) {
         let bundlePath = Bundle.main.bundleURL.path
-        guard bundlePath.hasSuffix(".app") else { return }
+        // Never write Finder Icon\r resource forks into DerivedData or temp bundles (breaks incremental codesign).
+        guard bundlePath.hasSuffix(".app"),
+              !bundlePath.contains("/DerivedData/"),
+              !bundlePath.hasPrefix("/tmp/"),
+              !bundlePath.hasPrefix("/private/tmp/")
+        else { return }
         self.applyTask?.cancel()
         self.applyTask = Task {
             try? await Task.sleep(for: .milliseconds(160))

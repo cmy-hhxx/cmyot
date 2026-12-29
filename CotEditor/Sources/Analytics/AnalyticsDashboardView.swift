@@ -2555,6 +2555,21 @@ final class DashboardHeroCoverStore {
     }
     
     
+    func releaseDecodedImage() {
+        self.toneExtractionTask?.cancel()
+        self.toneExtractionTask = nil
+        self.initialToneSample = nil
+        self.coverImage = nil
+    }
+    
+    
+    func reloadFromDatabaseIfNeeded() {
+        if self.coverImage == nil {
+            self.reloadFromDatabase()
+        }
+    }
+    
+    
     func reloadFromDatabase() {
         self.isReloading = true
         let rawFocalX = Double(self.database.string(forKey: CotLocalDatabase.ConfigKey.dashboardHeroCoverFocalX))
@@ -4209,62 +4224,94 @@ private struct DashboardAchievementHeroBar<EmbeddedRow1: View>: View {
         let laneCount = max(1, min(3, Int(floor((size.height + laneGap) / minLanePitch))))
         let totalTrackH = CGFloat(laneCount) * pillHeight + CGFloat(max(0, laneCount - 1)) * laneGap
         let topOrigin = max(0, (size.height - totalTrackH) * 0.5)
-        let maxW = items.map { DashboardHeroDanmakuScheduler.estimatedPillSize(for: $0.text).width }.max() ?? 116
-        let step = maxW + 52
+        let maxW: CGFloat = items.map { DashboardHeroDanmakuScheduler.estimatedPillSize(for: $0.text).width }.max() ?? 116
+        let step: CGFloat = maxW + 52
         let perLaneCount = max(1, Int(ceil(Double(items.count) / Double(laneCount))))
-        let cycle = max(size.width + maxW + 72, CGFloat(perLaneCount) * step)
+        let cycle: CGFloat = max(size.width + maxW + 72, CGFloat(perLaneCount) * step)
         
         return ZStack(alignment: .topLeading) {
             if size.height >= pillHeight {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                    let lane = idx % laneCount
-                    let pillSize = DashboardHeroDanmakuScheduler.estimatedPillSize(for: item.text)
-                    let speed: CGFloat = switch lane {
-                        case 0: 21.0
-                        case 1: 16.5
-                        default: 24.5
-                    }
-                    let phaseOffset = CGFloat(lane) * (step * 0.46)
-                    let raw = CGFloat(elapsed) * speed + CGFloat(idx / laneCount) * step + phaseOffset
-                    let travel = raw.truncatingRemainder(dividingBy: cycle)
-                    let centerX = (size.width + maxW * 0.5) - travel
-                    let centerY = topOrigin + CGFloat(lane) * minLanePitch + pillHeight * 0.5
-                    let edgeDist = min(centerX - pillSize.width * 0.5, size.width - (centerX + pillSize.width * 0.5))
-                    let fade = min(1.0, max(0.0, Double(edgeDist / 34.0)))
-                    if fade > 0.02 {
-                        let normalizedX = Double(centerX / max(1, size.width))
-                        let localBgTone = self.toneSnapshot.danmakuTone(atNormalizedX: normalizedX)
-                        let pillGlass = HeroAdaptiveGlassTokens.resolve(
-                            for: localBgTone,
-                            hasPhoto: hasPhoto,
-                            hovered: false,
-                            palette: self.palette
-                        )
-                        let dotColor = HeroAdaptiveGlassTokens.danmakuAccentDot(
-                            for: item.tone,
-                            background: localBgTone,
-                            palette: self.palette
-                        )
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(dotColor)
-                                .frame(width: 5, height: 5)
-                            Text(item.text)
-                                .font(.system(size: self.compact ? 11.5 : 12, weight: .medium))
-                                .foregroundStyle(pillGlass.ink)
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 11)
-                        .frame(height: pillHeight)
-                        .background {
-                            self.adaptiveGlassCapsule(glass: pillGlass)
-                        }
-                        .position(x: centerX, y: centerY)
-                        .opacity(fade)
-                    }
+                    self.danmakuPillItem(
+                        idx: idx,
+                        item: item,
+                        size: size,
+                        pillHeight: pillHeight,
+                        minLanePitch: minLanePitch,
+                        laneCount: laneCount,
+                        topOrigin: topOrigin,
+                        maxW: maxW,
+                        step: step,
+                        cycle: cycle,
+                        elapsed: elapsed,
+                        hasPhoto: hasPhoto
+                    )
                 }
             }
+        }
+    }
+    
+    
+    @ViewBuilder
+    private func danmakuPillItem(
+        idx: Int,
+        item: DashboardHeroDanmakuScheduler.Item,
+        size: CGSize,
+        pillHeight: CGFloat,
+        minLanePitch: CGFloat,
+        laneCount: Int,
+        topOrigin: CGFloat,
+        maxW: CGFloat,
+        step: CGFloat,
+        cycle: CGFloat,
+        elapsed: TimeInterval,
+        hasPhoto: Bool
+    ) -> some View {
+        let lane = idx % laneCount
+        let pillSize = DashboardHeroDanmakuScheduler.estimatedPillSize(for: item.text)
+        let speed: CGFloat = switch lane {
+            case 0: 21.0
+            case 1: 16.5
+            default: 24.5
+        }
+        let phaseOffset: CGFloat = CGFloat(lane) * (step * 0.46)
+        let raw: CGFloat = CGFloat(elapsed) * speed + CGFloat(idx / laneCount) * step + phaseOffset
+        let travel: CGFloat = raw.truncatingRemainder(dividingBy: cycle)
+        let centerX: CGFloat = (size.width + maxW * 0.5) - travel
+        let centerY: CGFloat = topOrigin + CGFloat(lane) * minLanePitch + pillHeight * 0.5
+        let edgeDist: CGFloat = min(centerX - pillSize.width * 0.5, size.width - (centerX + pillSize.width * 0.5))
+        let fade: Double = min(1.0, max(0.0, Double(edgeDist / 34.0)))
+        if fade > 0.02 {
+            let normalizedX = Double(centerX / max(1, size.width))
+            let localBgTone = self.toneSnapshot.danmakuTone(atNormalizedX: normalizedX)
+            let pillGlass = HeroAdaptiveGlassTokens.resolve(
+                for: localBgTone,
+                hasPhoto: hasPhoto,
+                hovered: false,
+                palette: self.palette
+            )
+            let dotColor = HeroAdaptiveGlassTokens.danmakuAccentDot(
+                for: item.tone,
+                background: localBgTone,
+                palette: self.palette
+            )
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 5, height: 5)
+                Text(item.text)
+                    .font(.system(size: self.compact ? 11.5 : 12, weight: .medium))
+                    .foregroundStyle(pillGlass.ink)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 11)
+            .frame(height: pillHeight)
+            .background {
+                self.adaptiveGlassCapsule(glass: pillGlass)
+            }
+            .position(x: centerX, y: centerY)
+            .opacity(fade)
         }
     }
 }
@@ -6798,170 +6845,168 @@ private struct NightingaleRoseCanvas: View, Animatable {
     
     
     var body: some View {
-        let progress = max(0.0, min(1.0, self.reveal))
-        
+        let progress: CGFloat = max(0.0, min(1.0, self.reveal))
         Canvas { context, size in
-            guard size.width.isFinite, size.height.isFinite,
-                  size.width > 8, size.height > 8 else { return }
-            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-            let labelMargin: CGFloat = self.detailed ? 24 : 13
-            let outerLimit = max(16, min(size.width, size.height) * 0.5 - labelMargin)
-            let innerR = max(self.detailed ? 22 : 13, outerLimit * (self.detailed ? 0.27 : 0.30))
-            let maxPetalSpan = max(8, outerLimit - innerR)
+            self.drawRose(in: &context, size: size, progress: progress)
+        }
+    }
+    
+    
+    private func drawRose(in context: inout GraphicsContext, size: CGSize, progress: CGFloat) {
+        guard size.width.isFinite, size.height.isFinite,
+              size.width > 8, size.height > 8 else { return }
+        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+        let labelMargin: CGFloat = self.detailed ? 24 : 13
+        let outerLimit: CGFloat = max(16, min(size.width, size.height) * 0.5 - labelMargin)
+        let innerMin: CGFloat = self.detailed ? 22 : 13
+        let innerScale: CGFloat = self.detailed ? 0.27 : 0.30
+        let innerR: CGFloat = max(innerMin, outerLimit * innerScale)
+        let maxPetalSpan: CGFloat = max(8, outerLimit - innerR)
+        
+        self.drawRoseGrid(in: &context, center: center, innerR: innerR, outerLimit: outerLimit, maxPetalSpan: maxPetalSpan)
+        self.drawRosePetals(in: &context, center: center, innerR: innerR, outerLimit: outerLimit, maxPetalSpan: maxPetalSpan, progress: progress)
+        self.drawRoseDialAndCore(in: &context, center: center, innerR: innerR, outerLimit: outerLimit)
+    }
+    
+    
+    private func drawRoseGrid(
+        in context: inout GraphicsContext,
+        center: CGPoint,
+        innerR: CGFloat,
+        outerLimit: CGFloat,
+        maxPetalSpan: CGFloat
+    ) {
+        let fracs: [CGFloat] = self.detailed ? [0.33, 0.66, 1.0] : [0.5, 1.0]
+        let ringWidth: CGFloat = self.detailed ? 0.7 : 0.6
+        for frac in fracs {
+            let r: CGFloat = innerR + maxPetalSpan * frac
+            let ringRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+            let ringAlpha: Double = frac == 1.0 ? 1.15 : 0.85
+            let dash: [CGFloat] = frac < 1.0 ? [2, 2.5] : []
+            context.stroke(
+                Circle().path(in: ringRect),
+                with: .color(self.palette.hairline.opacity(ringAlpha)),
+                style: StrokeStyle(lineWidth: ringWidth, dash: dash)
+            )
+        }
+        for deg in stride(from: -90.0, to: 270.0, by: 90.0) {
+            let rad: Double = deg * .pi / 180.0
+            let cosR = CGFloat(cos(rad))
+            let sinR = CGFloat(sin(rad))
+            var spoke = Path()
+            spoke.move(to: CGPoint(x: center.x + cosR * innerR, y: center.y + sinR * innerR))
+            spoke.addLine(to: CGPoint(x: center.x + cosR * outerLimit, y: center.y + sinR * outerLimit))
+            context.stroke(spoke, with: .color(self.palette.hairline.opacity(0.65)), lineWidth: 0.55)
+        }
+    }
+    
+    
+    private func drawRosePetals(
+        in context: inout GraphicsContext,
+        center: CGPoint,
+        innerR: CGFloat,
+        outerLimit: CGFloat,
+        maxPetalSpan: CGFloat,
+        progress: CGFloat
+    ) {
+        let slices = self.metrics.slices
+        let totalSlices = max(1, slices.count)
+        let stepAngle: Double = 360.0 / Double(totalSlices)
+        let hasHover = (self.hoveredSliceIndex != nil)
+        let peakIndex = slices.max(by: { $0.intensity < $1.intensity })?.index
+        let padDeg: Double = self.detailed ? 1.4 : 1.5
+        
+        for slice in slices {
+            let startDeg: Double = -90.0 + Double(slice.index) * stepAngle + padDeg
+            let endDeg: Double = -90.0 + Double(slice.index + 1) * stepAngle - padDeg
+            let stagger: CGFloat = CGFloat(slice.index) / CGFloat(totalSlices) * 0.28
+            let localReveal: CGFloat = max(0.0, min(1.0, (progress - stagger) / max(0.01, 1.0 - stagger)))
+            let easedReveal: Double = 1.0 - pow(1.0 - Double(localReveal), 3.0)
+            let radiusFactor: Double = max(0.18, sqrt(max(0.02, slice.intensity))) * easedReveal
+            let isHovered = (self.hoveredSliceIndex == slice.index)
+            let hoverLift: CGFloat = isHovered ? (self.detailed ? 3.5 : 2.2) : 0.0
+            let petalOuter: CGFloat = innerR + max(2.0, maxPetalSpan * CGFloat(radiusFactor) + hoverLift)
             
-            // Precision chronometer rings & cardinal radial spokes
-            for frac in (self.detailed ? [0.33, 0.66, 1.0] : [0.5, 1.0]) {
-                let r = innerR + maxPetalSpan * CGFloat(frac)
-                let ringRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-                context.stroke(
-                    Circle().path(in: ringRect),
-                    with: .color(self.palette.hairline.opacity(frac == 1.0 ? 1.15 : 0.85)),
-                    style: StrokeStyle(lineWidth: self.detailed ? 0.7 : 0.6, dash: frac < 1.0 ? [2, 2.5] : [])
-                )
-            }
-            for deg in stride(from: -90.0, to: 270.0, by: 90.0) {
-                let rad = deg * .pi / 180.0
-                var spoke = Path()
-                spoke.move(to: CGPoint(x: center.x + CGFloat(cos(rad)) * innerR, y: center.y + CGFloat(sin(rad)) * innerR))
-                spoke.addLine(to: CGPoint(x: center.x + CGFloat(cos(rad)) * outerLimit, y: center.y + CGFloat(sin(rad)) * outerLimit))
-                context.stroke(spoke, with: .color(self.palette.hairline.opacity(0.65)), lineWidth: 0.55)
-            }
+            var petal = Path()
+            petal.addArc(center: center, radius: innerR, startAngle: .degrees(startDeg), endAngle: .degrees(endDeg), clockwise: false)
+            petal.addArc(center: center, radius: petalOuter, startAngle: .degrees(endDeg), endAngle: .degrees(startDeg), clockwise: true)
+            petal.closeSubpath()
             
-            let slices = self.metrics.slices
-            let totalSlices = max(1, slices.count)
-            let stepAngle = 360.0 / Double(totalSlices)
-            let hasHover = (self.hoveredSliceIndex != nil)
-            let peakIndex = slices.max(by: { $0.intensity < $1.intensity })?.index
+            let tipColor = self.petalTipColor(intensity: slice.intensity)
+            let baseColor = slice.intensity >= 0.18 ? tipColor.opacity(0.42) : self.palette.emptyDot.opacity(0.65)
+            let fillAlpha: Double = isHovered ? 1.0 : (hasHover ? 0.48 : 0.92)
+            let revealAlpha: Double = fillAlpha * max(0.25, easedReveal)
+            let gradient = Gradient(colors: [baseColor.opacity(revealAlpha), tipColor.opacity(revealAlpha)])
+            context.fill(petal, with: .radialGradient(gradient, center: center, startRadius: innerR, endRadius: petalOuter))
             
-            for slice in slices {
-                let padDeg = self.detailed ? 1.4 : 1.5
-                let startDeg = -90.0 + Double(slice.index) * stepAngle + padDeg
-                let endDeg = -90.0 + Double(slice.index + 1) * stepAngle - padDeg
-                let stagger = CGFloat(slice.index) / CGFloat(totalSlices) * 0.28
-                let localReveal = max(0.0, min(1.0, (progress - stagger) / max(0.01, 1.0 - stagger)))
-                let easedReveal = 1.0 - pow(1.0 - Double(localReveal), 3.0)
-                let radiusFactor = max(0.18, sqrt(max(0.02, slice.intensity))) * easedReveal
-                let isHovered = (self.hoveredSliceIndex == slice.index)
-                let hoverLift: CGFloat = isHovered ? (self.detailed ? 3.5 : 2.2) : 0.0
-                let petalOuter = innerR + max(2.0, maxPetalSpan * CGFloat(radiusFactor) + hoverLift)
-                
-                var petal = Path()
-                petal.addArc(
-                    center: center,
-                    radius: innerR,
-                    startAngle: .degrees(startDeg),
-                    endAngle: .degrees(endDeg),
-                    clockwise: false
-                )
-                petal.addArc(
-                    center: center,
-                    radius: petalOuter,
-                    startAngle: .degrees(endDeg),
-                    endAngle: .degrees(startDeg),
-                    clockwise: true
-                )
-                petal.closeSubpath()
-                
-                let tipColor: Color = {
-                    if slice.intensity >= 0.72 { return self.palette.tokens.heat3 }
-                    if slice.intensity >= 0.42 { return self.palette.accentFill }
-                    if slice.intensity >= 0.18 { return self.palette.mint }
-                    return self.palette.emptyDot
-                }()
-                let baseColor = slice.intensity >= 0.18 ? tipColor.opacity(0.42) : self.palette.emptyDot.opacity(0.65)
-                let fillAlpha = isHovered ? 1.0 : (hasHover ? 0.48 : 0.92)
-                context.fill(
-                    petal,
-                    with: .radialGradient(
-                        Gradient(colors: [
-                            baseColor.opacity(fillAlpha * max(0.25, easedReveal)),
-                            tipColor.opacity(fillAlpha * max(0.25, easedReveal)),
-                        ]),
-                        center: center,
-                        startRadius: innerR,
-                        endRadius: petalOuter
-                    )
-                )
-                if isHovered || (slice.index == peakIndex && slice.intensity >= 0.35) {
-                    context.stroke(
-                        petal,
-                        with: .color(isHovered ? self.palette.pine.opacity(0.85) : tipColor.opacity(0.92)),
-                        lineWidth: isHovered ? 1.25 : 0.85
-                    )
-                }
-                
-                if self.detailed, slice.index.isMultiple(of: 2) {
-                    let midRad = (startDeg + endDeg) * 0.5 * .pi / 180.0
-                    let labelR = outerLimit + 13
-                    let lx = center.x + CGFloat(cos(midRad)) * labelR
-                    let ly = center.y + CGFloat(sin(midRad)) * labelR
-                    context.draw(
-                        Text(slice.label)
-                            .font(.system(size: 10, weight: isHovered ? .bold : .medium, design: .rounded).monospacedDigit())
-                            .foregroundStyle(isHovered ? self.palette.pine : self.palette.secondaryInk),
-                        at: CGPoint(x: lx, y: ly),
-                        anchor: .center
-                    )
-                }
+            if isHovered || (slice.index == peakIndex && slice.intensity >= 0.35) {
+                let strokeColor = isHovered ? self.palette.pine.opacity(0.85) : tipColor.opacity(0.92)
+                context.stroke(petal, with: .color(strokeColor), lineWidth: isHovered ? 1.25 : 0.85)
             }
             
-            // Compact clock dial markers directly around the rose (00 / 06 / 12 / 18)
-            if !self.detailed {
-                let markers: [(String, Double)] = [
-                    ("00", -90.0),
-                    ("06", 0.0),
-                    ("12", 90.0),
-                    ("18", 180.0),
-                ]
-                let labelR = outerLimit + 8.5
-                for (text, deg) in markers {
-                    let rad = deg * .pi / 180.0
-                    let lx = center.x + CGFloat(cos(rad)) * labelR
-                    let ly = center.y + CGFloat(sin(rad)) * labelR
-                    context.draw(
-                        Text(text)
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(self.palette.mutedInk),
-                        at: CGPoint(x: lx, y: ly),
-                        anchor: .center
-                    )
-                }
+            if self.detailed, slice.index.isMultiple(of: 2) {
+                let midRad: Double = (startDeg + endDeg) * 0.5 * .pi / 180.0
+                let labelR: CGFloat = outerLimit + 13
+                let pt = CGPoint(x: center.x + CGFloat(cos(midRad)) * labelR, y: center.y + CGFloat(sin(midRad)) * labelR)
+                let labelFont = Font.system(size: 10, weight: isHovered ? .bold : .medium, design: .rounded).monospacedDigit()
+                let labelColor = isHovered ? self.palette.pine : self.palette.secondaryInk
+                context.draw(Text(slice.label).font(labelFont).foregroundStyle(labelColor), at: pt, anchor: .center)
             }
-            
-            let coreRect = CGRect(x: center.x - innerR + 1, y: center.y - innerR + 1, width: (innerR - 1) * 2, height: (innerR - 1) * 2)
-            context.fill(Circle().path(in: coreRect), with: .color(self.palette.card))
-            context.stroke(Circle().path(in: coreRect), with: .color(self.palette.hairline), lineWidth: 0.6)
-            
-            // Peak hour label directly inside the rose core
-            let activeHoveredSlice: BusynessHourSlice? = self.hoveredSliceIndex.flatMap { idx in
-                self.metrics.slices.indices.contains(idx) ? self.metrics.slices[idx] : nil
+        }
+    }
+    
+    
+    private func petalTipColor(intensity: Double) -> Color {
+        if intensity >= 0.72 { return self.palette.tokens.heat3 }
+        if intensity >= 0.42 { return self.palette.accentFill }
+        if intensity >= 0.18 { return self.palette.mint }
+        return self.palette.emptyDot
+    }
+    
+    
+    private func drawRoseDialAndCore(
+        in context: inout GraphicsContext,
+        center: CGPoint,
+        innerR: CGFloat,
+        outerLimit: CGFloat
+    ) {
+        if !self.detailed {
+            let markers: [(String, Double)] = [("00", -90.0), ("06", 0.0), ("12", 90.0), ("18", 180.0)]
+            let labelR: CGFloat = outerLimit + 8.5
+            let markerFont = Font.system(size: 9.5, weight: .medium, design: .monospaced).monospacedDigit()
+            for (text, deg) in markers {
+                let rad: Double = deg * .pi / 180.0
+                let pt = CGPoint(x: center.x + CGFloat(cos(rad)) * labelR, y: center.y + CGFloat(sin(rad)) * labelR)
+                context.draw(Text(text).font(markerFont).foregroundStyle(self.palette.mutedInk), at: pt, anchor: .center)
             }
-            let corePrimary = activeHoveredSlice.map { "\($0.index * 2)h" }
-                ?? (self.metrics.peakHourLabel.split(separator: ":").first.map { "\($0)h" } ?? "12h")
-            if self.detailed {
-                context.draw(
-                    Text(activeHoveredSlice?.label ?? self.metrics.peakHourLabel)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(self.palette.pine),
-                    at: CGPoint(x: center.x, y: center.y - 5),
-                    anchor: .center
-                )
-                context.draw(
-                    Text(activeHoveredSlice != nil ? "当前" : "峰值")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(self.palette.mutedInk),
-                    at: CGPoint(x: center.x, y: center.y + 8),
-                    anchor: .center
-                )
-            } else {
-                context.draw(
-                    Text(corePrimary)
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(self.palette.pine),
-                    at: center,
-                    anchor: .center
-                )
-            }
+        }
+        
+        let coreSide: CGFloat = (innerR - 1) * 2
+        let coreRect = CGRect(x: center.x - innerR + 1, y: center.y - innerR + 1, width: coreSide, height: coreSide)
+        context.fill(Circle().path(in: coreRect), with: .color(self.palette.card))
+        context.stroke(Circle().path(in: coreRect), with: .color(self.palette.hairline), lineWidth: 0.6)
+        
+        let activeHoveredSlice: BusynessHourSlice? = self.hoveredSliceIndex.flatMap { idx in
+            self.metrics.slices.indices.contains(idx) ? self.metrics.slices[idx] : nil
+        }
+        let corePrimary: String = activeHoveredSlice.map { "\($0.index * 2)h" }
+            ?? (self.metrics.peakHourLabel.split(separator: ":").first.map { "\($0)h" } ?? "12h")
+        if self.detailed {
+            let topFont = Font.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit()
+            context.draw(
+                Text(activeHoveredSlice?.label ?? self.metrics.peakHourLabel).font(topFont).foregroundStyle(self.palette.pine),
+                at: CGPoint(x: center.x, y: center.y - 5),
+                anchor: .center
+            )
+            let subFont = Font.system(size: 9.5, weight: .medium)
+            context.draw(
+                Text(activeHoveredSlice != nil ? "当前" : "峰值").font(subFont).foregroundStyle(self.palette.mutedInk),
+                at: CGPoint(x: center.x, y: center.y + 8),
+                anchor: .center
+            )
+        } else {
+            let coreFont = Font.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit()
+            context.draw(Text(corePrimary).font(coreFont).foregroundStyle(self.palette.pine), at: center, anchor: .center)
         }
     }
 }

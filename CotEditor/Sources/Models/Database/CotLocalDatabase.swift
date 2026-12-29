@@ -333,12 +333,13 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         if let cached = self.cachedConfigEntries {
             return cached
         }
-        let entries = self.configMap
-            .map { key, value in
-                DatabaseConfigEntry(
+        let entries = self.configTimestamps
+            .map { key, ts in
+                let value = self.configMap[key] ?? self.queryConfigValue(forKey: key) ?? ""
+                return DatabaseConfigEntry(
                     key: key,
                     value: value,
-                    updatedAt: Date(timeIntervalSince1970: self.configTimestamps[key] ?? 0)
+                    updatedAt: Date(timeIntervalSince1970: ts)
                 )
             }
             .sorted { $0.key < $1.key }
@@ -349,7 +350,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     /// Current number of persisted key-value config entries without sorting or allocating records.
     var configCount: Int {
         _ = self.configRevision
-        return self.configMap.count
+        return self.configTimestamps.count
     }
     
     /// Monotonically incremented whenever any config entry changes.
@@ -366,7 +367,9 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     private var userDefaultsSyncObserver: (any NSObjectProtocol)?
     private var userDefaultsSyncTask: Task<Void, Never>?
     private var isApplyingSyncedDefaults = false
+    private static let inlineConfigMaxBytes = 4096
     @ObservationIgnored private var configMap: [String: String] = [:]
+    @ObservationIgnored private var deferredLargeConfigKeys: Set<String> = []
     @ObservationIgnored private var configTimestamps: [String: TimeInterval] = [:]
     @ObservationIgnored private var cachedConfigEntries: [DatabaseConfigEntry]?
     @ObservationIgnored private var hasLoadedConfigMap = false
@@ -437,7 +440,13 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     func string(forKey key: String, default defaultValue: String = "") -> String {
         
         if self.hasLoadedConfigMap {
-            return self.configMap[key] ?? defaultValue
+            if let inline = self.configMap[key] {
+                return inline
+            }
+            if self.deferredLargeConfigKeys.contains(key) {
+                return self.queryConfigValue(forKey: key) ?? defaultValue
+            }
+            return defaultValue
         }
         return self.queryConfigValue(forKey: key) ?? defaultValue
     }
@@ -463,7 +472,8 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     /// Writes a string configuration value to the database and refreshes observers.
     func set(_ value: String, forKey key: String) {
         
-        if self.hasLoadedConfigMap, self.configMap[key] == value {
+        let isLarge = value.utf8.count > Self.inlineConfigMaxBytes
+        if self.hasLoadedConfigMap, !isLarge, !self.deferredLargeConfigKeys.contains(key), self.configMap[key] == value {
             return
         }
         
@@ -487,7 +497,13 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         sqlite3_finalize(stmt)
         
         if self.hasLoadedConfigMap {
-            self.configMap[key] = value
+            if isLarge {
+                self.configMap.removeValue(forKey: key)
+                self.deferredLargeConfigKeys.insert(key)
+            } else {
+                self.deferredLargeConfigKeys.remove(key)
+                self.configMap[key] = value
+            }
             self.configTimestamps[key] = now
             self.cachedConfigEntries = nil
             self.configRevision &+= 1
@@ -507,7 +523,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     /// Removes a configuration key from the database.
     func removeConfig(forKey key: String) {
         
-        if self.hasLoadedConfigMap, self.configMap[key] == nil {
+        if self.hasLoadedConfigMap, self.configMap[key] == nil, !self.deferredLargeConfigKeys.contains(key) {
             return
         }
         
@@ -524,6 +540,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         
         if self.hasLoadedConfigMap {
             self.configMap.removeValue(forKey: key)
+            self.deferredLargeConfigKeys.remove(key)
             self.configTimestamps.removeValue(forKey: key)
             self.cachedConfigEntries = nil
             self.configRevision &+= 1
@@ -2360,8 +2377,8 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         PRAGMA synchronous = NORMAL;
         PRAGMA busy_timeout = 5000;
         PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -8000;
-        PRAGMA mmap_size = 67108864;
+        PRAGMA cache_size = -2000;
+        PRAGMA mmap_size = 16777216;
         """)
     }
     
@@ -2380,6 +2397,7 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
         }
         self.transactionDepth = 0
         self.configMap.removeAll()
+        self.deferredLargeConfigKeys.removeAll()
         self.configTimestamps.removeAll()
         self.cachedConfigEntries = nil
         self.hasLoadedConfigMap = false
@@ -2634,15 +2652,18 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     private func migrateLegacyPromptsIfNeeded() {
         
         for action in AIAction.allCases {
-            let existing = self.hasLoadedConfigMap
-                ? self.configMap[action.databaseConfigKey]
-                : self.queryConfigValue(forKey: action.databaseConfigKey)
+            let key = action.databaseConfigKey
+            let existing: String? = if self.hasLoadedConfigMap {
+                self.configMap[key] ?? (self.deferredLargeConfigKeys.contains(key) ? self.queryConfigValue(forKey: key) : nil)
+            } else {
+                self.queryConfigValue(forKey: key)
+            }
             guard let existing else { continue }
             let trimmedExisting = existing.trimmingCharacters(in: .whitespacesAndNewlines)
             if action.legacyDefaultSystemPrompts.contains(where: {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedExisting
             }) {
-                self.set(action.defaultSystemPrompt, forKey: action.databaseConfigKey)
+                self.set(action.defaultSystemPrompt, forKey: key)
             }
         }
     }
@@ -2750,24 +2771,35 @@ nonisolated struct PortableUserProfileSnapshot: Codable, Sendable, Equatable {
     
     private func reloadConfigs() {
         
-        let sql = "SELECT key, value, updated_at FROM configs ORDER BY key ASC;"
+        // Keep large binary/base64/JSON cache values (> 4 KB, such as hero cover & bot avatars) on disk
+        // and fetch them lazily via `queryConfigValue(forKey:)` on demand instead of pinning ~2.4 MB in RAM.
+        let sql = """
+        SELECT key,
+               CASE WHEN LENGTH(CAST(value AS BLOB)) <= \(Self.inlineConfigMaxBytes) THEN value ELSE NULL END,
+               updated_at
+        FROM configs
+        ORDER BY key ASC;
+        """
         var stmt: OpaquePointer?
         var map: [String: String] = [:]
+        var deferredKeys: Set<String> = []
         var timestamps: [String: TimeInterval] = [:]
         
         if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
-                guard
-                    let keyCStr = sqlite3_column_text(stmt, 0),
-                    let valCStr = sqlite3_column_text(stmt, 1)
-                else { continue }
+                guard let keyCStr = sqlite3_column_text(stmt, 0) else { continue }
                 let key = String(cString: keyCStr)
-                map[key] = String(cString: valCStr)
                 timestamps[key] = sqlite3_column_double(stmt, 2)
+                if sqlite3_column_type(stmt, 1) == SQLITE_NULL {
+                    deferredKeys.insert(key)
+                } else if let valCStr = sqlite3_column_text(stmt, 1) {
+                    map[key] = String(cString: valCStr)
+                }
             }
         }
         sqlite3_finalize(stmt)
         self.configMap = map
+        self.deferredLargeConfigKeys = deferredKeys
         self.configTimestamps = timestamps
         self.cachedConfigEntries = nil
         self.hasLoadedConfigMap = true

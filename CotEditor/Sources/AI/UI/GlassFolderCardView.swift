@@ -417,203 +417,18 @@ struct GlassFolderCardView: View {
         let headroom: CGFloat = 20
         
         ZStack(alignment: .bottom) {
-            // 1. Backplate + Procedural Domain-Warped fBm Texture
-            Button(action: self.onSelect) {
-                ZStack(alignment: .topLeading) {
-                    Image(nsImage: GlassFolderTextureGenerator.textureImage(for: self.theme))
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFill()
-                        .frame(width: cardWidth, height: folderHeight)
-                        .clipShape(GlassFolderBackShape())
-                        .overlay(
-                            GlassFolderBackShape()
-                                .stroke(
-                                    Color.white.opacity(self.isSelected ? 0.55 : 0.25),
-                                    lineWidth: self.isSelected ? 1.5 : 0.8
-                                )
-                        )
-                        .shadow(
-                            color: Color.black.opacity(self.colorScheme == .dark ? 0.34 : 0.14),
-                            radius: self.isHovered || self.isSelected ? 12 : 6,
-                            y: self.isHovered || self.isSelected ? 6 : 3
-                        )
-                }
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .zIndex(1)
+            self.folderBackplate(cardWidth: cardWidth, folderHeight: folderHeight)
+                .zIndex(1)
             
-            // 2. Stacked Translucent Paper Sheets (up to 4 latest items inside this folder)
-            let shownSheets = Array(self.sheets.prefix(4).reversed())
-            ZStack(alignment: .bottom) {
-                ForEach(Array(shownSheets.enumerated()), id: \.element.id) { idx, sheet in
-                    let reverseIdx = shownSheets.count - 1 - idx
-                    let baseOffset = CGFloat(reverseIdx) * 4.5
-                    let openSpread = CGFloat(reverseIdx) * (self.isSelected ? 10.5 : (self.isHovered ? 6.5 : 1.0))
-                    let fanAngle = Double(reverseIdx - shownSheets.count / 2) * (self.isSelected ? 3.2 : (self.isHovered ? 1.4 : 0.3))
-                    let rise = -8.0 - baseOffset - openSpread - (self.isSelected ? 14 : (self.isHovered ? 6 : 0))
-                    
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(nsColor: .textBackgroundColor))
-                        .overlay(
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(Color(hexString: sheet.accentHex))
-                                        .frame(width: 5, height: 5)
-                                    Text(sheet.title)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                }
-                                Text(sheet.meta)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.top, 5)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1.5)
-                        .frame(width: cardWidth * 0.80, height: frontHeight * 0.74)
-                        .rotationEffect(.degrees(fanAngle), anchor: .bottom)
-                        .offset(y: rise)
-                }
-            }
-            .allowsHitTesting(false)
-            .zIndex(5)
+            self.stackedPaperSheets(cardWidth: cardWidth, frontHeight: frontHeight)
+                .allowsHitTesting(false)
+                .zIndex(5)
             
-            // 3. Frosted 3D-Hinged Glass Front Pocket + Labels + Action Affordances
-            Button(action: self.onSelect) {
-                ZStack(alignment: .bottomLeading) {
-                    GlassFolderFrontShape()
-                        .fill(.clear)
-                        .background(
-                            GlassFolderBlurBackdrop()
-                                .clipShape(GlassFolderFrontShape())
-                                .opacity(0.86)
-                        )
-                        .overlay(
-                            GlassFolderFrontShape()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(self.colorScheme == .dark ? 0.16 : 0.48),
-                                            Color.white.opacity(self.colorScheme == .dark ? 0.04 : 0.14),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                        )
-                        .overlay(
-                            GlassFolderFrontShape()
-                                .stroke(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(self.isSelected ? 0.88 : 0.56),
-                                            Color.white.opacity(0.14),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: self.isSelected ? 1.5 : 1.0
-                                )
-                        )
-                        .shadow(color: Color.black.opacity(0.14), radius: 6, y: -2)
-                    
-                    // Label + Monospace item count anchored inside front glass pocket
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(self.title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        
-                        Text("\(self.count) 篇")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                }
-                .frame(width: cardWidth, height: frontHeight)
-                .contentShape(GlassFolderFrontShape())
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .rotation3DEffect(
-                .degrees(self.hingeDegrees),
-                axis: (x: 1, y: 0, z: 0),
-                anchor: .bottom,
-                perspective: 0.45
-            )
-            .zIndex(10)
+            self.frostedFrontPocket(cardWidth: cardWidth, frontHeight: frontHeight)
+                .zIndex(10)
             
-            // 4. Floating Easy-Click Action Buttons (+ Create / ... Menu)
-            HStack(spacing: 4) {
-                Spacer(minLength: 0)
-                
-                if let onAdd = self.onAdd {
-                    Button {
-                        withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
-                            self.plusSpinDegrees += 90
-                        }
-                        onAdd()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .rotationEffect(.degrees(self.plusSpinDegrees))
-                            .frame(width: 24, height: 24)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.75))
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .help(AppLanguage.text("在此新建", en: "Create inside folder"))
-                }
-                
-                if self.onRename != nil || self.onOpenAll != nil || self.onDeleteGroup != nil {
-                    Menu {
-                        if let onOpenAll = self.onOpenAll, self.count > 0 {
-                            Button(AppLanguage.text("全部在编辑器打开", en: "Open All in Editor")) {
-                                onOpenAll()
-                            }
-                        }
-                        if let onRename = self.onRename {
-                            Button(AppLanguage.text("重命名分组", en: "Rename Group")) {
-                                onRename()
-                            }
-                        }
-                        if let onDeleteGroup = self.onDeleteGroup {
-                            Divider()
-                            Button(AppLanguage.text("解散分组", en: "Ungroup"), role: .destructive) {
-                                onDeleteGroup()
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 24, height: 24)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.75))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .pointerStyle(.link)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, frontHeight - 28)
-            .zIndex(14)
+            self.floatingActionButtons(frontHeight: frontHeight)
+                .zIndex(14)
         }
         .frame(width: cardWidth, height: folderHeight + headroom, alignment: .bottom)
         .overlay(
@@ -631,5 +446,230 @@ struct GlassFolderCardView: View {
         .onHover { hovering in
             self.isHovered = hovering
         }
+    }
+    
+    
+    @ViewBuilder
+    private func folderBackplate(cardWidth: CGFloat, folderHeight: CGFloat) -> some View {
+        Button(action: self.onSelect) {
+            ZStack(alignment: .topLeading) {
+                Image(nsImage: GlassFolderTextureGenerator.textureImage(for: self.theme))
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: cardWidth, height: folderHeight)
+                    .clipShape(GlassFolderBackShape())
+                    .overlay(
+                        GlassFolderBackShape()
+                            .stroke(
+                                Color.white.opacity(self.isSelected ? 0.55 : 0.25),
+                                lineWidth: self.isSelected ? 1.5 : 0.8
+                            )
+                    )
+                    .shadow(
+                        color: Color.black.opacity(self.colorScheme == .dark ? 0.34 : 0.14),
+                        radius: self.isHovered || self.isSelected ? 12 : 6,
+                        y: self.isHovered || self.isSelected ? 6 : 3
+                    )
+            }
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+    }
+    
+    
+    @ViewBuilder
+    private func stackedPaperSheets(cardWidth: CGFloat, frontHeight: CGFloat) -> some View {
+        let shownSheets = Array(self.sheets.prefix(4).reversed())
+        ZStack(alignment: .bottom) {
+            ForEach(Array(shownSheets.enumerated()), id: \.element.id) { idx, sheet in
+                self.paperSheetCard(
+                    sheet: sheet,
+                    reverseIdx: shownSheets.count - 1 - idx,
+                    totalCount: shownSheets.count,
+                    cardWidth: cardWidth,
+                    frontHeight: frontHeight
+                )
+            }
+        }
+    }
+    
+    
+    @ViewBuilder
+    private func paperSheetCard(
+        sheet: GlassFolderSheetItem,
+        reverseIdx: Int,
+        totalCount: Int,
+        cardWidth: CGFloat,
+        frontHeight: CGFloat
+    ) -> some View {
+        let baseOffset: CGFloat = CGFloat(reverseIdx) * 4.5
+        let spreadFactor: CGFloat = self.isSelected ? 10.5 : (self.isHovered ? 6.5 : 1.0)
+        let openSpread: CGFloat = CGFloat(reverseIdx) * spreadFactor
+        let fanFactor: Double = self.isSelected ? 3.2 : (self.isHovered ? 1.4 : 0.3)
+        let fanAngle: Double = Double(reverseIdx - totalCount / 2) * fanFactor
+        let extraLift: CGFloat = self.isSelected ? 14 : (self.isHovered ? 6 : 0)
+        let rise: CGFloat = -8.0 - baseOffset - openSpread - extraLift
+        
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color(nsColor: .textBackgroundColor))
+            .overlay(
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color(hexString: sheet.accentHex))
+                            .frame(width: 5, height: 5)
+                        Text(sheet.title)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Text(sheet.meta)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1.5)
+            .frame(width: cardWidth * 0.80, height: frontHeight * 0.74)
+            .rotationEffect(.degrees(fanAngle), anchor: .bottom)
+            .offset(y: rise)
+    }
+    
+    
+    @ViewBuilder
+    private func frostedFrontPocket(cardWidth: CGFloat, frontHeight: CGFloat) -> some View {
+        Button(action: self.onSelect) {
+            ZStack(alignment: .bottomLeading) {
+                GlassFolderFrontShape()
+                    .fill(.clear)
+                    .background(
+                        GlassFolderBlurBackdrop()
+                            .clipShape(GlassFolderFrontShape())
+                            .opacity(0.86)
+                    )
+                    .overlay(
+                        GlassFolderFrontShape()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(self.colorScheme == .dark ? 0.16 : 0.48),
+                                        Color.white.opacity(self.colorScheme == .dark ? 0.04 : 0.14),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
+                    .overlay(
+                        GlassFolderFrontShape()
+                            .stroke(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(self.isSelected ? 0.88 : 0.56),
+                                        Color.white.opacity(0.14),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: self.isSelected ? 1.5 : 1.0
+                            )
+                    )
+                    .shadow(color: Color.black.opacity(0.14), radius: 6, y: -2)
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(self.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    
+                    Text("\(self.count) 篇")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+            .frame(width: cardWidth, height: frontHeight)
+            .contentShape(GlassFolderFrontShape())
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .rotation3DEffect(
+            .degrees(self.hingeDegrees),
+            axis: (x: 1, y: 0, z: 0),
+            anchor: .bottom,
+            perspective: 0.45
+        )
+    }
+    
+    
+    @ViewBuilder
+    private func floatingActionButtons(frontHeight: CGFloat) -> some View {
+        HStack(spacing: 4) {
+            Spacer(minLength: 0)
+            
+            if let onAdd = self.onAdd {
+                Button {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
+                        self.plusSpinDegrees += 90
+                    }
+                    onAdd()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .rotationEffect(.degrees(self.plusSpinDegrees))
+                        .frame(width: 24, height: 24)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(AppLanguage.text("在此新建", en: "Create inside folder"))
+            }
+            
+            if self.onRename != nil || self.onOpenAll != nil || self.onDeleteGroup != nil {
+                Menu {
+                    if let onOpenAll = self.onOpenAll, self.count > 0 {
+                        Button(AppLanguage.text("全部在编辑器打开", en: "Open All in Editor")) {
+                            onOpenAll()
+                        }
+                    }
+                    if let onRename = self.onRename {
+                        Button(AppLanguage.text("重命名分组", en: "Rename Group")) {
+                            onRename()
+                        }
+                    }
+                    if let onDeleteGroup = self.onDeleteGroup {
+                        Divider()
+                        Button(AppLanguage.text("解散分组", en: "Ungroup"), role: .destructive) {
+                            onDeleteGroup()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 24, height: 24)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.75))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .pointerStyle(.link)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, frontHeight - 28)
     }
 }

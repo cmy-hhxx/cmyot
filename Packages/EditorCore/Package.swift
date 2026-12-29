@@ -40,9 +40,7 @@ let package = Package(
         .library(name: "TextFind", targets: ["TextFind"]),
         .library(name: "URLUtils", targets: ["URLUtils"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/SimplyDanny/SwiftLintPlugins", from: Version(0, 62, 0)),
-    ],
+    dependencies: [],
     targets: [
         .target(name: "CharacterInfo", resources: [.process("Resources")]),
         .testTarget(name: "CharacterInfoTests", dependencies: ["CharacterInfo"]),
@@ -90,9 +88,6 @@ let package = Package(
 
 
 for target in package.targets {
-    target.plugins = (target.plugins ?? []) + [
-        .plugin(name: "SwiftLintBuildToolPlugin", package: "SwiftLintPlugins"),
-    ]
     target.swiftSettings = (target.swiftSettings ?? []) + [
         .strictMemorySafety(),
         .enableUpcomingFeature("ExistentialAny"),

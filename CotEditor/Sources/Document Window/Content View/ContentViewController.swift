@@ -385,6 +385,7 @@ final class ContentViewController: NSSplitViewController {
             case .documents:
                 self.documentCenterState.refresh()
             case .dashboard:
+                DashboardHeroCoverStore.shared.reloadFromDatabaseIfNeeded()
                 AnalyticsManager.shared.flushPendingStats()
                 AnalyticsManager.shared.reloadFromDatabase()
         }
@@ -445,12 +446,24 @@ final class ContentViewController: NSSplitViewController {
     /// Closes any open in-window center and returns focus to the active editor pane.
     func hideInWindowCenter() {
         
+        let previousCenter = self.activeCenter
         self.activeCenter = nil
         self.centerHostModel.selectedKind = nil
         self.centerHostModel.popSubLayer = nil
         self.removeCenterEscMonitor()
         self.splitView.isHidden = false
-        self.centerHostView?.isHidden = true
+        
+        // Tear down the hosted SwiftUI hierarchy completely so heavy center views
+        // (Dashboard / Weekly Report / Document Center) release their AttributeGraph and IOSurfaces.
+        if let host = self.centerHostView {
+            host.layer?.removeAllAnimations()
+            host.removeFromSuperview()
+            self.centerHostView = nil
+        }
+        if previousCenter == .dashboard {
+            DashboardHeroCoverStore.shared.releaseDecodedImage()
+        }
+        
         self.view.window?.invalidateCursorRects(for: self.view)
         
         self.view.window?.toolbar?.validateVisibleItems()
@@ -838,13 +851,16 @@ private struct WorkspaceCenterHostView: View {
 }
 
 
-/// Draws the active editor theme ground composited with `WallpaperManager`'s pre-blurred artwork
-/// underneath split panes so text readability and cursor contrast stay effortless.
+/// Composites the active editor theme ground with `WallpaperManager`'s pre-blurred artwork
+/// via GPU-backed `CALayer.contents` (avoiding a full-window CPU `draw(_:)` `IOSurface` backing store).
 @MainActor
 private final class EditorWallpaperBackdropView: NSView {
     
     private var wallpaperObserver: (any NSObjectProtocol)?
     private var themeBgObserver: NSKeyValueObservation?
+    private let imageLayer = CALayer()
+    
+    override var wantsUpdateLayer: Bool { true }
     
     
     override init(frame frameRect: NSRect) {
@@ -852,6 +868,13 @@ private final class EditorWallpaperBackdropView: NSView {
         super.init(frame: frameRect)
         
         self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        self.imageLayer.contentsGravity = .resize
+        self.imageLayer.magnificationFilter = .linear
+        self.imageLayer.minificationFilter = .trilinear
+        self.layer?.masksToBounds = true
+        self.layer?.addSublayer(self.imageLayer)
+        
         self.wallpaperObserver = NotificationCenter.default.addObserver(
             forName: WallpaperManager.didChangeNotification,
             object: nil,
@@ -892,20 +915,47 @@ private final class EditorWallpaperBackdropView: NSView {
     }
     
     
-    override func draw(_ dirtyRect: NSRect) {
+    override func layout() {
+        
+        super.layout()
+        self.updateBackdropLayers()
+    }
+    
+    
+    override func updateLayer() {
+        
+        self.updateBackdropLayers()
+    }
+    
+    
+    private func updateBackdropLayers() {
+        
+        guard let rootLayer = self.layer else { return }
+        if self.imageLayer.superlayer !== rootLayer {
+            rootLayer.masksToBounds = true
+            rootLayer.addSublayer(self.imageLayer)
+        }
         
         let baseColor = (self.window as? DocumentWindow)?.contentBackgroundColor ?? .textBackgroundColor
-        baseColor.setFill()
-        dirtyRect.fill()
-        
         let spec = WallpaperManager.shared.spec
-        guard spec.isEnabled,
-              let artwork = WallpaperManager.shared.activeBackdropImage()
-        else { return }
         
-        let imgSize = artwork.size
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        
+        rootLayer.backgroundColor = baseColor.cgColor
+        
+        guard spec.isEnabled,
+              let artwork = WallpaperManager.shared.activeBackdropImage(),
+              let cgImage = artwork.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else {
+            self.imageLayer.isHidden = true
+            self.imageLayer.contents = nil
+            return
+        }
+        
         let drawRect = WallpaperManager.framedDrawRect(
-            imageSize: imgSize,
+            imageSize: artwork.size,
             viewportSize: self.bounds.size,
             scale: spec.scale,
             panX: spec.panX,
@@ -913,12 +963,15 @@ private final class EditorWallpaperBackdropView: NSView {
             isFlippedY: self.isFlipped,
             displayMode: spec.displayMode
         )
-        guard !drawRect.isEmpty else { return }
+        guard !drawRect.isEmpty else {
+            self.imageLayer.isHidden = true
+            self.imageLayer.contents = nil
+            return
+        }
         
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: self.bounds).addClip()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        artwork.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: CGFloat(spec.opacity))
-        NSGraphicsContext.restoreGraphicsState()
+        self.imageLayer.isHidden = false
+        self.imageLayer.contents = cgImage
+        self.imageLayer.frame = drawRect
+        self.imageLayer.opacity = Float(spec.opacity)
     }
 }

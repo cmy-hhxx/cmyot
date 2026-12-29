@@ -45,8 +45,26 @@ fi
 echo
 echo "== 1/4 构建 =="
 cd "$REPO"
+PERF_JOBS="$(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || echo 4)"
+if [[ -z "$PERF_JOBS" || "$PERF_JOBS" -lt 1 ]]; then
+    PERF_JOBS=4
+fi
+# Normalize PATH so shell/tool shims never invalidate Xcode's package build graph.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
 xcodebuild -project CotEditor.xcodeproj -scheme CotEditor -configuration Release \
-    -destination 'platform=macOS' -skipPackagePluginValidation build \
+    -destination 'platform=macOS' \
+    -jobs "$PERF_JOBS" \
+    -skipPackagePluginValidation \
+    ONLY_ACTIVE_ARCH=YES \
+    ENABLE_CODE_COVERAGE=NO \
+    CLANG_COVERAGE_MAPPING=NO \
+    SWIFT_COMPILATION_MODE=incremental \
+    SWIFT_OPTIMIZATION_LEVEL=-Osize \
+    DEBUG_INFORMATION_FORMAT=dwarf \
+    SWIFT_EMIT_LOC_STRINGS=NO \
+    DEPLOYMENT_POSTPROCESSING=YES \
+    STRIP_INSTALLED_PRODUCT=YES \
+    build \
     | tail -3
 
 PRODUCT="$(ls -dt ~/Library/Developer/Xcode/DerivedData/CotEditor-*/Build/Products/Release/CotEditor.app 2>/dev/null | head -1)"

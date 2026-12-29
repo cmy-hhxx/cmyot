@@ -40,6 +40,10 @@ extension NSAttributedString.Key {
 
 @MainActor final class SyntaxController {
     
+    /// UTF-16 length threshold above which Tree-sitter AST parsing is skipped in favor of lightweight
+    /// regex highlighting/outline to prevent ~60x C-heap AST memory blowup on multi-MB documents.
+    static let treeSitterMaximumDocumentLength = 524_288
+    
     // MARK: Public Properties
     
     private(set) var syntax: Syntax
@@ -90,7 +94,9 @@ extension NSAttributedString.Key {
         
         self.cancel()
         
-        if let syntax = TreeSitterSyntax(name: self.syntaxName), !syntax.features.isEmpty,
+        let allowsTreeSitter = self.textStorage.length <= Self.treeSitterMaximumDocumentLength
+        if allowsTreeSitter,
+           let syntax = TreeSitterSyntax(name: self.syntaxName), !syntax.features.isEmpty,
            let parser = try? LanguageRegistry.shared.parser(syntax: syntax)
         {
             self.highlightParser = syntax.features.contains(.highlight) ? parser : self.syntax.highlightParser
@@ -264,7 +270,11 @@ extension NSAttributedString.Key {
             
             guard let self else { return }
             
-            try await self.performHighlight(in: self.textStorage.range)
+            let fullLength = self.textStorage.length
+            let highlightLength = fullLength > Self.treeSitterMaximumDocumentLength
+                ? min(fullLength, 64_000)
+                : fullLength
+            try await self.performHighlight(in: NSRange(0..<highlightLength))
         }
     }
     

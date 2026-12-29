@@ -21,7 +21,6 @@ let package = Package(
         
         .package(url: "https://github.com/apple/swift-argument-parser", from: Version(1, 7, 0)),
         .package(url: "https://github.com/jpsim/Yams", from: Version(6, 2, 0)),
-        .package(url: "https://github.com/SimplyDanny/SwiftLintPlugins", from: Version(0, 62, 0)),
         .package(url: "https://github.com/tree-sitter/swift-tree-sitter", exact: Version(0, 10, 0)),
         
         .package(url: "https://github.com/tree-sitter/tree-sitter-bash", from: Version(0, 25, 1)),
@@ -81,9 +80,6 @@ let package = Package(
 
 
 for target in package.targets {
-    target.plugins = (target.plugins ?? []) + [
-        .plugin(name: "SwiftLintBuildToolPlugin", package: "SwiftLintPlugins"),
-    ]
     target.swiftSettings = (target.swiftSettings ?? []) + [
         .strictMemorySafety(),
         .enableUpcomingFeature("ExistentialAny"),

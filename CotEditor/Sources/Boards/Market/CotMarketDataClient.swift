@@ -111,6 +111,14 @@ actor CotMarketDataClient {
     
     // MARK: - Multi-Source K-Line & Intraday Snapshot
     
+    private static func firstPresent(_ values: Double?...) -> Double? {
+        for value in values {
+            if let value { return value }
+        }
+        return nil
+    }
+    
+    
     func fetchQuoteAndBars(
         for instrument: MarketInstrument,
         period: MarketChartPeriod
@@ -131,36 +139,20 @@ actor CotMarketDataClient {
         let intradayResult = await intradayTask
         let periodResult = await periodTask
         
-        let klineBars = periodResult?.bars ?? []
-        let intradayBars = intradayResult?.bars ?? []
+        let klineBars: [MarketBar] = periodResult?.bars ?? []
+        let intradayBars: [MarketBar] = intradayResult?.bars ?? []
         
-        let lastPrice = rtQuote?.lastPrice
-            ?? intradayBars.last?.close
-            ?? periodResult?.lastPrice
-            ?? klineBars.last?.close
-            ?? 0
-        let previousClose = rtQuote?.previousClose
-            ?? intradayResult?.previousClose
-            ?? periodResult?.previousClose
-            ?? (klineBars.count >= 2 ? klineBars[klineBars.count - 2].close : lastPrice)
-        let dayOpen = rtQuote?.dayOpen
-            ?? periodResult?.dayOpen
-            ?? intradayBars.first?.open
-            ?? klineBars.last?.open
-            ?? lastPrice
-        let high = rtQuote?.high
-            ?? periodResult?.high
-            ?? intradayBars.map(\.high).max()
-            ?? klineBars.last?.high
-            ?? lastPrice
-        let low = rtQuote?.low
-            ?? periodResult?.low
-            ?? intradayBars.map(\.low).min()
-            ?? klineBars.last?.low
-            ?? lastPrice
-        let volume = rtQuote?.volume
-            ?? klineBars.last?.volume
-            ?? intradayBars.reduce(0) { $0 + $1.volume }
+        let klinePrevClose: Double? = klineBars.count >= 2 ? klineBars[klineBars.count - 2].close : nil
+        let intradayHigh: Double? = intradayBars.map(\.high).max()
+        let intradayLow: Double? = intradayBars.map(\.low).min()
+        let intradayVolume: Double = intradayBars.reduce(0.0) { $0 + $1.volume }
+        
+        let lastPrice: Double = Self.firstPresent(rtQuote?.lastPrice, intradayBars.last?.close, periodResult?.lastPrice, klineBars.last?.close) ?? 0
+        let previousClose: Double = Self.firstPresent(rtQuote?.previousClose, intradayResult?.previousClose, periodResult?.previousClose, klinePrevClose) ?? lastPrice
+        let dayOpen: Double = Self.firstPresent(rtQuote?.dayOpen, periodResult?.dayOpen, intradayBars.first?.open, klineBars.last?.open) ?? lastPrice
+        let high: Double = Self.firstPresent(rtQuote?.high, periodResult?.high, intradayHigh, klineBars.last?.high) ?? lastPrice
+        let low: Double = Self.firstPresent(rtQuote?.low, periodResult?.low, intradayLow, klineBars.last?.low) ?? lastPrice
+        let volume: Double = rtQuote?.volume ?? klineBars.last?.volume ?? intradayVolume
         
         var barsByPeriod: [MarketChartPeriod: [MarketBar]] = [:]
         if !intradayBars.isEmpty {

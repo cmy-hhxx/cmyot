@@ -214,27 +214,21 @@ private struct SyntaxListView: View {
     
     var body: some View {
         
+        self.syntaxListWithDialogs
+            .sheet(item: $editingMode) { mode in
+                self.syntaxEditSheet(for: mode)
+            }
+            .sheet(isPresented: $isFileMappingConflictPresented) {
+                SyntaxMappingConflictView(table: self.manager.mappingConflicts)
+            }
+            .alert(error: $error)
+    }
+    
+    
+    @ViewBuilder private var syntaxListCore: some View {
+        
         List(self.settingStates, selection: $selection) { state in
-            HStack(spacing: 0) {
-                Circle()
-                    .frame(width: 4, height: 4)
-                    .foregroundStyle(.tertiary)
-                    .padding(6)
-                    .help(String(localized: "This syntax is customized.", table: "FormatSettings"))
-                    .opacity(state.isCustomized ? 1 : 0)
-                    .accessibilityHidden(!state.isCustomized)
-                Text(state.name)
-            }
-            .tag(state)
-            .frame(height: self.rowHeight)
-            .listRowSeparator(.hidden)
-            .draggable(TransferableSyntax(name: state.name, url: self.manager.urlForUserSetting(name: state.name))) {
-                Label {
-                    Text(state.name)
-                } icon: {
-                    Image(nsImage: NSWorkspace.shared.icon(for: .cotSyntax))
-                }
-            }
+            self.syntaxRow(for: state)
         }
         .modifier { content in
             if #available(macOS 26, *) {
@@ -275,100 +269,137 @@ private struct SyntaxListView: View {
             // update for the "customized" dots
             self.settingStates = self.manager.settingNames.compactMap(self.manager.state(of:))
         }
-        .fileImporter(isPresented: $isImporterPresented, allowedContentTypes: [.cotSyntax, .yaml], allowsMultipleSelection: true) { result in
-            switch result {
-                case .success(let urls):
-                    for url in urls {
-                        let accessing = url.startAccessingSecurityScopedResource()
-                        defer {
-                            if accessing { url.stopAccessingSecurityScopedResource() }
-                        }
-                        
-                        let name = url.deletingPathExtension().lastPathComponent
-                        do {
-                            let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
-                            try self.manager.importSetting(.url(url), name: name, type: type, overwrite: false)
-                        } catch let error as ImportDuplicationError {
-                            self.importingError = error
-                            self.isImportConfirmationPresented = true
-                            return
-                        } catch {
-                            self.error = error
-                            return
-                        }
-                        self.selection = self.manager.state(of: name)
-                    }
-                case .failure(let error):
-                    self.error = error
+    }
+    
+    
+    @ViewBuilder private var syntaxListWithDialogs: some View {
+        
+        let importTitle = String(
+            localized: "ImportDuplicationError.description",
+            defaultValue: "“\(self.importingError?.name ?? String(localized: .unknown))” already exists. Do you want to replace it?",
+            comment: "%@ is a name of a setting. Refer to the same expression by Apple."
+        )
+        let deleteTitle = String(
+            localized: "DeletionConfirmation.title",
+            defaultValue: "Are you sure you want to delete “\(self.deletingItem ?? String(localized: .unknown))”?"
+        )
+        
+        self.syntaxListCore
+            .fileImporter(isPresented: $isImporterPresented, allowedContentTypes: [.cotSyntax, .yaml], allowsMultipleSelection: true) { result in
+                self.handleImportResult(result)
             }
-        }
-        .fileDialogConfirmationLabel(String(localized: "Action.import.label", defaultValue: "Import"))
-        .confirmationDialog(String(localized: "ImportDuplicationError.description",
-                                   defaultValue: "“\(self.importingError?.name ?? String(localized: .unknown))” already exists. Do you want to replace it?",
-                                   comment: "%@ is a name of a setting. Refer to the same expression by Apple."),
-                            isPresented: $isImportConfirmationPresented, presenting: self.importingError) { item in
-            Button(String(localized: "Action.replace.label", defaultValue: "Replace")) {
-                self.importingError = nil
-                do {
-                    try item.item.withSecurityScopedAccess {
-                        try self.manager.importSetting(item.item, name: item.name, type: item.type, overwrite: true)
+            .fileDialogConfirmationLabel(String(localized: "Action.import.label", defaultValue: "Import"))
+            .confirmationDialog(importTitle, isPresented: $isImportConfirmationPresented, presenting: self.importingError) { item in
+                Button(String(localized: "Action.replace.label", defaultValue: "Replace")) {
+                    self.importingError = nil
+                    do {
+                        try item.item.withSecurityScopedAccess {
+                            try self.manager.importSetting(item.item, name: item.name, type: item.type, overwrite: true)
+                        }
+                    } catch {
+                        self.error = error
                     }
-                } catch {
+                }
+                Button(.cancel, role: .cancel) {
+                    self.importingError = nil
+                }
+            } message: { error in
+                Text(error.recoverySuggestion)
+            }
+            // place fileExporter after `fileDialogConfirmationLabel(_:)` for the import action to use the default label for the export.
+            .fileExporter(isPresented: $isExporterPresented, document: self.exportingItem, contentTypes: [.cotSyntax], defaultFilename: self.exportingItem?.name) { result in
+                self.exportingItem = nil
+                if case .failure(let error) = result {
                     self.error = error
                 }
+            } onCancellation: {
+                self.exportingItem = nil
             }
-            Button(.cancel, role: .cancel) {
-                self.importingError = nil
-            }
-        } message: { error in
-            Text(error.recoverySuggestion)
-        }
-        // place fileExporter after `fileDialogConfirmationLabel(_:)` for the import action to use the default label for the export.
-        .fileExporter(isPresented: $isExporterPresented, document: self.exportingItem, contentTypes: [.cotSyntax], defaultFilename: self.exportingItem?.name) { result in
-            self.exportingItem = nil
-            switch result {
-                case .success:
-                    break
-                case .failure(let error):
-                    self.error = error
-            }
-        } onCancellation: {
-            self.exportingItem = nil
-        }
-        .confirmationDialog(String(localized: "DeletionConfirmation.title",
-                                   defaultValue: "Are you sure you want to delete “\(self.deletingItem ?? String(localized: .unknown))”?"),
-                            isPresented: $isDeleteConfirmationPresented, presenting: self.deletingItem)
-        { name in
-            Button(String(localized: "Action.delete.label", defaultValue: "Delete"), role: .destructive) {
-                self.deletingItem = nil
-                do {
-                    try self.manager.removeSetting(name: name)
-                } catch {
-                    self.error = error
+            .confirmationDialog(deleteTitle, isPresented: $isDeleteConfirmationPresented, presenting: self.deletingItem) { name in
+                Button(String(localized: "Action.delete.label", defaultValue: "Delete"), role: .destructive) {
+                    self.deletingItem = nil
+                    do {
+                        try self.manager.removeSetting(name: name)
+                    } catch {
+                        self.error = error
+                    }
                 }
+                Button(.cancel, role: .cancel) {
+                    self.deletingItem = nil
+                }
+            } message: { _ in
+                Text(String(localized: "DeletionConfirmation.message",
+                            defaultValue: "This action cannot be undone."))
             }
-            Button(.cancel, role: .cancel) {
-                self.deletingItem = nil
+    }
+    
+    
+    @ViewBuilder private func syntaxRow(for state: SettingState) -> some View {
+        
+        HStack(spacing: 0) {
+            Circle()
+                .frame(width: 4, height: 4)
+                .foregroundStyle(.tertiary)
+                .padding(6)
+                .help(String(localized: "This syntax is customized.", table: "FormatSettings"))
+                .opacity(state.isCustomized ? 1 : 0)
+                .accessibilityHidden(!state.isCustomized)
+            Text(state.name)
+        }
+        .tag(state)
+        .frame(height: self.rowHeight)
+        .listRowSeparator(.hidden)
+        .draggable(TransferableSyntax(name: state.name, url: self.manager.urlForUserSetting(name: state.name))) {
+            Label {
+                Text(state.name)
+            } icon: {
+                Image(nsImage: NSWorkspace.shared.icon(for: .cotSyntax))
             }
-        } message: { _ in
-            Text(String(localized: "DeletionConfirmation.message",
-                        defaultValue: "This action cannot be undone."))
         }
-        .sheet(item: $editingMode) { mode in
-            let state: SettingState? = if case .edit(let state) = mode { state } else { nil }
-            let syntax = state.flatMap { try? self.manager.setting(name: $0.name) }
-            let customizableFeatures = state.flatMap { self.manager.customizableFeatures(name: $0.name) } ?? .all
-            
-            SyntaxEditView(syntax: syntax, name: state?.name, isBundled: state?.isBundled ?? false, customizableFeatures: customizableFeatures) { syntax, name in
-                try self.manager.save(setting: syntax, name: name, oldName: state?.name)
-            } validationAction: { name in
-                try self.manager.validate(settingName: name, originalName: state?.name)
-            }
+    }
+    
+    
+    private func handleImportResult(_ result: Result<[URL], any Error>) {
+        
+        switch result {
+            case .success(let urls):
+                for url in urls {
+                    let accessing = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if accessing { url.stopAccessingSecurityScopedResource() }
+                    }
+                    
+                    let name = url.deletingPathExtension().lastPathComponent
+                    do {
+                        let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
+                        try self.manager.importSetting(.url(url), name: name, type: type, overwrite: false)
+                    } catch let error as ImportDuplicationError {
+                        self.importingError = error
+                        self.isImportConfirmationPresented = true
+                        return
+                    } catch {
+                        self.error = error
+                        return
+                    }
+                    self.selection = self.manager.state(of: name)
+                }
+            case .failure(let error):
+                self.error = error
         }
-        .sheet(isPresented: $isFileMappingConflictPresented) {
-            SyntaxMappingConflictView(table: self.manager.mappingConflicts)
+    }
+    
+    
+    @ViewBuilder private func syntaxEditSheet(for mode: EditingMode) -> some View {
+        
+        let state: SettingState? = if case .edit(let state) = mode { state } else { nil }
+        let syntax = state.flatMap { try? self.manager.setting(name: $0.name) }
+        let customizableFeatures = state.flatMap { self.manager.customizableFeatures(name: $0.name) } ?? .all
+        
+        SyntaxEditView(syntax: syntax, name: state?.name, isBundled: state?.isBundled ?? false, customizableFeatures: customizableFeatures) { syntax, name in
+            try self.manager.save(setting: syntax, name: name, oldName: state?.name)
+        } validationAction: { name in
+            try self.manager.validate(settingName: name, originalName: state?.name)
         }
-        .alert(error: $error)
     }
     
     

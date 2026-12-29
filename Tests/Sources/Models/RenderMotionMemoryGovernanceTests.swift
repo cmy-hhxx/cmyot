@@ -314,4 +314,63 @@ struct RenderMotionMemoryGovernanceTests {
         
         MemoryPressureCoordinator.shared.purgeAll()
     }
+    
+    
+    // MARK: - Pillar 5: Lazy Large-Config Deferral, Settings Teardown & Tree-Sitter Memory Cap
+    
+    @MainActor
+    @Test func localDatabaseDefersLargeConfigBlobsOutOfInMemoryMap() throws {
+        let tempDB = FileManager.default.temporaryDirectory
+            .appending(path: "cot-perf-db-test-\(UUID().uuidString).sqlite3")
+        defer {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: tempDB.path + suffix)
+            }
+        }
+        
+        let db = CotLocalDatabase(customURL: tempDB)
+        let smallKey = "perf.test.small"
+        let largeKey = "perf.test.largeBase64"
+        let largePayload = String(repeating: "A", count: 8192)
+        
+        db.set("hello", forKey: smallKey)
+        db.set(largePayload, forKey: largeKey)
+        let countAfterSet = db.configCount
+        #expect(db.string(forKey: smallKey) == "hello")
+        #expect(db.string(forKey: largeKey) == largePayload)
+        
+        // Re-open fresh instance to verify reloadConfigs() keeps large values out of inline RAM while preserving API semantics.
+        let reloaded = CotLocalDatabase(customURL: tempDB)
+        #expect(reloaded.configCount == countAfterSet)
+        #expect(reloaded.string(forKey: smallKey) == "hello")
+        #expect(reloaded.string(forKey: largeKey) == largePayload)
+        
+        reloaded.removeConfig(forKey: largeKey)
+        #expect(reloaded.string(forKey: largeKey).isEmpty)
+        #expect(reloaded.configCount == countAfterSet - 1)
+    }
+    
+    
+    @MainActor
+    @Test func sidebarSettingsWindowControllerTearsDownHostOnClose() {
+        let controller = SidebarSettingsWindowController()
+        guard let window = controller.window else {
+            Issue.record("SidebarSettingsWindowController window should exist")
+            return
+        }
+        #expect(abs(window.contentLayoutRect.width - SidebarSettingsWindowController.fixedContentSize.width) <= 2)
+        #expect(!(window.contentViewController is NSHostingController<AnyView>))
+        
+        controller.showWindow(nil)
+        #expect(window.contentViewController != nil)
+        
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+        #expect(abs(window.contentLayoutRect.width - SidebarSettingsWindowController.fixedContentSize.width) <= 2)
+    }
+    
+    
+    @MainActor
+    @Test func syntaxControllerEnforces512KBTreeSitterCap() {
+        #expect(SyntaxController.treeSitterMaximumDocumentLength == 524_288)
+    }
 }

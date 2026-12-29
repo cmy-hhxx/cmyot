@@ -155,21 +155,18 @@ private final class SidebarSettingsWindow: NSWindow {
 
 
 @MainActor
-final class SidebarSettingsWindowController: NSWindowController {
+final class SidebarSettingsWindowController: NSWindowController, NSWindowDelegate {
     
     /// Optimal macOS System Settings–proportioned fixed window size (non-resizable).
     static let fixedContentSize = NSSize(width: 820, height: SettingsDesignTokens.windowHeight)
     
     private let state = SidebarSettingsState()
+    private var hasMountedSwiftUIContent = false
     
     
     init() {
-        let rootView = SidebarSettingsRootView(state: self.state)
-        let hostingController = NSHostingController(rootView: rootView)
-        hostingController.sizingOptions = []
-        hostingController.safeAreaRegions = []
-        
-        let window = SidebarSettingsWindow(contentViewController: hostingController)
+        let placeholderVC = Self.makePlaceholderViewController()
+        let window = SidebarSettingsWindow(contentViewController: placeholderVC)
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -185,12 +182,49 @@ final class SidebarSettingsWindowController: NSWindowController {
         window.center()
         
         super.init(window: window)
+        window.delegate = self
     }
     
     
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    
+    override func showWindow(_ sender: Any?) {
+        self.ensureSwiftUIContentMounted()
+        super.showWindow(sender)
+    }
+    
+    
+    func windowWillClose(_ notification: Notification) {
+        // Tear down the hosted SwiftUI view tree when closed so Settings retains zero IOSurfaces/AttributeGraph memory.
+        guard self.hasMountedSwiftUIContent, let window = self.window else { return }
+        self.hasMountedSwiftUIContent = false
+        let currentFrame = window.frame
+        window.contentViewController = Self.makePlaceholderViewController()
+        window.setFrame(currentFrame, display: false)
+    }
+    
+    
+    private func ensureSwiftUIContentMounted() {
+        guard !self.hasMountedSwiftUIContent, let window = self.window else { return }
+        let currentFrame = window.frame
+        let rootView = SidebarSettingsRootView(state: self.state)
+        let hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = []
+        hostingController.safeAreaRegions = []
+        window.contentViewController = hostingController
+        window.setFrame(currentFrame, display: false)
+        self.hasMountedSwiftUIContent = true
+    }
+    
+    
+    private static func makePlaceholderViewController() -> NSViewController {
+        let vc = NSViewController()
+        vc.view = NSView(frame: NSRect(origin: .zero, size: Self.fixedContentSize))
+        return vc
     }
     
     

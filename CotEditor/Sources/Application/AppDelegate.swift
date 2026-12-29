@@ -206,21 +206,22 @@ extension Logger {
         NSApp.servicesProvider = ServicesProvider()
         NSApp.registerServicesMenuSendTypes([.fileURL], returnTypes: [])
         NSTouchBar.isAutomaticCustomizeTouchBarMenuItemEnabled = true
-        AnalyticsManager.shared.startBackgroundDigestScheduler()
-        ScheduledAIDocumentOrganizer.shared.startScheduler()
-        ButlerToolbarTipBubbleController.shared.startListening()
-        CotProactiveDispatchService.shared.startBackgroundScheduler()
-        ButlerDailyReportService.shared.startBackgroundScheduler()
-        BotMemoryTidyService.shared.startBackgroundScheduler()
-        BotAutomationService.shared.startBackgroundScheduler()
-        // Nothing delegated can still be running after a relaunch: close out the rows left in flight.
-        CotAutonomousAgentEngine.shared.recoverInterruptedDelegatedTasks()
         AppIconManager.shared.applySavedAppIconOnLaunch()
         
+        // Defer non-essential AI/report/organizer background schedulers so cold launch
+        // stays light on memory and CPU; media blobs sync on asset mutation and DB export.
         if !CotLocalDatabase.isRunningUnitTests {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1))
-                CotLocalDatabase.shared.syncAllLocalMediaBlobsToDatabase()
+            Task(priority: .utility) { @MainActor in
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                AnalyticsManager.shared.startBackgroundDigestScheduler()
+                ScheduledAIDocumentOrganizer.shared.startScheduler()
+                ButlerToolbarTipBubbleController.shared.startListening()
+                CotProactiveDispatchService.shared.startBackgroundScheduler()
+                ButlerDailyReportService.shared.startBackgroundScheduler()
+                BotMemoryTidyService.shared.startBackgroundScheduler()
+                BotAutomationService.shared.startBackgroundScheduler()
+                CotAutonomousAgentEngine.shared.recoverInterruptedDelegatedTasks()
             }
         }
         

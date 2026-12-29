@@ -36,7 +36,7 @@ actor TreeSitterClient: IncrementalParsing, HighlightParsing, OutlineParsing {
     
     // MARK: Internal Properties
     
-    nonisolated static let maximumParseLength = 100_000_000
+    nonisolated static let maximumParseLength = 524_288
     
     nonisolated let highlightBuffer = 0
     
@@ -162,11 +162,12 @@ actor TreeSitterClient: IncrementalParsing, HighlightParsing, OutlineParsing {
         let content = LanguageLayer.Content(string: string, limit: parseRange.length)
         
         if !self.pendingAffectedRanges.isEmpty {
-            // -> Outline parsing should preserve pending ranges when highlights are available,
-            //    because highlight parsing uses them to compute the next update range.
-            _ = self.layer.parse(with: content, affecting: self.pendingAffectedRanges.indexSet, resolveSublayers: true)
+            // -> Outline queries only inspect `treeDepth == 0` nodes, so outline-only syntaxes
+            //    (such as Markdown) skip expensive sublayer resolution when highlights are not enabled.
+            let shouldResolveSublayers = self.syntax.features.contains(.highlight)
+            _ = self.layer.parse(with: content, affecting: self.pendingAffectedRanges.indexSet, resolveSublayers: shouldResolveSublayers)
             
-            if !self.syntax.features.contains(.highlight) {
+            if !shouldResolveSublayers {
                 self.pendingAffectedRanges.clear()
             }
         }

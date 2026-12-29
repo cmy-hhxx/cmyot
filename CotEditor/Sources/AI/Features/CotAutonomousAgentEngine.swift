@@ -1313,8 +1313,8 @@ final class CotAutonomousAgentEngine {
     /// relaunch, and an interrupted task stays retryable by hand. Returns how many rows were recovered.
     @discardableResult
     func recoverInterruptedDelegatedTasks(
-        butlerManager: CotButlerManager = .shared,
-        botStore: AIBotStore = .shared
+        butlerManager: CotButlerManager? = nil,
+        botStore: AIBotStore? = nil
     ) -> Int {
         var recovered = 0
         for row in self.database.fetchRecentAutonomousTasks(limit: 200) {
@@ -1328,8 +1328,10 @@ final class CotAutonomousAgentEngine {
                 detail: failed.failureDetail,
                 isError: true
             )
-            let botName = botStore.unifiedBot(id: failed.botID)?.name ?? failed.botID
-            self.reportFailureIfNeeded(failed, botName: botName, reportToButler: true, butlerManager: butlerManager)
+            let resolvedBotStore = botStore ?? AIBotStore.shared
+            let resolvedButler = butlerManager ?? CotButlerManager.shared
+            let botName = resolvedBotStore.unifiedBot(id: failed.botID)?.name ?? failed.botID
+            self.reportFailureIfNeeded(failed, botName: botName, reportToButler: true, butlerManager: resolvedButler)
             recovered += 1
         }
         return recovered

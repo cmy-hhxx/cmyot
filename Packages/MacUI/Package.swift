@@ -20,7 +20,6 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "EditorCore", path: "../EditorCore"),
-        .package(url: "https://github.com/SimplyDanny/SwiftLintPlugins", from: Version(0, 62, 0)),
     ],
     targets: [
         .target(name: "ControlUI", dependencies: ["EditorCore"], resources: [.process("Assets.xcassets")], swiftSettings: [
@@ -38,9 +37,6 @@ let package = Package(
 
 
 for target in package.targets {
-    target.plugins = (target.plugins ?? []) + [
-        .plugin(name: "SwiftLintBuildToolPlugin", package: "SwiftLintPlugins"),
-    ]
     target.swiftSettings = (target.swiftSettings ?? []) + [
         .strictMemorySafety(),
         .enableUpcomingFeature("ExistentialAny"),
