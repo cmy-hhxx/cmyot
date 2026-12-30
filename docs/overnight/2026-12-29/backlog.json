@@ -223,7 +223,9 @@
     ],
     "hypothesis": "Eliminate redundant UTF-16 String->NSString bridging and repeated prefix allocations in EditorTextView.documentCompletionWords and inline-image token fast-paths, improving 5-run median completion p50/p95 by >=10%.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "c5f6d5710"
   },
   {
     "id": "T3-03",
