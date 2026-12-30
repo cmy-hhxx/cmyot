@@ -723,6 +723,8 @@ struct AnalyticsDashboardView: View {
         }
         .onDisappear {
             self.pendingRebuildTask?.cancel()
+            self.pendingRebuildTask = nil
+            self.analytics.cancelInFlightRefreshTasks()
             self.registerEscPop?(nil)
         }
         .task {
@@ -730,10 +732,11 @@ struct AnalyticsDashboardView: View {
             withAnimation(DashMotion.standard) {
                 self.hasAppeared = true
             }
-            async let newsTask: Void = AIHotNewsService.shared.refreshIfNeeded()
-            async let predTask: Void = self.analytics.refreshActionPredictions(force: false)
-            async let doneTask: Void = self.analytics.refreshDoneTodayCommentary(force: false)
-            _ = await (newsTask, predTask, doneTask)
+            let predTask = self.analytics.scheduleActionPredictionsRefresh(force: false)
+            let doneTask = self.analytics.scheduleDoneTodayRefresh(force: false)
+            await AIHotNewsService.shared.refreshIfNeeded()
+            await predTask.value
+            await doneTask.value
         }
         .onChange(of: self.analytics.revision) { _, _ in
             self.scheduleCoalescedRebuild()
@@ -1146,6 +1149,7 @@ private struct DashboardNewsColumnCard: View {
     let onOpenWorkspace: (String?) -> Void
     
     @State private var newsService = AIHotNewsService.shared
+    @State private var activeFeedRefreshTask: Task<Void, Never>?
     
     
     var body: some View {
@@ -1183,6 +1187,24 @@ private struct DashboardNewsColumnCard: View {
             overPhoto: self.overPhoto,
             surfaceColor: self.palette.editorialSurface
         )
+        .onDisappear {
+            self.activeFeedRefreshTask?.cancel()
+            self.activeFeedRefreshTask = nil
+        }
+    }
+    
+    
+    private func scheduleFeedRefresh(for category: NewsFeedCategory, visibleCount: Int) {
+        self.activeFeedRefreshTask?.cancel()
+        self.activeFeedRefreshTask = Task { @MainActor in
+            defer { self.activeFeedRefreshTask = nil }
+            guard !Task.isCancelled else { return }
+            await self.newsService.refreshFeed(
+                for: category,
+                visibleCount: visibleCount,
+                forceNetwork: true
+            )
+        }
     }
     
     
@@ -1215,9 +1237,7 @@ private struct DashboardNewsColumnCard: View {
                             self.newsService.selectedCategory = cat
                             self.newsService.prefetchCovers(for: cat, limit: 8)
                             if self.newsService.feedItems(for: cat).isEmpty {
-                                Task {
-                                    await self.newsService.refreshFeed(for: cat, visibleCount: 4, forceNetwork: true)
-                                }
+                                self.scheduleFeedRefresh(for: cat, visibleCount: 4)
                             }
                         } label: {
                             Text(cat == .xSocial ? "X" : cat.label)
@@ -1245,13 +1265,7 @@ private struct DashboardNewsColumnCard: View {
                 palette: self.palette
             ) {
                 let visibleSlots = self.compact ? 2 : 4
-                Task {
-                    await self.newsService.refreshFeed(
-                        for: self.newsService.selectedCategory,
-                        visibleCount: visibleSlots,
-                        forceNetwork: true
-                    )
-                }
+                self.scheduleFeedRefresh(for: self.newsService.selectedCategory, visibleCount: visibleSlots)
             }
         }
         .frame(height: 22)
@@ -1274,13 +1288,7 @@ private struct DashboardNewsColumnCard: View {
             }
         } else {
             Button {
-                Task {
-                    await self.newsService.refreshFeed(
-                        for: self.newsService.selectedCategory,
-                        visibleCount: count,
-                        forceNetwork: true
-                    )
-                }
+                self.scheduleFeedRefresh(for: self.newsService.selectedCategory, visibleCount: count)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.clockwise")

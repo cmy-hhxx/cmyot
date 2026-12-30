@@ -693,4 +693,93 @@ struct OvernightCharacterizationTests {
         #expect(docState.searchText == "final_committed_query")
         #expect(docState.hasActiveSearchTask == false)
     }
+    
+    
+    // MARK: - 10. T3-06: Butler Session-Switch & Proactive Refresh Cooperative Cancellation
+    
+    @Test func butlerSessionSwitchingAndProactiveRefreshCancelSupersededTasksDeterministically() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cot-butler-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let db = CotLocalDatabase(customURL: tempDir.appendingPathComponent("butler_cancel.sqlite3"))
+        db.createStructuredAssetTablesIfNeeded(skipStarterSeeds: true)
+        let mem = CotMemoryStore(database: db)
+        let butler = CotButlerManager(database: db, memoryStore: mem)
+        
+        let sessionA = butler.activeSessionID
+        let sessionB = butler.openDirectChat(botID: AIBotID.translate.rawValue).id
+        let sessionC = butler.openDirectChat(botID: AIBotID.weeklyReport.rawValue).id
+        #expect(sessionA != sessionB && sessionB != sessionC)
+        
+        butler.selectSession(sessionA)
+        #expect(butler.activeSessionID == sessionA)
+        
+        var committedSessions: [String] = []
+        var staleSessionACancelled = false
+        var sessionAStarted = false
+        
+        // Start async work scoped to session A
+        let taskA = butler.replaceSessionSwitchTask { sid in
+            sessionAStarted = true
+            do {
+                try await Task.sleep(for: .milliseconds(240))
+                try Task.checkCancellation()
+                committedSessions.append(sid)
+            } catch is CancellationError {
+                staleSessionACancelled = true
+                throw CancellationError()
+            }
+        }
+        await Task.yield()
+        #expect(sessionAStarted == true)
+        #expect(butler.hasActiveSessionSwitchTask == true)
+        
+        // Rapidly switch A -> B -> C; taskA and taskB must cancel cooperatively, only taskC commits!
+        butler.selectSession(sessionB)
+        #expect(butler.hasActiveSessionSwitchTask == false)
+        let taskB = butler.replaceSessionSwitchTask { sid in
+            try await Task.sleep(for: .milliseconds(240))
+            try Task.checkCancellation()
+            committedSessions.append(sid)
+        }
+        butler.selectSession(sessionC)
+        let taskC = butler.replaceSessionSwitchTask { sid in
+            try await Task.sleep(for: .milliseconds(15))
+            try Task.checkCancellation()
+            committedSessions.append(sid)
+        }
+        
+        await taskA.value
+        await taskB.value
+        await taskC.value
+        
+        #expect(staleSessionACancelled == true)
+        #expect(committedSessions == [sessionC])
+        #expect(butler.hasActiveSessionSwitchTask == false)
+        
+        // Verify proactive refresh task cancels when superseded or when openDirectChat switches session
+        var proactiveOutputs: [String] = []
+        var staleProactiveCancelled = false
+        let proactive1 = butler.replaceProactiveRefreshTask {
+            do {
+                try await Task.sleep(for: .milliseconds(240))
+                try Task.checkCancellation()
+                proactiveOutputs.append("stale-proactive-1")
+            } catch is CancellationError {
+                staleProactiveCancelled = true
+                throw CancellationError()
+            }
+        }
+        await Task.yield()
+        #expect(butler.hasActiveProactiveRefreshTask == true)
+        
+        // Switching to a different DM bot cancels in-flight proactive refresh task cleanly
+        _ = butler.openDirectChat(botID: AIBotID.butler.rawValue)
+        await proactive1.value
+        #expect(staleProactiveCancelled == true)
+        #expect(proactiveOutputs.isEmpty)
+        #expect(butler.hasActiveProactiveRefreshTask == false)
+    }
 }
