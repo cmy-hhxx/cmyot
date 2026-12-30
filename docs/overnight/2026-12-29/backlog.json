@@ -1,0 +1,328 @@
+[
+  {
+    "id": "T1-01",
+    "track": "Track1",
+    "priority": 1,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/WorkspaceOrganizeProgressController.swift",
+      "CotEditor/Sources/Document Window/Inspector/IncompatibleCharactersView.swift",
+      "CotEditor/Sources/Document Window/Inspector/InconsistentLineEndingsView.swift",
+      "CotEditor/Sources/Panels/SettingsPortViews.swift",
+      "CotEditor/Sources/Settings Window/Panes/AISettingsView.swift",
+      "CotEditor/Sources/Text Finder/Views/FindPanelResultView.swift",
+      "CotEditor/Sources/AI/UI/AgentUIComponents.swift",
+      "CotEditor/Sources/Views/SwiftUI/UserAvatarToolbarView.swift"
+    ],
+    "hypothesis": "Eliminate all 9 TYPOGRAPHY_TABULAR_DIGITS warnings via .monospacedDigit() and all 4 PERF_NO_ANYVIEW_ERASE warnings by replacing AnyView with concrete generics/@ViewBuilder wrappers, reducing static warnings from 52 to 39.",
+    "verification_suite": "RenderMotionMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T1-02",
+    "track": "Track1",
+    "priority": 2,
+    "target_files": [
+      "CotEditor/Sources/Settings Window/Other Views/ThemeView.swift",
+      "CotEditor/Sources/Settings Window/Panes/AIBotsSettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/AIEndpointEditorView.swift",
+      "CotEditor/Sources/Settings Window/Panes/AISettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/AppearanceSettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/CotPassSettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/DonationSettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/KeyBindingsSettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/MediaLibrarySettingsView.swift"
+    ],
+    "hypothesis": "Decompose all 11 >140-line Settings Window View bodies and contour/card builders into focused section subviews and pure geometry helpers, reducing static warnings from 39 to 28.",
+    "verification_suite": "RenderMotionMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T1-03",
+    "track": "Track1",
+    "priority": 3,
+    "target_files": [
+      "CotEditor/Sources/AI/Features/CotAgentCoordinator.swift",
+      "CotEditor/Sources/AI/UI/AgentUIComponents.swift",
+      "CotEditor/Sources/AI/UI/BeautifulAgentWebView.swift",
+      "CotEditor/Sources/Analytics/DashboardNewsCenterView.swift",
+      "CotEditor/Sources/Boards/Market/TradingViewLightweightChartView.swift",
+      "CotEditor/Sources/Boards/Podcast/CotPodcastService.swift",
+      "CotEditor/Sources/Document Window/Accessory Views/MinimalCloseConfirmSheet.swift",
+      "CotEditor/Sources/Text Finder/Views/FindPanelFieldView.swift"
+    ],
+    "hypothesis": "Decompose all 8 >140-line functions across AI coordinator, WebUI bridge message router, news stage, chart bridge script, podcast loader, close sheet, and find field into single-purpose helpers, reducing static warnings from 28 to 20.",
+    "verification_suite": "OvernightEvaluationOracleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T1-04",
+    "track": "Track1",
+    "priority": 4,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/ButlerCommandHubView.swift",
+      "CotEditor/Sources/AI/UI/DocumentCenterView.swift",
+      "CotEditor/Sources/Analytics/AnalyticsDashboardView.swift",
+      "CotEditor/Sources/Views/SwiftUI/UserAvatarToolbarView.swift"
+    ],
+    "hypothesis": "Decompose all 7 >140-line functions/bodies across ButlerCommandHubView, DocumentCenterView, AnalyticsDashboardView, and UserAvatarToolbarView into cohesive section builders, reducing static warnings from 20 to 13.",
+    "verification_suite": "OvernightEvaluationOracleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T1-05",
+    "track": "Track1",
+    "priority": 5,
+    "target_files": [
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift",
+      "CotEditor/Sources/Document Window/DocumentWindowController.swift",
+      "CotEditor/Sources/Document Window/Content View/DocumentViewController.swift",
+      "CotEditor/Sources/Analytics/AnalyticsManager.swift",
+      "CotEditor/Sources/Models/Database/CotLocalDatabase+StructuredMemory.swift"
+    ],
+    "hypothesis": "Add Characterization Tests for DocumentViewController validation & AnalyticsManager backfill/personality invariants, then decompose all 6 >140-line functions across DocumentWindowController, DocumentViewController, AnalyticsManager, and StructuredMemory DDL, reducing warnings from 13 to 7.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T1-06",
+    "track": "Track1",
+    "priority": 6,
+    "target_files": [
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift",
+      "CotEditor/Sources/Document Window/Text View/EditorFunEffects.swift",
+      "CotEditor/Sources/Document Window/Text View/EditorTextView.swift",
+      "CotEditor/Sources/Document Window/Text View/VimEngine.swift"
+    ],
+    "hypothesis": "Extend Characterization Tests for VimEngine normal/visual/motion and EditorTextView selection/inline-image menus, then decompose the final 7 >140-line functions so formal-verify.py --all --strict reaches 0 errors and 0 warnings.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T2-01",
+    "track": "Track2",
+    "priority": 7,
+    "target_files": [
+      "CotEditor/Sources/Analytics/AnalyticsDashboardView.swift",
+      "CotEditor/Sources/Analytics/DashboardChartsAndTelemetryModule.swift",
+      "Tests/Sources/Models/OvernightDeepModuleTests.swift"
+    ],
+    "hypothesis": "Extract DashboardChartsAndTelemetryModule (nonisolated spline/sunburst/heatmap engines + Equatable leaf chart views behind <=3 module entry points) from 7,701-line AnalyticsDashboardView.swift, isolating hover/reveal state inside leaf views.",
+    "verification_suite": "OvernightDeepModuleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T2-02",
+    "track": "Track2",
+    "priority": 8,
+    "target_files": [
+      "CotEditor/Sources/Analytics/AnalyticsDashboardView.swift",
+      "CotEditor/Sources/Analytics/DashboardHeroStageModule.swift",
+      "Tests/Sources/Models/OvernightDeepModuleTests.swift"
+    ],
+    "hypothesis": "Extract DashboardHeroStageModule (nonisolated HeroCoverToneSampler & Danmaku scheduler + isolated leaf DashboardAchievementHeroBar behind <=3 entry points) from AnalyticsDashboardView.swift so hero cover/danmaku updates never invalidate the Bento grid body.",
+    "verification_suite": "OvernightDeepModuleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T2-03",
+    "track": "Track2",
+    "priority": 9,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/DocumentCenterView.swift",
+      "CotEditor/Sources/AI/UI/ConstellationStarMapModule.swift",
+      "Tests/Sources/Models/OvernightDeepModuleTests.swift"
+    ],
+    "hypothesis": "Extract ConstellationStarMapModule (nonisolated StarMapLayoutEngine, StarMapSearchEngine, StarMapRelationEngine + isolated ConstellationStarMapView leaf stage with <=3 entry points) from 5,858-line DocumentCenterView.swift, isolating 120Hz pan/zoom mutations to the star-map leaf.",
+    "verification_suite": "OvernightDeepModuleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T2-04",
+    "track": "Track2",
+    "priority": 10,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/ButlerCommandHubView.swift",
+      "CotEditor/Sources/AI/UI/ButlerAuxiliaryPanelsModule.swift",
+      "Tests/Sources/Models/OvernightDeepModuleTests.swift"
+    ],
+    "hypothesis": "Extract ButlerAuxiliaryPanelsModule (nonisolated PolicyCalibrationReport & DelegatedTaskActions + standalone Memory/Automation/Policy/Delegated leaf views behind <=3 entry points) from 3,376-line ButlerCommandHubView.swift and isolate streaming status observation from static chrome.",
+    "verification_suite": "OvernightDeepModuleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T2-05",
+    "track": "Track2",
+    "priority": 11,
+    "target_files": [
+      "CotEditor/Sources/Views/SwiftUI/UserAvatarToolbarView.swift",
+      "CotEditor/Sources/Views/SwiftUI/AvatarToolbarModules.swift",
+      "Tests/Sources/Models/OvernightDeepModuleTests.swift"
+    ],
+    "hypothesis": "Extract AvatarColorAndDanmakuModule & ToolbarTodoCapsuleModule (nonisolated AvatarColorExtractor, AvatarDanmakuLaneScheduler, QuickTodoDDL + isolated leaf views behind <=3 entry points) from 2,910-line UserAvatarToolbarView.swift so todo deadline ticks never re-evaluate avatar popover views.",
+    "verification_suite": "OvernightDeepModuleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T2-06",
+    "track": "Track2",
+    "priority": 12,
+    "target_files": [
+      "CotEditor/Sources/Models/Database/CotLocalDatabase.swift",
+      "CotEditor/Sources/Models/Database/CotDatabaseRecordCodec.swift",
+      "Tests/Sources/Models/OvernightDeepModuleTests.swift"
+    ],
+    "hypothesis": "Extract nonisolated CotDatabaseRecordCodec (pure document/session/profile snapshot serialization, fingerprinting, and SQLite row decoding behind <=3 entry points) from 3,653-line CotLocalDatabase.swift and narrow @Observable invalidations on no-op writes.",
+    "verification_suite": "OvernightDeepModuleTests",
+    "status": "pending"
+  },
+  {
+    "id": "T3-01",
+    "track": "Track3",
+    "priority": 13,
+    "target_files": [
+      "CotEditor/Sources/Document Window/Text View/VimEngine.swift",
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift"
+    ],
+    "hypothesis": "Cache per-edit inline-image token presence in VimEngine so normal-mode h/j/k/l/w/b motions skip repeated O(N) token scans on plain documents without inline images, cutting 1,000-motion microbenchmark median latency by >=10%.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T3-02",
+    "track": "Track3",
+    "priority": 14,
+    "target_files": [
+      "CotEditor/Sources/Document Window/Text View/EditorTextView.swift",
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift"
+    ],
+    "hypothesis": "Eliminate redundant UTF-16 String->NSString bridging and repeated prefix allocations in EditorTextView.documentCompletionWords and inline-image token fast-paths, improving 5-run median completion p50/p95 by >=10%.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T3-03",
+    "track": "Track3",
+    "priority": 15,
+    "target_files": [
+      "CotEditor/Sources/Document Window/Content View/DocumentViewController.swift",
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift"
+    ],
+    "hypothesis": "Add cooperative Task cancellation handles and Task.checkCancellation() to DocumentViewController async AI/workflow dispatchers so superseded actions cancel immediately without mutating stale editor state.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T3-04",
+    "track": "Track3",
+    "priority": 16,
+    "target_files": [
+      "CotEditor/Sources/Analytics/AnalyticsManager.swift",
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift"
+    ],
+    "hypothesis": "Pre-index daily stats by dateKey and hoist repeated sorting/regex scans + add cooperative cancellation handle to AnalyticsManager snapshot/profile refresh paths, cutting 365-day heatmap & snapshot build median time by >=10%.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T3-05",
+    "track": "Track3",
+    "priority": 17,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/DocumentCenterView.swift",
+      "CotEditor/Sources/AI/UI/ConstellationStarMapModule.swift",
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift"
+    ],
+    "hypothesis": "Pre-normalize UTF-8 search haystacks and add cooperative Task cancellation handles + Task.checkCancellation() to DocumentCenterState search/filter refresh so rapid multi-keystroke search cancels stale passes and improves 300-doc search median latency by >=10%.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T3-06",
+    "track": "Track3",
+    "priority": 18,
+    "target_files": [
+      "CotEditor/Sources/AI/Features/CotButlerManager.swift",
+      "CotEditor/Sources/Analytics/AnalyticsDashboardView.swift",
+      "Tests/Sources/Models/OvernightCharacterizationTests.swift"
+    ],
+    "hypothesis": "Add explicit Task cancellation handles and Task.checkCancellation() across Butler session switching / proactive refresh and AnalyticsDashboard refresh tasks so rapid session/tab switches cancel in-flight work deterministically.",
+    "verification_suite": "OvernightCharacterizationTests",
+    "status": "pending"
+  },
+  {
+    "id": "T4-01",
+    "track": "Track4",
+    "priority": 19,
+    "target_files": [
+      "CotEditor/Sources/Analytics/AnalyticsDashboardView.swift",
+      "CotEditor/Sources/Boards/Market/TradingViewLightweightChartView.swift",
+      "Tests/Sources/Models/CenterLifecycleMemoryGovernanceTests.swift"
+    ],
+    "hypothesis": "Release NSHostingController root view in AnalyticsDashboardWindowController on window close and ensure TradingViewLightweightChartView dismantles WKWebView user scripts/loading cleanly; verify 10x open->close cycles leave zero host retention.",
+    "verification_suite": "CenterLifecycleMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T4-02",
+    "track": "Track4",
+    "priority": 20,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/WeeklyReportCenterView.swift",
+      "CotEditor/Sources/AI/UI/DocumentCenterView.swift",
+      "Tests/Sources/Models/CenterLifecycleMemoryGovernanceTests.swift"
+    ],
+    "hypothesis": "Ensure DocumentCenter and WeeklyReportWindowController release hosting hierarchies, NSEvent local monitors, and cancel active search/refresh tasks on close across 10x open->close cycles with zero dangling monitors.",
+    "verification_suite": "CenterLifecycleMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T4-03",
+    "track": "Track4",
+    "priority": 21,
+    "target_files": [
+      "CotEditor/Sources/AI/UI/ButlerCommandHubView.swift",
+      "CotEditor/Sources/AI/UI/BeautifulAgentWebView.swift",
+      "Tests/Sources/Models/CenterLifecycleMemoryGovernanceTests.swift"
+    ],
+    "hypothesis": "Clear BeautifulAgentWebController callbacks, pending state payloads, butlerPanels weak table entries, and WKScriptMessageHandler on Butler panel unload/close; verify 10x open->close cycles leave zero controller/closure retention.",
+    "verification_suite": "CenterLifecycleMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T4-04",
+    "track": "Track4",
+    "priority": 22,
+    "target_files": [
+      "CotEditor/Sources/Views/SwiftUI/UserAvatarToolbarView.swift",
+      "Tests/Sources/Models/CenterLifecycleMemoryGovernanceTests.swift"
+    ],
+    "hypothesis": "Ensure UserAvatarToolbarButtonView and ToolbarCapsuleTodoButtonView release NSPanel hosting controllers, NSEvent monitors, and NotificationCenter observers across 12x open->close cycles with zero idle timer wakeups.",
+    "verification_suite": "CenterLifecycleMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T4-05",
+    "track": "Track4",
+    "priority": 23,
+    "target_files": [
+      "CotEditor/Sources/Settings Window/SidebarSettingsWindowController.swift",
+      "CotEditor/Sources/Settings Window/Panes/CotPassSettingsView.swift",
+      "CotEditor/Sources/Settings Window/Panes/KeyBindingsSettingsView.swift",
+      "Tests/Sources/Models/CenterLifecycleMemoryGovernanceTests.swift"
+    ],
+    "hypothesis": "Verify SidebarSettingsWindowController tears down NSHostingController on close so pane switches + 10x open->close cycles release all pane observers and key monitors cleanly.",
+    "verification_suite": "CenterLifecycleMemoryGovernanceTests",
+    "status": "pending"
+  },
+  {
+    "id": "T4-06",
+    "track": "Track4",
+    "priority": 24,
+    "target_files": [
+      "Tests/Sources/Models/CenterLifecycleMemoryGovernanceTests.swift"
+    ],
+    "hypothesis": "Add full 5-Center marathon open->close->purge memory residual & zero-idle-timer governance test (Document Center, Analytics, Butler, Settings, WebUI x8 cycles) enforcing bounded phys_footprint delta and zero leaked weak references.",
+    "verification_suite": "CenterLifecycleMemoryGovernanceTests",
+    "status": "pending"
+  }
+]
