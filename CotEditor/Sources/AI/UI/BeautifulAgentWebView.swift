@@ -596,6 +596,44 @@ final class BeautifulAgentWebController {
     }
     
     
+    /// Unregisters this controller from `butlerPanels` and prunes any dead weak entries.
+    func unregisterAsButlerPanel() {
+        Self.butlerPanels.removeAll { $0.controller == nil || $0.controller === self }
+    }
+    
+    
+    /// Live registered Butler panel count after pruning nil weak entries.
+    static var registeredButlerPanelCount: Int {
+        Self.butlerPanels.removeAll { $0.controller == nil }
+        return Self.butlerPanels.count
+    }
+    
+    
+    /// True while any serialized host-state snapshot or pending draft payload is still buffered in memory.
+    var hasRetainedPayloads: Bool {
+        self.pendingStateJSON != nil
+            || self.lastPushedState != nil
+            || self.pendingSyncState != nil
+            || self.pendingDraftInjection != nil
+            || self.pendingTabSelection != nil
+    }
+    
+    
+    /// Releases all captured SwiftUI callbacks, buffered JSON/state payloads, weak panel registrations, and `WKWebView` reference.
+    func teardown() {
+        self.unregisterAsButlerPanel()
+        self.callbacks = BeautifulAgentWebActionCallbacks()
+        self.pendingStateJSON = nil
+        self.lastPushedState = nil
+        self.pendingSyncState = nil
+        self.pendingDraftInjection = nil
+        self.pendingFocusComposer = false
+        self.pendingTabSelection = nil
+        self.isBridgeReady = false
+        self.webView = nil
+    }
+    
+    
     /// Requests a sidebar tab switch on every live Butler panel, or queues it for the next panel to appear.
     static func requestButlerTab(_ tab: String, now: Date = Date()) {
         Self.butlerPanels.removeAll { $0.controller == nil }
@@ -828,10 +866,10 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
         nsView.configuration.userContentController.removeAllUserScripts()
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "cotAgent")
         nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
         nsView.loadHTMLString("", baseURL: nil)
-        if coordinator.controller.webView === nsView {
-            coordinator.controller.webView = nil
-            coordinator.controller.isBridgeReady = false
+        if coordinator.controller.webView === nsView || coordinator.controller.webView == nil {
+            coordinator.controller.teardown()
         }
     }
     

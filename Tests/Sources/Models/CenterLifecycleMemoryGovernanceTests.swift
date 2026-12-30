@@ -288,4 +288,151 @@ struct CenterLifecycleMemoryGovernanceTests {
             #expect(weakHostingVC == nil, "Cycle \(cycle): Standalone WeeklyReport NSHostingController must deallocate on close")
         }
     }
+    
+    
+    // MARK: - T4-03: Butler Floating Panel & BeautifulAgentWebController 10x Teardown Governance
+    
+    private final class ClosureCaptureSentinel {}
+    
+    @MainActor
+    @Test func butlerFloatingPanelAndBeautifulAgentWebControllerReleaseAcross10Cycles() {
+        BeautifulAgentWebController.resetButlerTabRouting()
+        
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 920, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        defer { hostWindow.close() }
+        
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 920, height: 640))
+        hostWindow.contentView = container
+        
+        let butlerButton = ToolbarButlerBotButtonView(frame: NSRect(x: 780, y: 600, width: 88, height: 28))
+        container.addSubview(butlerButton)
+        container.layoutSubtreeIfNeeded()
+        #expect(butlerButton.hasAllocatedFloatingPanel == false)
+        #expect(butlerButton.hasActiveMonitors == false)
+        
+        // 1. 10x ToolbarButlerBotButtonView open -> mount WKWebView -> destroyFloatingPanel cycles
+        for cycle in 0..<10 {
+            weak var weakChildPanel: NSWindow?
+            weak var weakWebView: WKWebView?
+            autoreleasepool {
+                butlerButton.presentFloatingPanelForLifecycleTest()
+                Self.drainMainRunLoop(cycles: 3)
+                #expect(butlerButton.hasAllocatedFloatingPanel == true)
+                #expect(butlerButton.hasActiveMonitors == true)
+                
+                let childPanel = hostWindow.childWindows?.first
+                #expect(childPanel != nil, "Cycle \(cycle): Butler child NSPanel must attach to hostWindow")
+                childPanel?.contentView?.layoutSubtreeIfNeeded()
+                Self.drainMainRunLoop(cycles: 2)
+                weakChildPanel = childPanel
+                if let root = childPanel?.contentView {
+                    weakWebView = Self.findFirstDescendant(of: WKWebView.self, in: root)
+                }
+                
+                butlerButton.destroyFloatingPanelForLifecycleTest()
+            }
+            Self.drainMainRunLoop(cycles: 4)
+            #expect(butlerButton.hasAllocatedFloatingPanel == false)
+            #expect(butlerButton.hasActiveMonitors == false)
+            #expect(BeautifulAgentWebController.registeredButlerPanelCount == 0)
+            #expect(weakChildPanel == nil, "Cycle \(cycle): Butler floating NSPanel must deallocate")
+            #expect(weakWebView == nil, "Cycle \(cycle): Butler WKWebView must deallocate")
+        }
+        
+        // 2. 10x BeautifulAgentWebView + BeautifulAgentWebController closure & payload teardown cycles
+        let webWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        webWindow.isReleasedWhenClosed = false
+        defer { webWindow.close() }
+        
+        for cycle in 0..<10 {
+            weak var weakController: BeautifulAgentWebController?
+            weak var weakSentinel: ClosureCaptureSentinel?
+            weak var weakWebView: WKWebView?
+            autoreleasepool {
+                let controller = BeautifulAgentWebController()
+                let sentinel = ClosureCaptureSentinel()
+                weakController = controller
+                weakSentinel = sentinel
+                
+                var callbacks = BeautifulAgentWebActionCallbacks()
+                callbacks.onSend = { [sentinel] _, _ in _ = sentinel }
+                callbacks.onSelectSession = { [sentinel] _ in _ = sentinel }
+                
+                let payload = BeautifulAgentHostStatePayload(
+                    mode: "butler",
+                    isDark: cycle % 2 == 0,
+                    locale: "zh",
+                    botName: "曜",
+                    botNickname: "总管",
+                    botAvatarDataURL: nil,
+                    piAvailable: false,
+                    piStatusLabel: nil,
+                    sessions: [],
+                    activeSessionID: "s-\(cycle)",
+                    messages: [
+                        BeautifulAgentMessagePayload(
+                            id: "m-\(cycle)",
+                            role: "assistant",
+                            text: String(repeating: "Payload memory check ", count: 64)
+                        ),
+                    ],
+                    isStreaming: false,
+                    streamingStatusLabel: nil,
+                    errorMessage: nil,
+                    placeholder: "输入问题",
+                    availableModels: [],
+                    selectedModelID: "deepseek-chat",
+                    selectedModelTitle: "DeepSeek",
+                    suggestions: [],
+                    contextSources: [],
+                    slashCommands: []
+                )
+                
+                controller.registerAsButlerPanel()
+                #expect(BeautifulAgentWebController.registeredButlerPanelCount == 1)
+                
+                let representable = BeautifulAgentWebView(
+                    state: payload,
+                    controller: controller,
+                    callbacks: callbacks,
+                    cornerRadius: 12
+                )
+                let coordinator = representable.makeCoordinator()
+                let host = NSHostingController(rootView: representable)
+                webWindow.contentViewController = host
+                webWindow.setContentSize(NSSize(width: 540, height: 420))
+                host.view.layoutSubtreeIfNeeded()
+                Self.drainMainRunLoop(cycles: 2)
+                
+                let foundWebView = Self.findFirstDescendant(of: WKWebView.self, in: host.view)
+                #expect(foundWebView != nil)
+                weakWebView = foundWebView
+                #expect(controller.hasRetainedPayloads == true)
+                
+                if let foundWebView {
+                    BeautifulAgentWebView.dismantleNSView(foundWebView, coordinator: coordinator)
+                    #expect(foundWebView.navigationDelegate == nil)
+                    #expect(foundWebView.configuration.userContentController.userScripts.isEmpty)
+                    #expect(controller.hasRetainedPayloads == false)
+                    #expect(BeautifulAgentWebController.registeredButlerPanelCount == 0)
+                }
+                webWindow.contentViewController = NSViewController()
+            }
+            Self.drainMainRunLoop(cycles: 4)
+            #expect(weakSentinel == nil, "Cycle \(cycle): Captured callback closure sentinel must deallocate")
+            #expect(weakController == nil, "Cycle \(cycle): BeautifulAgentWebController must deallocate")
+            #expect(weakWebView == nil, "Cycle \(cycle): BeautifulAgent WKWebView must deallocate")
+        }
+    }
 }

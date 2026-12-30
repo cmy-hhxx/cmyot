@@ -83,6 +83,16 @@ final class ToolbarButlerBotButtonView: NSView {
     /// Exposed for memory-governance tests: true only while a live floating panel (and its WebView) is allocated.
     var hasAllocatedFloatingPanel: Bool { self.panel != nil }
     
+    /// Exposed for memory-governance tests: true while any `NSEvent` monitor or window observer is attached.
+    var hasActiveMonitors: Bool {
+        self.localMouseMonitor != nil
+            || self.globalMouseMonitor != nil
+            || self.keyMonitor != nil
+            || self.windowCloseObserver != nil
+            || self.panelResizeObserver != nil
+            || self.panelMoveObserver != nil
+    }
+    
     private var shouldProtectFromOutsideDismiss: Bool {
         self.isPinnedPanel
             || self.suppressAutoDismiss
@@ -681,6 +691,7 @@ final class ToolbarButlerBotButtonView: NSView {
         )
         panel.minSize = NSSize(width: 500, height: 420)
         panel.maxSize = NSSize(width: 1120, height: 860)
+        panel.isReleasedWhenClosed = false
         panel.appearance = hostWindow.effectiveAppearance
         panel.isFloatingPanel = true
         panel.level = self.isPinnedPanel ? .floating : .popUpMenu
@@ -835,19 +846,50 @@ final class ToolbarButlerBotButtonView: NSView {
         self.idleUnloadTask?.cancel()
         self.idleUnloadTask = nil
         self.teardownMonitors()
+        self.closeAndReleaseAuxiliaryWindows()
         if self.isPanelVisible {
             self.isPanelVisible = false
             Self.openPanelCount = max(0, Self.openPanelCount - 1)
         }
         if let panel = self.panel {
             Self.persistPanelFrame(panel.frame)
+            panel.contentView?.layer?.removeAllAnimations()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().alphaValue = 0
+            }
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
             panel.contentViewController = nil
             panel.contentView = nil
+            panel.close()
         }
         self.panel = nil
         self.panelHosting = nil
+    }
+    
+    
+    private func closeAndReleaseAuxiliaryWindows() {
+        self.memoryHistoryWindow?.close()
+        self.memoryHistoryWindow = nil
+        self.automationFormWindow?.close()
+        self.automationFormWindow = nil
+        self.policyCalibrationWindow?.close()
+        self.policyCalibrationWindow = nil
+        self.delegatedTasksWindow?.close()
+        self.delegatedTasksWindow = nil
+        self.automationsWindow?.close()
+        self.automationsWindow = nil
+    }
+    
+    
+    func presentFloatingPanelForLifecycleTest() {
+        self.showFloatingPanel()
+    }
+    
+    
+    func destroyFloatingPanelForLifecycleTest() {
+        self.destroyFloatingPanel()
     }
     
     
@@ -1205,6 +1247,10 @@ struct ButlerCommandHubView: View {
                 self.butler.removeStreamPatchListener(id)
                 self.streamListenerID = nil
             }
+            self.webController.teardown()
+            self.cachedRecentTasks.removeAll()
+            self.cachedMeetingPreviews.removeAll()
+            self.cachedDocumentCandidates.removeAll()
         }
         .onChange(of: self.butler.pendingDraftText) { _, _ in
             self.consumeAnyPendingHandoff()
