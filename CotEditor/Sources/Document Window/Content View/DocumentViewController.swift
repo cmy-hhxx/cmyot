@@ -517,94 +517,11 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         
+        if let displayValidated = self.validateDisplayToggleItem(item) {
+            return displayValidated
+        }
+        
         switch item.action {
-            case #selector(toggleEditable), #selector(Document.toggleEditable(_:)):
-                let editable = self.focusedDocument.isEditable
-                if let menuItem = item as? NSMenuItem {
-                    menuItem.title = editable
-                        ? AppLanguage.text("锁定文档（演示防误触）", en: "Lock Document (Presentation Mode)")
-                        : AppLanguage.text("解除文档锁定", en: "Unlock Document")
-                    menuItem.image = NSImage(
-                        systemSymbolName: editable ? "lock" : "lock.open",
-                        accessibilityDescription: nil
-                    )
-                    if #unavailable(macOS 26) {
-                        menuItem.image = nil
-                    }
-                } else if let toolbarItem = item as? StatableToolbarItem {
-                    toolbarItem.state = editable ? .off : .on
-                    toolbarItem.toolTip = editable
-                        ? AppLanguage.text("点击锁定当前文档，防止演示/讲解时误操作", en: "Lock current document to prevent accidental edits")
-                        : AppLanguage.text("当前处于只读锁定模式，点击解锁编辑", en: "Document is locked read-only; click to unlock")
-                }
-                return true
-                
-            case #selector(toggleAppearanceMode):
-                let isDark = (self.view.window?.effectiveAppearance ?? NSApp.effectiveAppearance).isDark
-                (item as? StatableToolbarItem)?.state = isDark ? .on : .off
-                (item as? NSToolbarItem)?.toolTip = isDark ? "深色模式（点击切换浅色）" : "浅色模式（点击切换深色）"
-                
-            case #selector(toggleLineNumber):
-                (item as? NSMenuItem)?.title = self.showsLineNumber
-                    ? String(localized: "Hide Line Numbers", table: "MainMenu")
-                    : String(localized: "Show Line Numbers", table: "MainMenu")
-                
-            case #selector(togglePageGuide):
-                (item as? NSMenuItem)?.title = self.showsPageGuide
-                    ? String(localized: "Hide Page Guide", table: "MainMenu")
-                    : String(localized: "Show Page Guide", table: "MainMenu")
-                (item as? StatableToolbarItem)?.state = self.showsPageGuide ? .on : .off
-                
-            case #selector(toggleIndentGuides):
-                (item as? NSMenuItem)?.title = self.showsIndentGuides
-                    ? String(localized: "Hide Indent Guides", table: "MainMenu")
-                    : String(localized: "Show Indent Guides", table: "MainMenu")
-                (item as? NSToolbarItem)?.toolTip = self.showsIndentGuides
-                    ? String(localized: "Toolbar.indentGuides.tooltip.on",
-                             defaultValue: "Hide indent guide lines", table: "Document")
-                    : String(localized: "Toolbar.indentGuides.tooltip.off",
-                             defaultValue: "Show indent guide lines", table: "Document")
-                (item as? StatableToolbarItem)?.state = self.showsIndentGuides ? .on : .off
-                
-            case #selector(toggleLineWrap):
-                (item as? NSMenuItem)?.title = self.wrapsLines
-                    ? String(localized: "Unwrap Lines", table: "MainMenu")
-                    : String(localized: "Wrap Lines", table: "MainMenu")
-                (item as? NSToolbarItem)?.toolTip = self.wrapsLines
-                    ? String(localized: "Toolbar.wrapLines.tooltip.on",
-                             defaultValue: "Unwrap lines", table: "Document")
-                    : String(localized: "Toolbar.wrapLines.tooltip.off",
-                             defaultValue: "Wrap lines", table: "Document")
-                (item as? StatableToolbarItem)?.state = self.wrapsLines ? .on : .off
-                
-            case #selector(toggleInvisibleChars):
-                (item as? NSMenuItem)?.title = self.showsInvisibles
-                    ? String(localized: "Hide Invisibles", table: "MainMenu")
-                    : String(localized: "Show Invisibles", table: "MainMenu")
-                (item as? NSMenuItem)?.image = self.showsInvisibles
-                    ? NSImage(resource: .paragraphsignSlash)
-                    : NSImage(systemSymbolName: "paragraphsign", accessibilityDescription: nil)
-                if #unavailable(macOS 26) {
-                    (item as? NSMenuItem)?.image = nil
-                }
-                (item as? StatableToolbarItem)?.state = self.showsInvisibles ? .on : .off
-                
-                // disable if item cannot be enabled
-                let canActivateShowInvisibles = !UserDefaults.standard.shownInvisible.isEmpty
-                item.toolTip = canActivateShowInvisibles
-                    ? nil
-                    : String(localized: "To show invisible characters, set them in Window settings",
-                             table: "MainMenu",
-                             comment: "tooltip for the “Show Invisibles” menu item and toolbar item for when all invisible settings are disabled")
-                if canActivateShowInvisibles {
-                    (item as? NSToolbarItem)?.toolTip = self.showsInvisibles
-                        ? String(localized: "Toolbar.invisibles.tooltip.on",
-                                 defaultValue: "Hide invisible characters", table: "Document")
-                        : String(localized: "Toolbar.invisibles.tooltip.off",
-                                 defaultValue: "Show invisible characters", table: "Document")
-                }
-                return canActivateShowInvisibles
-                
             case #selector(toggleAntialias):
                 (item as? any StatableItem)?.state = (self.focusedTextView?.usesAntialias ?? false) ? .on : .off
                 
@@ -693,6 +610,105 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         }
         
         return super.validateUserInterfaceItem(item)
+    }
+    
+    
+    private func validateDisplayToggleItem(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        switch item.action {
+            case #selector(toggleEditable), #selector(Document.toggleEditable(_:)):
+                let editable = self.focusedDocument.isEditable
+                if let menuItem = item as? NSMenuItem {
+                    menuItem.title = editable
+                        ? AppLanguage.text("锁定文档（演示防误触）", en: "Lock Document (Presentation Mode)")
+                        : AppLanguage.text("解除文档锁定", en: "Unlock Document")
+                    menuItem.image = NSImage(
+                        systemSymbolName: editable ? "lock" : "lock.open",
+                        accessibilityDescription: nil
+                    )
+                    if #unavailable(macOS 26) {
+                        menuItem.image = nil
+                    }
+                } else if let toolbarItem = item as? StatableToolbarItem {
+                    toolbarItem.state = editable ? .off : .on
+                    toolbarItem.toolTip = editable
+                        ? AppLanguage.text("点击锁定当前文档，防止演示/讲解时误操作", en: "Lock current document to prevent accidental edits")
+                        : AppLanguage.text("当前处于只读锁定模式，点击解锁编辑", en: "Document is locked read-only; click to unlock")
+                }
+                return true
+                
+            case #selector(toggleAppearanceMode):
+                let isDark = (self.view.window?.effectiveAppearance ?? NSApp.effectiveAppearance).isDark
+                (item as? StatableToolbarItem)?.state = isDark ? .on : .off
+                (item as? NSToolbarItem)?.toolTip = isDark ? "深色模式（点击切换浅色）" : "浅色模式（点击切换深色）"
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleLineNumber):
+                (item as? NSMenuItem)?.title = self.showsLineNumber
+                    ? String(localized: "Hide Line Numbers", table: "MainMenu")
+                    : String(localized: "Show Line Numbers", table: "MainMenu")
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(togglePageGuide):
+                (item as? NSMenuItem)?.title = self.showsPageGuide
+                    ? String(localized: "Hide Page Guide", table: "MainMenu")
+                    : String(localized: "Show Page Guide", table: "MainMenu")
+                (item as? StatableToolbarItem)?.state = self.showsPageGuide ? .on : .off
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleIndentGuides):
+                (item as? NSMenuItem)?.title = self.showsIndentGuides
+                    ? String(localized: "Hide Indent Guides", table: "MainMenu")
+                    : String(localized: "Show Indent Guides", table: "MainMenu")
+                (item as? NSToolbarItem)?.toolTip = self.showsIndentGuides
+                    ? String(localized: "Toolbar.indentGuides.tooltip.on",
+                             defaultValue: "Hide indent guide lines", table: "Document")
+                    : String(localized: "Toolbar.indentGuides.tooltip.off",
+                             defaultValue: "Show indent guide lines", table: "Document")
+                (item as? StatableToolbarItem)?.state = self.showsIndentGuides ? .on : .off
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleLineWrap):
+                (item as? NSMenuItem)?.title = self.wrapsLines
+                    ? String(localized: "Unwrap Lines", table: "MainMenu")
+                    : String(localized: "Wrap Lines", table: "MainMenu")
+                (item as? NSToolbarItem)?.toolTip = self.wrapsLines
+                    ? String(localized: "Toolbar.wrapLines.tooltip.on",
+                             defaultValue: "Unwrap lines", table: "Document")
+                    : String(localized: "Toolbar.wrapLines.tooltip.off",
+                             defaultValue: "Wrap lines", table: "Document")
+                (item as? StatableToolbarItem)?.state = self.wrapsLines ? .on : .off
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleInvisibleChars):
+                (item as? NSMenuItem)?.title = self.showsInvisibles
+                    ? String(localized: "Hide Invisibles", table: "MainMenu")
+                    : String(localized: "Show Invisibles", table: "MainMenu")
+                (item as? NSMenuItem)?.image = self.showsInvisibles
+                    ? NSImage(resource: .paragraphsignSlash)
+                    : NSImage(systemSymbolName: "paragraphsign", accessibilityDescription: nil)
+                if #unavailable(macOS 26) {
+                    (item as? NSMenuItem)?.image = nil
+                }
+                (item as? StatableToolbarItem)?.state = self.showsInvisibles ? .on : .off
+                
+                let canActivateShowInvisibles = !UserDefaults.standard.shownInvisible.isEmpty
+                item.toolTip = canActivateShowInvisibles
+                    ? nil
+                    : String(localized: "To show invisible characters, set them in Window settings",
+                             table: "MainMenu",
+                             comment: "tooltip for the “Show Invisibles” menu item and toolbar item for when all invisible settings are disabled")
+                if canActivateShowInvisibles {
+                    (item as? NSToolbarItem)?.toolTip = self.showsInvisibles
+                        ? String(localized: "Toolbar.invisibles.tooltip.on",
+                                 defaultValue: "Hide invisible characters", table: "Document")
+                        : String(localized: "Toolbar.invisibles.tooltip.off",
+                                 defaultValue: "Show invisible characters", table: "Document")
+                }
+                return canActivateShowInvisibles
+                
+            default:
+                return nil
+        }
     }
     
     
@@ -3082,63 +3098,83 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         
         // Same window, different pane
         if sourceWindowVC === self {
-            let sourcePaneRectInWindow = sourcePane.tabFrameInWindow(for: sourceTab)
-                ?? sourcePane.view.convert(sourcePane.view.bounds, to: nil)
-            let sourcePaneBoundsInWindow = sourcePane.view.convert(sourcePane.view.bounds, to: nil)
-            let sourcePaneCenterInWindow = CGPoint(x: sourcePaneBoundsInWindow.midX, y: sourcePaneBoundsInWindow.midY)
-            let dropPointInWindow = self.view.window?.convertPoint(fromScreen: NSEvent.mouseLocation)
-            
-            if let oldTextView = sourcePane.textView(for: sourceTab) {
-                NotificationCenter.default.removeObserver(self, name: EditorTextView.DidLiveChangeSelectionMessage.name, object: oldTextView)
-            }
-            let wasLastInSourcePane = (sourcePane.tabs.count == 1)
-            sourcePane.removeTab(sourceTab)
-            
-            let newTab = self.addTab(movedDocument, to: targetPane, copying: targetPane.textView, at: targetIndex)
-            if wasPinned {
-                newTab.isPinned = true
-                targetPane.updateTabState()
-            }
-            
-            if wasLastInSourcePane, self.editorViewControllers.count > 1 {
-                if self.zoomedPane === sourcePane {
-                    self.unzoomPane()
-                }
-                self.removePane(sourcePane)
-            }
-            self.updateSplitState()
-            self.savePaneTabsSessionToDatabase()
-            
-            self.view.layoutSubtreeIfNeeded()
-            targetPane.view.layoutSubtreeIfNeeded()
-            if let window = self.view.window {
-                let targetPaneFrameInWindow = targetPane.view.convert(targetPane.view.bounds, to: nil)
-                let fallbackTargetRect = NSRect(
-                    x: targetPaneFrameInWindow.minX + 12,
-                    y: targetPaneFrameInWindow.maxY - 26,
-                    width: 110,
-                    height: 22
-                )
-                let targetTabRectInWindow = targetPane.tabFrameInWindow(for: newTab) ?? fallbackTargetRect
-                let resolvedDropPoint = dropPointInWindow ?? CGPoint(x: targetTabRectInWindow.midX, y: targetTabRectInWindow.midY)
-                PaneTransferTrailEffect.play(
-                    in: window,
-                    sourceTabRectInWindow: sourcePaneRectInWindow,
-                    dropPointInWindow: resolvedDropPoint,
-                    targetTabRectInWindow: targetTabRectInWindow
-                )
-                targetPane.animateTabDropArrival(for: newTab, crossPane: true)
-                let targetPaneCenterInWindow = CGPoint(x: targetPaneFrameInWindow.midX, y: targetPaneFrameInWindow.midY)
-                let delta = CGPoint(
-                    x: sourcePaneCenterInWindow.x - targetPaneCenterInWindow.x,
-                    y: sourcePaneCenterInWindow.y - targetPaneCenterInWindow.y
-                )
-                targetPane.animateCrossPaneArrival(fromDelta: delta)
-            }
-            return true
+            return self.moveDroppedTabAcrossPanesInSameWindow(
+                sourcePane: sourcePane,
+                sourceTab: sourceTab,
+                movedDocument: movedDocument,
+                wasPinned: wasPinned,
+                targetPane: targetPane,
+                targetIndex: targetIndex
+            )
         }
         
-        // Cross-window tab move
+        return self.moveDroppedTabAcrossWindows(
+            sourceWindowVC: sourceWindowVC,
+            sourcePane: sourcePane,
+            sourceTab: sourceTab,
+            movedDocument: movedDocument,
+            wasPinned: wasPinned,
+            targetPane: targetPane,
+            targetIndex: targetIndex
+        )
+    }
+    
+    
+    private func moveDroppedTabAcrossPanesInSameWindow(
+        sourcePane: EditorViewController,
+        sourceTab: PaneTab,
+        movedDocument: Document,
+        wasPinned: Bool,
+        targetPane: EditorViewController,
+        targetIndex: Int?
+    ) -> Bool {
+        let sourcePaneRectInWindow = sourcePane.tabFrameInWindow(for: sourceTab)
+            ?? sourcePane.view.convert(sourcePane.view.bounds, to: nil)
+        let sourcePaneBoundsInWindow = sourcePane.view.convert(sourcePane.view.bounds, to: nil)
+        let sourcePaneCenterInWindow = CGPoint(x: sourcePaneBoundsInWindow.midX, y: sourcePaneBoundsInWindow.midY)
+        let dropPointInWindow = self.view.window?.convertPoint(fromScreen: NSEvent.mouseLocation)
+        
+        if let oldTextView = sourcePane.textView(for: sourceTab) {
+            NotificationCenter.default.removeObserver(self, name: EditorTextView.DidLiveChangeSelectionMessage.name, object: oldTextView)
+        }
+        let wasLastInSourcePane = (sourcePane.tabs.count == 1)
+        sourcePane.removeTab(sourceTab)
+        
+        let newTab = self.addTab(movedDocument, to: targetPane, copying: targetPane.textView, at: targetIndex)
+        if wasPinned {
+            newTab.isPinned = true
+            targetPane.updateTabState()
+        }
+        
+        if wasLastInSourcePane, self.editorViewControllers.count > 1 {
+            if self.zoomedPane === sourcePane {
+                self.unzoomPane()
+            }
+            self.removePane(sourcePane)
+        }
+        self.updateSplitState()
+        self.savePaneTabsSessionToDatabase()
+        
+        self.playDroppedTabArrivalAnimation(
+            newTab: newTab,
+            targetPane: targetPane,
+            sourceTabRectInWindow: sourcePaneRectInWindow,
+            sourcePaneCenterInWindow: sourcePaneCenterInWindow,
+            dropPointInWindow: dropPointInWindow
+        )
+        return true
+    }
+    
+    
+    private func moveDroppedTabAcrossWindows(
+        sourceWindowVC: DocumentViewController,
+        sourcePane: EditorViewController,
+        sourceTab: PaneTab,
+        movedDocument: Document,
+        wasPinned: Bool,
+        targetPane: EditorViewController,
+        targetIndex: Int?
+    ) -> Bool {
         let dropPointInWindow = self.view.window?.convertPoint(fromScreen: NSEvent.mouseLocation)
         let sourceTotalTabs = sourceWindowVC.editorViewControllers.reduce(0) { $0 + $1.tabs.count }
         if movedDocument === sourceWindowVC.document {
@@ -3184,28 +3220,53 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         self.updateSplitState()
         self.savePaneTabsSessionToDatabase()
         
+        self.playDroppedTabArrivalAnimation(
+            newTab: newTab,
+            targetPane: targetPane,
+            sourceTabRectInWindow: nil,
+            sourcePaneCenterInWindow: nil,
+            dropPointInWindow: dropPointInWindow
+        )
+        return true
+    }
+    
+    
+    private func playDroppedTabArrivalAnimation(
+        newTab: PaneTab,
+        targetPane: EditorViewController,
+        sourceTabRectInWindow: NSRect?,
+        sourcePaneCenterInWindow: CGPoint?,
+        dropPointInWindow: CGPoint?
+    ) {
         self.view.layoutSubtreeIfNeeded()
         targetPane.view.layoutSubtreeIfNeeded()
-        if let window = self.view.window {
-            let targetPaneFrameInWindow = targetPane.view.convert(targetPane.view.bounds, to: nil)
-            let fallbackTargetRect = NSRect(
-                x: targetPaneFrameInWindow.minX + 12,
-                y: targetPaneFrameInWindow.maxY - 26,
-                width: 110,
-                height: 22
+        guard let window = self.view.window else { return }
+        let targetPaneFrameInWindow = targetPane.view.convert(targetPane.view.bounds, to: nil)
+        let fallbackTargetRect = NSRect(
+            x: targetPaneFrameInWindow.minX + 12,
+            y: targetPaneFrameInWindow.maxY - 26,
+            width: 110,
+            height: 22
+        )
+        let targetTabRectInWindow = targetPane.tabFrameInWindow(for: newTab) ?? fallbackTargetRect
+        let resolvedDropPoint = dropPointInWindow ?? CGPoint(x: targetTabRectInWindow.midX, y: targetTabRectInWindow.midY)
+        PaneTransferTrailEffect.play(
+            in: window,
+            sourceTabRectInWindow: sourceTabRectInWindow,
+            dropPointInWindow: resolvedDropPoint,
+            targetTabRectInWindow: targetTabRectInWindow
+        )
+        targetPane.animateTabDropArrival(for: newTab, crossPane: true)
+        if let sourcePaneCenterInWindow {
+            let targetPaneCenterInWindow = CGPoint(x: targetPaneFrameInWindow.midX, y: targetPaneFrameInWindow.midY)
+            let delta = CGPoint(
+                x: sourcePaneCenterInWindow.x - targetPaneCenterInWindow.x,
+                y: sourcePaneCenterInWindow.y - targetPaneCenterInWindow.y
             )
-            let targetTabRectInWindow = targetPane.tabFrameInWindow(for: newTab) ?? fallbackTargetRect
-            let resolvedDropPoint = dropPointInWindow ?? CGPoint(x: targetTabRectInWindow.midX, y: targetTabRectInWindow.midY)
-            PaneTransferTrailEffect.play(
-                in: window,
-                sourceTabRectInWindow: nil,
-                dropPointInWindow: resolvedDropPoint,
-                targetTabRectInWindow: targetTabRectInWindow
-            )
-            targetPane.animateTabDropArrival(for: newTab, crossPane: true)
+            targetPane.animateCrossPaneArrival(fromDelta: delta)
+        } else {
             targetPane.animateCrossPaneArrival(fromDelta: .zero)
         }
-        return true
     }
     
     

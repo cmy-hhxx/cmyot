@@ -1,0 +1,191 @@
+//
+//  OvernightCharacterizationTests.swift
+//
+//  Tests
+//  https://coteditor.com
+//
+
+import AppKit
+import Foundation
+import LineEnding
+import SwiftUI
+import Testing
+@testable import CotEditor
+
+@Suite(.serialized)
+@MainActor
+struct OvernightCharacterizationTests {
+    
+    // MARK: - 1. DocumentWindowController & DocumentViewController Characterization
+    
+    @Test func toolbarFactoryAndMenuValidationPreserveExactContracts() throws {
+        let doc = Document()
+        let windowController = DocumentWindowController(document: doc)
+        defer { windowController.close() }
+        
+        let toolbar = NSToolbar(identifier: "CharacterizationToolbar")
+        let allowedIdentifiers = windowController.toolbarAllowedItemIdentifiers(toolbar)
+        #expect(allowedIdentifiers.count >= 12)
+        
+        for identifier in allowedIdentifiers where identifier != .space && identifier != .flexibleSpace {
+            let item = windowController.toolbar(toolbar, itemForItemIdentifier: identifier, willBeInsertedIntoToolbar: false)
+            #expect(item != nil, "Expected non-nil toolbar item for \(identifier.rawValue)")
+            #expect(item?.itemIdentifier == identifier)
+        }
+        
+        let docVC = try #require(windowController.documentViewController)
+        docVC.loadViewIfNeeded()
+        
+        let lockItem = NSMenuItem(title: "", action: #selector(DocumentViewController.toggleEditable), keyEquivalent: "")
+        #expect(docVC.validateUserInterfaceItem(lockItem) == true)
+        #expect(!lockItem.title.isEmpty)
+        
+        let lineNumItem = NSMenuItem(title: "", action: #selector(DocumentViewController.toggleLineNumber), keyEquivalent: "")
+        _ = docVC.validateUserInterfaceItem(lineNumItem)
+        #expect(!lineNumItem.title.isEmpty)
+        
+        let wrapItem = NSMenuItem(title: "", action: #selector(DocumentViewController.toggleLineWrap), keyEquivalent: "")
+        _ = docVC.validateUserInterfaceItem(wrapItem)
+        #expect(!wrapItem.title.isEmpty)
+        
+        let closeSplitItem = NSMenuItem(title: "", action: #selector(DocumentViewController.closeSplitTextView), keyEquivalent: "")
+        #expect(docVC.validateUserInterfaceItem(closeSplitItem) == false)
+        
+        let splitVItem = NSMenuItem(title: "", action: #selector(DocumentViewController.splitEditorVertically), keyEquivalent: "")
+        #expect(docVC.validateUserInterfaceItem(splitVItem) == false)
+        
+        // Non-existent dropped tab ID safely returns false without mutating pane count
+        if let primaryPane = docVC.focusedEditorViewController {
+            #expect(docVC.handleDroppedTab(id: UUID(), onto: primaryPane, before: nil) == false)
+        }
+    }
+    
+    
+    // MARK: - 2. CotLocalDatabase Structured DDL & AnalyticsManager Backfill Characterization
+    
+    @Test func structuredMemoryTablesAndHistoricalBackfillPreserveInvariants() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cot-char-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let dbURL = tempDir.appendingPathComponent("char.sqlite3")
+        let db = CotLocalDatabase(customURL: dbURL)
+        db.createStructuredAssetTablesIfNeeded(skipStarterSeeds: true)
+        
+        db.saveDocument(
+            id: "char-doc-1",
+            title: "Architecture Characterization Notes",
+            filePath: nil,
+            syntax: "Markdown",
+            content: String(repeating: "Deterministic modular design and frame budget verification.\n", count: 16),
+            groupName: "Engineering"
+        )
+        #expect(db.documents.count == 1)
+        
+        let manager = AnalyticsManager(database: db)
+        let futureReference = Date().addingTimeInterval(3 * 86_400)
+        manager.backfillHistoricalStatsIfNeeded(referenceDate: futureReference, force: true)
+        
+        #expect(db.bool(forKey: CotLocalDatabase.ConfigKey.analyticsHistoricalBackfillV2, default: false) == true)
+        let backfilled = db.fetchDailyWritingStats(sinceDateKey: "2000-01-01")
+        #expect(!backfilled.isEmpty)
+        #expect(backfilled.contains { $0.typedChars > 0 && $0.documentsSaved > 0 })
+    }
+    
+    
+    // MARK: - 3. VimEngine Normal, Count, Visual & Motion Characterization
+    
+    @Test func vimEngineNormalVisualMotionsAndOperatorsPreserveExactLocations() throws {
+        let sample = """
+        alpha beta gamma
+        delta epsilon
+        
+        zeta eta theta
+        """
+        let textStorage = NSTextStorage(string: sample)
+        let scanner = LineEndingScanner(textStorage: textStorage, lineEnding: .lf)
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 220))
+        let textView = EditorTextView(
+            frame: NSRect(x: 0, y: 0, width: 520, height: 220),
+            textStorage: textStorage,
+            lineEndingScanner: scanner
+        )
+        textView.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        scrollView.documentView = textView
+        scrollView.layoutSubtreeIfNeeded()
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        
+        let engine = VimEngine(textView: textView)
+        let previousMode = VimState.shared.mode
+        defer { VimState.shared.mode = previousMode }
+        VimState.shared.mode = .normal
+        
+        func send(_ chars: String, modifiers: NSEvent.ModifierFlags = [], ts: TimeInterval) throws {
+            let ev = try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ts,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: 0
+            ))
+            _ = engine.handleKeyDown(ev)
+        }
+        
+        // `w` -> moves from 'alpha' (0) to 'beta' (6)
+        try send("w", ts: 1.0)
+        #expect(textView.selectedRange().location == 6)
+        
+        // `$` -> moves to last character of line 1 ('a' at index 15)
+        try send("$", modifiers: [.shift], ts: 1.2)
+        #expect(textView.selectedRange().location == 15)
+        
+        // `j` -> moves to line 2 clamping to last character ('n' at index 29) while remembering sticky goal
+        try send("j", ts: 1.4)
+        #expect(textView.selectedRange().location == 29)
+        
+        // `0` -> moves to start of line 2 (index 17)
+        try send("0", ts: 1.6)
+        #expect(textView.selectedRange().location == 17)
+        
+        // `v` + `e` -> enters visual mode and selects "delta" (17..<22, length 5)
+        try send("v", ts: 1.8)
+        #expect(VimState.shared.mode == .visual)
+        try send("e", ts: 2.0)
+        #expect(textView.selectedRange() == NSRange(location: 17, length: 5))
+        
+        // Escape / `v` toggles back to normal mode
+        try send("v", ts: 2.2)
+        #expect(VimState.shared.mode == .normal)
+    }
+    
+    
+    // MARK: - 4. EditorTextView Selection & Inline Image Context Menu Characterization
+    
+    @Test func editorTextViewSelectionAndInlineImageMenuPreserveContracts() {
+        let doc = Document()
+        let textView = EditorTextView(textStorage: doc.textStorage, lineEndingScanner: doc.lineEndingScanner)
+        textView.string = "let alphaValue = 1\nlet alphaBeta = 2\n"
+        
+        textView.setSelectedRanges([NSValue(range: NSRange(location: 4, length: 10))], affinity: .downstream, stillSelecting: false)
+        #expect(textView.selectedRange() == NSRange(location: 4, length: 10))
+        
+        let completions = EditorTextView.documentCompletionWords(in: textView.string as NSString, matchingPrefix: "alpha")
+        #expect(completions.contains("alphaValue"))
+        #expect(completions.contains("alphaBeta"))
+        
+        textView.isEditable = true
+        let editableMenu = textView.makeInlineImageContextMenu(for: "synthetic-img-id", tokenRange: NSRange(location: 0, length: 0))
+        #expect(editableMenu.items.count >= 6)
+        #expect(editableMenu.items.contains { $0.action != nil })
+        
+        textView.isEditable = false
+        let readOnlyMenu = textView.makeInlineImageContextMenu(for: "synthetic-img-id", tokenRange: NSRange(location: 0, length: 0))
+        #expect(readOnlyMenu.items.count < editableMenu.items.count)
+    }
+}

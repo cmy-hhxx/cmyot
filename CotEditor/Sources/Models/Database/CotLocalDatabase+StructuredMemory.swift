@@ -294,7 +294,45 @@ nonisolated struct QueuedAgentCommand: Identifiable, Codable, Sendable, Equatabl
 extension CotLocalDatabase {
     
     func createStructuredAssetTablesIfNeeded(skipStarterSeeds: Bool = false) {
-        let sql = """
+        self.executeSQL(Self.structuredMemoryAndSubscriptionsDDL)
+        self.executeSQL(Self.structuredButlerAndAgentLogsDDL)
+        self.createAutonomousAgentTablesIfNeeded()
+        self.createBotAutomationsTableIfNeeded()
+        
+        self.ensureButlerMessageSessionColumnExists()
+        self.ensureButlerWorkspaceColumnsExist()
+        self.ensureButlerSessionColumnsExist()
+        self.executeSQL("""
+        CREATE INDEX IF NOT EXISTS idx_kyc_active_sort ON user_kyc_memories(is_archived, is_pinned DESC, confidence DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_kyc_fact_key ON user_kyc_memories(fact_key);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_symbol_lower ON user_watchlist_stocks(lower(symbol));
+        CREATE INDEX IF NOT EXISTS idx_butler_messages_session ON butler_messages(session_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_butler_sessions_order ON butler_sessions(is_pinned DESC, sort_order ASC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_butler_sessions_bot_updated ON butler_sessions(bot_id, updated_at DESC);
+        """)
+        self.migrateLegacyButlerMessagesToSessionIfNeeded()
+        self.migrateButlerWorkspacesAndOrderIfNeeded()
+        
+        let now = Date().timeIntervalSince1970
+        let migrationSQL = "INSERT OR IGNORE INTO schema_migrations (version, module, applied_at) VALUES (1, 'structured_kyc_assets_v1', ?);"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(self.db, migrationSQL, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_double(stmt, 1, now)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+        
+        if !skipStarterSeeds {
+            self.seedStarterWatchlistIfNeeded()
+            self.seedUserFocusStocksIfNeeded()
+        }
+        self.createStickersAndBotsTablesIfNeeded()
+        self.createMediaBlobsTableIfNeeded()
+    }
+    
+    
+    nonisolated private static var structuredMemoryAndSubscriptionsDDL: String {
+        """
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             module TEXT NOT NULL,
@@ -410,7 +448,12 @@ extension CotLocalDatabase {
             updated_at REAL NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_creators_pinned ON user_followed_creators(is_pinned DESC, updated_at DESC);
-
+        """
+    }
+    
+    
+    nonisolated private static var structuredButlerAndAgentLogsDDL: String {
+        """
         CREATE TABLE IF NOT EXISTS butler_workspaces (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -480,39 +523,6 @@ extension CotLocalDatabase {
         CREATE INDEX IF NOT EXISTS idx_ai_conv_logs_unextracted ON ai_conversation_logs(memory_extracted, created_at ASC);
         CREATE INDEX IF NOT EXISTS idx_ai_conv_logs_channel_session ON ai_conversation_logs(channel, session_id, created_at ASC);
         """
-        self.executeSQL(sql)
-        self.createAutonomousAgentTablesIfNeeded()
-        self.createBotAutomationsTableIfNeeded()
-        
-        self.ensureButlerMessageSessionColumnExists()
-        self.ensureButlerWorkspaceColumnsExist()
-        self.ensureButlerSessionColumnsExist()
-        self.executeSQL("""
-        CREATE INDEX IF NOT EXISTS idx_kyc_active_sort ON user_kyc_memories(is_archived, is_pinned DESC, confidence DESC, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_kyc_fact_key ON user_kyc_memories(fact_key);
-        CREATE INDEX IF NOT EXISTS idx_watchlist_symbol_lower ON user_watchlist_stocks(lower(symbol));
-        CREATE INDEX IF NOT EXISTS idx_butler_messages_session ON butler_messages(session_id, created_at ASC);
-        CREATE INDEX IF NOT EXISTS idx_butler_sessions_order ON butler_sessions(is_pinned DESC, sort_order ASC, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_butler_sessions_bot_updated ON butler_sessions(bot_id, updated_at DESC);
-        """)
-        self.migrateLegacyButlerMessagesToSessionIfNeeded()
-        self.migrateButlerWorkspacesAndOrderIfNeeded()
-        
-        let now = Date().timeIntervalSince1970
-        let migrationSQL = "INSERT OR IGNORE INTO schema_migrations (version, module, applied_at) VALUES (1, 'structured_kyc_assets_v1', ?);"
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(self.db, migrationSQL, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_double(stmt, 1, now)
-            sqlite3_step(stmt)
-        }
-        sqlite3_finalize(stmt)
-        
-        if !skipStarterSeeds {
-            self.seedStarterWatchlistIfNeeded()
-            self.seedUserFocusStocksIfNeeded()
-        }
-        self.createStickersAndBotsTablesIfNeeded()
-        self.createMediaBlobsTableIfNeeded()
     }
     
     

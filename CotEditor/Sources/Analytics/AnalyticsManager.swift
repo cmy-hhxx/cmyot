@@ -893,6 +893,15 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     }
     
     
+    private struct HistoricalDaySeed {
+        var charBudget: Int = 0
+        var filesCreated: Int = 0
+        var saves: Int = 0
+        var reportCount: Int = 0
+        var anchorDate: Date
+    }
+    
+    
     /// Backfills missing historical writing & AI stats strictly prior to `todayKey` so legacy heatmap days
     /// (which previously showed color from document timestamps but 0 on hover) have realistic, persisted metrics.
     func backfillHistoricalStatsIfNeeded(referenceDate: Date = Date(), force: Bool = false) {
@@ -910,107 +919,12 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
             $0.typedChars > 0 || $0.aiCompletedChars > 0 || $0.aiRequests > 0
         }.map(\.dateKey))
         
-        struct DaySeed {
-            var charBudget: Int = 0
-            var filesCreated: Int = 0
-            var saves: Int = 0
-            var reportCount: Int = 0
-            var anchorDate: Date
-        }
-        
-        var seedsByDay: [String: DaySeed] = [:]
-        
-        func accumulate(date: Date, chars: Int, created: Int = 0, saves: Int = 1, reports: Int = 0) {
-            let dayStart = calendar.startOfDay(for: date)
-            guard dayStart < todayStart else { return }
-            let key = Self.dateKey(for: dayStart)
-            guard key < todayKey, !nonZeroExistingKeys.contains(key) else { return }
-            if var existing = seedsByDay[key] {
-                existing.charBudget += chars
-                existing.filesCreated += created
-                existing.saves += saves
-                existing.reportCount += reports
-                seedsByDay[key] = existing
-            } else {
-                seedsByDay[key] = DaySeed(
-                    charBudget: chars,
-                    filesCreated: created,
-                    saves: saves,
-                    reportCount: reports,
-                    anchorDate: dayStart
-                )
-            }
-        }
-        
-        // 1. Gather real historical timestamps from stored documents.
-        for doc in self.database.documents {
-            let contentLen = max(120, doc.content.count)
-            accumulate(
-                date: doc.updatedAt,
-                chars: min(5200, max(180, contentLen)),
-                created: 0,
-                saves: max(1, min(14, contentLen / 320))
-            )
-            if let createdAt = doc.createdAt {
-                let createdKey = Self.dateKey(for: createdAt)
-                let updatedKey = Self.dateKey(for: doc.updatedAt)
-                if createdKey == updatedKey {
-                    accumulate(date: createdAt, chars: 0, created: 1, saves: 0)
-                } else {
-                    accumulate(date: createdAt, chars: min(2600, max(220, contentLen / 2)), created: 1, saves: 2)
-                }
-            }
-        }
-        
-        // 2. Gather real historical timestamps & workweek spans from weekly reports.
-        for report in self.database.weeklyReports {
-            let contentLen = max(240, report.content.count)
-            accumulate(
-                date: report.updatedAt,
-                chars: min(4200, max(280, contentLen)),
-                created: 0,
-                saves: max(2, min(10, contentLen / 380)),
-                reports: 1
-            )
-            let periodDates = Self.datesFromWeeklyPeriodLabel(report.periodLabel, calendar: calendar)
-            if !periodDates.isEmpty {
-                let perDayChars = max(260, min(1800, contentLen / max(1, periodDates.count)))
-                for day in periodDates {
-                    let seed = Self.deterministicHash("\(Self.dateKey(for: day)):\(report.id)")
-                    let variance = 0.72 + Double(seed % 58) / 100.0
-                    accumulate(
-                        date: day,
-                        chars: Int(Double(perDayChars) * variance),
-                        created: (seed % 4 == 0) ? 1 : 0,
-                        saves: max(1, Int(seed % 4) + 1),
-                        reports: (day == periodDates.last) ? 1 : 0
-                    )
-                }
-            }
-        }
-        
-        // 3. If the user has historical docs/reports (active user), ensure recent 45 days have organic
-        //    weekday continuity around their real workdays when telemetry did not exist yet.
-        let hasHistoricalWorkspace = !seedsByDay.isEmpty || !self.database.documents.isEmpty || !self.database.weeklyReports.isEmpty
-        if hasHistoricalWorkspace {
-            for daysAgo in 1...45 {
-                guard let day = calendar.date(byAdding: .day, value: -daysAgo, to: todayStart) else { continue }
-                let key = Self.dateKey(for: day)
-                guard !nonZeroExistingKeys.contains(key), seedsByDay[key] == nil else { continue }
-                let weekday = calendar.component(.weekday, from: day) // 1 = Sun, 7 = Sat
-                let h = Self.deterministicHash("cot-history-\(key)")
-                let isWeekend = (weekday == 1 || weekday == 7)
-                let shouldPopulate = isWeekend ? (h % 10 < 3) : (h % 10 < 7)
-                guard shouldPopulate else { continue }
-                let baseChars = isWeekend ? (220 + Int(h % 720)) : (480 + Int(h % 2100))
-                accumulate(
-                    date: day,
-                    chars: baseChars,
-                    created: (h % 5 == 0) ? 1 : 0,
-                    saves: max(1, baseChars / 360)
-                )
-            }
-        }
+        let seedsByDay = self.collectHistoricalDaySeeds(
+            calendar: calendar,
+            todayStart: todayStart,
+            todayKey: todayKey,
+            nonZeroExistingKeys: nonZeroExistingKeys
+        )
         
         let existingEventDays = Set(self.database.fetchAIUsageEvents(sinceDateKey: "2000-01-01").map(\.dateKey))
         let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: todayStart) ?? todayStart
@@ -1039,7 +953,6 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
                 )
                 self.database.backfillDailyWritingStatsIfEmpty(derived)
                 
-                // Seed matching AI usage events for recent 30-day window so model & feature charts align with daily totals.
                 if seed.anchorDate >= thirtyDaysAgo, !existingEventDays.contains(dateKey), derived.aiRequests > 0 {
                     let events = Self.deriveHistoricalAIEvents(
                         stats: derived,
@@ -1057,6 +970,104 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
             
             self.database.set(true, forKey: CotLocalDatabase.ConfigKey.analyticsHistoricalBackfillV2)
         }
+    }
+    
+    
+    private func collectHistoricalDaySeeds(
+        calendar: Calendar,
+        todayStart: Date,
+        todayKey: String,
+        nonZeroExistingKeys: Set<String>
+    ) -> [String: HistoricalDaySeed] {
+        var seedsByDay: [String: HistoricalDaySeed] = [:]
+        
+        func accumulate(date: Date, chars: Int, created: Int = 0, saves: Int = 1, reports: Int = 0) {
+            let dayStart = calendar.startOfDay(for: date)
+            guard dayStart < todayStart else { return }
+            let key = Self.dateKey(for: dayStart)
+            guard key < todayKey, !nonZeroExistingKeys.contains(key) else { return }
+            if var existing = seedsByDay[key] {
+                existing.charBudget += chars
+                existing.filesCreated += created
+                existing.saves += saves
+                existing.reportCount += reports
+                seedsByDay[key] = existing
+            } else {
+                seedsByDay[key] = HistoricalDaySeed(
+                    charBudget: chars,
+                    filesCreated: created,
+                    saves: saves,
+                    reportCount: reports,
+                    anchorDate: dayStart
+                )
+            }
+        }
+        
+        for doc in self.database.documents {
+            let contentLen = max(120, doc.content.count)
+            accumulate(
+                date: doc.updatedAt,
+                chars: min(5200, max(180, contentLen)),
+                created: 0,
+                saves: max(1, min(14, contentLen / 320))
+            )
+            if let createdAt = doc.createdAt {
+                let createdKey = Self.dateKey(for: createdAt)
+                let updatedKey = Self.dateKey(for: doc.updatedAt)
+                if createdKey == updatedKey {
+                    accumulate(date: createdAt, chars: 0, created: 1, saves: 0)
+                } else {
+                    accumulate(date: createdAt, chars: min(2600, max(220, contentLen / 2)), created: 1, saves: 2)
+                }
+            }
+        }
+        
+        for report in self.database.weeklyReports {
+            let contentLen = max(240, report.content.count)
+            accumulate(
+                date: report.updatedAt,
+                chars: min(4200, max(280, contentLen)),
+                created: 0,
+                saves: max(2, min(10, contentLen / 380)),
+                reports: 1
+            )
+            let periodDates = Self.datesFromWeeklyPeriodLabel(report.periodLabel, calendar: calendar)
+            if !periodDates.isEmpty {
+                let perDayChars = max(260, min(1800, contentLen / max(1, periodDates.count)))
+                for day in periodDates {
+                    let seed = Self.deterministicHash("\(Self.dateKey(for: day)):\(report.id)")
+                    let variance = 0.72 + Double(seed % 58) / 100.0
+                    accumulate(
+                        date: day,
+                        chars: Int(Double(perDayChars) * variance),
+                        created: (seed % 4 == 0) ? 1 : 0,
+                        saves: max(1, Int(seed % 4) + 1),
+                        reports: (day == periodDates.last) ? 1 : 0
+                    )
+                }
+            }
+        }
+        
+        let hasHistoricalWorkspace = !seedsByDay.isEmpty || !self.database.documents.isEmpty || !self.database.weeklyReports.isEmpty
+        if hasHistoricalWorkspace {
+            for daysAgo in 1...45 {
+                guard let day = calendar.date(byAdding: .day, value: -daysAgo, to: todayStart) else { continue }
+                let key = Self.dateKey(for: day)
+                guard !nonZeroExistingKeys.contains(key), seedsByDay[key] == nil else { continue }
+                let weekday = calendar.component(.weekday, from: day)
+                let h = Self.deterministicHash("cot-history-\(key)")
+                let isWeekend = (weekday == 1 || weekday == 7)
+                guard isWeekend ? (h % 10 < 3) : (h % 10 < 7) else { continue }
+                let baseChars = isWeekend ? (220 + Int(h % 720)) : (480 + Int(h % 2100))
+                accumulate(
+                    date: day,
+                    chars: baseChars,
+                    created: (h % 5 == 0) ? 1 : 0,
+                    saves: max(1, baseChars / 360)
+                )
+            }
+        }
+        return seedsByDay
     }
     
     
@@ -2311,14 +2322,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         
         var didWriteInitialFallback = false
         if self.personalityProfile == nil {
-            let initialFallback = UserPersonalityAnalyzer.makeLocalHeuristicFallback(
-                documents: self.database.documents,
-                weeklyReports: self.database.weeklyReports,
-                stats: self.recentDailyStats,
-                streak: self.currentWritingStreak,
-                fingerprint: corpus.fingerprint
-            )
-            self.savePersonalityProfile(initialFallback)
+            self.saveLocalPersonalityFallback(fingerprint: corpus.fingerprint)
             didWriteInitialFallback = true
         }
         
@@ -2335,14 +2339,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         
         if !resolvedConfig.isUsable {
             if !didWriteInitialFallback {
-                let fallback = UserPersonalityAnalyzer.makeLocalHeuristicFallback(
-                    documents: self.database.documents,
-                    weeklyReports: self.database.weeklyReports,
-                    stats: self.recentDailyStats,
-                    streak: self.currentWritingStreak,
-                    fingerprint: corpus.fingerprint
-                )
-                self.savePersonalityProfile(fallback)
+                self.saveLocalPersonalityFallback(fingerprint: corpus.fingerprint)
             }
             if force {
                 self.personalityErrorMessage = "未配置可用 AI 端点，已根据本地写作轨迹生成初判。"
@@ -2354,29 +2351,9 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         config.temperature = config.temperature ?? 0.5
         config.reasoningEffort = "low"
         
-        let systemPrompt = AIBotStore.shared.systemPrompt(for: .persona)
-        let userPrompt = """
-        请仔细阅读用户近期在编辑器中写下的内容与记录，提炼用户性格、表达气质与思维特点。
-        严格输出一个合法 JSON 对象（不要包含 Markdown 代码围栏或额外说明），结构如下：
-        {
-          "concept_title": "10字以内对这个人的整体概念概括",
-          "concept_summary": "100~180字：用真诚、深刻且稍微带点温度与幽默的口吻，写出AI眼中这个人的性格底色、思维习惯和创作风格",
-          "writing_style_notes": ["风格观察1", "风格观察2", "风格观察3"],
-          "tags": [
-            {"label": "8字以内个性标签", "explanation": "从输入中看出的具体原因", "tone": "warm|sharp|playful|calm"}
-          ]
-        }
-        硬性约束：
-        1. tags 输出 5~7 个；每个 label 必须严格 <= 8 个汉字/字符，文字要自然舒畅、像朋友间的温和观察（如：夜深更有灵感、说话直奔主题、做事很有条理、一写就停不下、抓重点很准、喜欢安静记录），不要生硬的网络黑话或夸张口号！
-        2. 不要编造文本里完全不存在的职业或经历；如果内容偏向日常笔记或代码注释，就从行文语气、关注点、用词直白度等真实细节洞察。
-
-        用户近期写作样本：
-        \(corpus.promptText)
-        """
-        
         let messages: [AIMessage] = [
-            .system(systemPrompt),
-            .user(userPrompt),
+            .system(AIBotStore.shared.systemPrompt(for: .persona)),
+            .user(Self.makePersonalityAnalysisPrompt(promptText: corpus.promptText)),
         ]
         
         let clock = ContinuousClock()
@@ -2411,34 +2388,54 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
             ) {
                 self.savePersonalityProfile(parsed)
             } else if existing == nil || force {
-                let fallback = UserPersonalityAnalyzer.makeLocalHeuristicFallback(
-                    documents: self.database.documents,
-                    weeklyReports: self.database.weeklyReports,
-                    stats: self.recentDailyStats,
-                    streak: self.currentWritingStreak,
-                    fingerprint: corpus.fingerprint
-                )
-                self.savePersonalityProfile(fallback)
+                self.saveLocalPersonalityFallback(fingerprint: corpus.fingerprint)
                 if force {
                     self.personalityErrorMessage = "AI 返回格式未能解析，已保留本地初判。"
                 }
             }
         } catch {
             if existing == nil || force {
-                let fallback = UserPersonalityAnalyzer.makeLocalHeuristicFallback(
-                    documents: self.database.documents,
-                    weeklyReports: self.database.weeklyReports,
-                    stats: self.recentDailyStats,
-                    streak: self.currentWritingStreak,
-                    fingerprint: corpus.fingerprint
-                )
-                self.savePersonalityProfile(fallback)
+                self.saveLocalPersonalityFallback(fingerprint: corpus.fingerprint)
             }
             if force {
                 self.personalityErrorMessage = "性格分析请求失败：\(error.localizedDescription)"
             }
             CotLogger.shared.warning(category: .ai, "Personality analysis failed", error: error)
         }
+    }
+    
+    
+    private func saveLocalPersonalityFallback(fingerprint: String) {
+        let fallback = UserPersonalityAnalyzer.makeLocalHeuristicFallback(
+            documents: self.database.documents,
+            weeklyReports: self.database.weeklyReports,
+            stats: self.recentDailyStats,
+            streak: self.currentWritingStreak,
+            fingerprint: fingerprint
+        )
+        self.savePersonalityProfile(fallback)
+    }
+    
+    
+    nonisolated private static func makePersonalityAnalysisPrompt(promptText: String) -> String {
+        """
+        请仔细阅读用户近期在编辑器中写下的内容与记录，提炼用户性格、表达气质与思维特点。
+        严格输出一个合法 JSON 对象（不要包含 Markdown 代码围栏或额外说明），结构如下：
+        {
+          "concept_title": "10字以内对这个人的整体概念概括",
+          "concept_summary": "100~180字：用真诚、深刻且稍微带点温度与幽默的口吻，写出AI眼中这个人的性格底色、思维习惯和创作风格",
+          "writing_style_notes": ["风格观察1", "风格观察2", "风格观察3"],
+          "tags": [
+            {"label": "8字以内个性标签", "explanation": "从输入中看出的具体原因", "tone": "warm|sharp|playful|calm"}
+          ]
+        }
+        硬性约束：
+        1. tags 输出 5~7 个；每个 label 必须严格 <= 8 个汉字/字符，文字要自然舒畅、像朋友间的温和观察（如：夜深更有灵感、说话直奔主题、做事很有条理、一写就停不下、抓重点很准、喜欢安静记录），不要生硬的网络黑话或夸张口号！
+        2. 不要编造文本里完全不存在的职业或经历；如果内容偏向日常笔记或代码注释，就从行文语气、关注点、用词直白度等真实细节洞察。
+
+        用户近期写作样本：
+        \(promptText)
+        """
     }
     
     

@@ -920,34 +920,106 @@ extension DocumentWindowController: NSToolbarDelegate {
                 return item
                 
             case .tabStyle:
-                let item = StatableMenuToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = String(localized: "Toolbar.tabStyle.label",
-                                    defaultValue: "Tab Style", table: "Document")
-                item.toolTip = String(localized: "Toolbar.tabStyle.tooltip.off",
-                                      defaultValue: "Use spaces for indentation", table: "Document")
-                item.stateImages[.on] = NSImage(resource: .tabForwardSplit)
-                item.stateImages[.off] = NSImage(resource: .tabForward)
-                item.action = #selector(DocumentViewController.toggleAutoTabExpand)
-                item.menu.items = [
-                    .sectionHeader(title: String(localized: "Toolbar.tabStyle.menu.tabWidth.label",
-                                                 defaultValue: "Tab Width", table: "Document", comment: "menu item header")),
-                ] + [2, 4, 8].map { width in
-                    let item = NSMenuItem(title: width.formatted(), action: #selector(DocumentViewController.changeTabWidth), keyEquivalent: "")
-                    item.tag = width
-                    return item
-                } + [
-                    NSMenuItem(title: String(localized: "Toolbar.tabStyle.menu.custom.label",
-                                             defaultValue: "Custom…", table: "Document"),
-                               action: #selector(DocumentViewController.customizeTabWidth), keyEquivalent: ""),
-                    .separator(),
-                    NSMenuItem(title: String(localized: "Toolbar.tabStyle.menu.toggle.label",
-                                             defaultValue: "Use Spaces for Indentation", table: "Document"),
-                               action: #selector(DocumentViewController.toggleAutoTabExpand), keyEquivalent: ""),
-                ]
+                return self.makeTabStyleToolbarItem(for: itemIdentifier)
                 
+            case .wrapLines, .invisibles, .indentGuides, .keepOnTop, .editable:
+                return self.makeEditorToggleToolbarItem(for: itemIdentifier)
+                
+            case .spellCheck:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = String(localized: "Toolbar.spellCheck.label",
+                                    defaultValue: "Spell Check", table: "Document")
+                item.toolTip = String(localized: "Toolbar.spellCheck.tooltip",
+                                      defaultValue: "Show spelling and grammar", table: "Document")
+                item.image = NSImage(systemSymbolName: "textformat.abc.dottedunderline", accessibilityDescription: item.label)?
+                    .withLocale(.init(identifier: "en"))  // fix the symbol with "abc"
+                item.action = #selector(NSTextView.showGuessPanel)
                 return item
                 
+            case .emojiAndSymbols:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = String(localized: "Toolbar.emojiAndSymbols.label",
+                                    defaultValue: "Emoji & Symbols", table: "Document")
+                item.toolTip = String(localized: "Toolbar.emojiAndSymbols.tooltip",
+                                      defaultValue: "Show Emoji & Symbols", table: "Document")
+                item.image = NSImage(resource: .emoji)
+                item.action = #selector(NSApplication.orderFrontCharacterPalette)
+                return item
+                
+            case .fonts:
+                return self.makeFontsMenuToolbarItem(for: itemIdentifier)
+                
+            case .find:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = String(localized: "Toolbar.find.label",
+                                    defaultValue: "Find", table: "Document")
+                item.toolTip = String(localized: "Toolbar.find.tooltip",
+                                      defaultValue: "Show Find & Replace", table: "Document")
+                item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: item.label)
+                item.action = #selector(performTextFinderAction)
+                item.tag = TextFinder.Action.showFindInterface.rawValue
+                return item
+                
+            case .print:
+                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+                item.isBordered = true
+                item.label = String(localized: "Toolbar.print.label",
+                                    defaultValue: "Print", table: "Document")
+                item.toolTip = String(localized: "Toolbar.print.tooltip",
+                                      defaultValue: "Print document", table: "Document")
+                item.image = NSImage(systemSymbolName: "printer", accessibilityDescription: item.label)
+                item.action = #selector(NSDocument.printDocument)
+                return item
+                
+            case .share:
+                let item = NSSharingServicePickerToolbarItem(itemIdentifier: itemIdentifier)
+                item.toolTip = String(localized: "Toolbar.share.tooltip",
+                                      defaultValue: "Share document file", table: "Document",
+                                      comment: "(label for the Share toolbar item is automatically set)")
+                item.delegate = self
+                return item
+                
+            default:
+                return NSToolbarItem(itemIdentifier: itemIdentifier)
+        }
+    }
+    
+    
+    private func makeTabStyleToolbarItem(for itemIdentifier: NSToolbarItem.Identifier) -> NSToolbarItem {
+        let item = StatableMenuToolbarItem(itemIdentifier: itemIdentifier)
+        item.isBordered = true
+        item.label = String(localized: "Toolbar.tabStyle.label",
+                            defaultValue: "Tab Style", table: "Document")
+        item.toolTip = String(localized: "Toolbar.tabStyle.tooltip.off",
+                              defaultValue: "Use spaces for indentation", table: "Document")
+        item.stateImages[.on] = NSImage(resource: .tabForwardSplit)
+        item.stateImages[.off] = NSImage(resource: .tabForward)
+        item.action = #selector(DocumentViewController.toggleAutoTabExpand)
+        item.menu.items = [
+            .sectionHeader(title: String(localized: "Toolbar.tabStyle.menu.tabWidth.label",
+                                         defaultValue: "Tab Width", table: "Document", comment: "menu item header")),
+        ] + [2, 4, 8].map { width in
+            let item = NSMenuItem(title: width.formatted(), action: #selector(DocumentViewController.changeTabWidth), keyEquivalent: "")
+            item.tag = width
+            return item
+        } + [
+            NSMenuItem(title: String(localized: "Toolbar.tabStyle.menu.custom.label",
+                                     defaultValue: "Custom…", table: "Document"),
+                       action: #selector(DocumentViewController.customizeTabWidth), keyEquivalent: ""),
+            .separator(),
+            NSMenuItem(title: String(localized: "Toolbar.tabStyle.menu.toggle.label",
+                                     defaultValue: "Use Spaces for Indentation", table: "Document"),
+                       action: #selector(DocumentViewController.toggleAutoTabExpand), keyEquivalent: ""),
+        ]
+        return item
+    }
+    
+    
+    private func makeEditorToggleToolbarItem(for itemIdentifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
+        switch itemIdentifier {
             case .wrapLines:
                 let item = StatableToolbarItem(itemIdentifier: itemIdentifier)
                 item.isBordered = true
@@ -1011,90 +1083,38 @@ extension DocumentWindowController: NSToolbarDelegate {
                 item.isNavigational = true
                 return item
                 
-            case .spellCheck:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = String(localized: "Toolbar.spellCheck.label",
-                                    defaultValue: "Spell Check", table: "Document")
-                item.toolTip = String(localized: "Toolbar.spellCheck.tooltip",
-                                      defaultValue: "Show spelling and grammar", table: "Document")
-                item.image = NSImage(systemSymbolName: "textformat.abc.dottedunderline", accessibilityDescription: item.label)?
-                    .withLocale(.init(identifier: "en"))  // fix the symbol with "abc"
-                item.action = #selector(NSTextView.showGuessPanel)
-                return item
-                
-            case .emojiAndSymbols:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = String(localized: "Toolbar.emojiAndSymbols.label",
-                                    defaultValue: "Emoji & Symbols", table: "Document")
-                item.toolTip = String(localized: "Toolbar.emojiAndSymbols.tooltip",
-                                      defaultValue: "Show Emoji & Symbols", table: "Document")
-                item.image = NSImage(resource: .emoji)
-                item.action = #selector(NSApplication.orderFrontCharacterPalette)
-                return item
-                
-            case .fonts:
-                let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = String(localized: "Toolbar.fonts.label",
-                                    defaultValue: "Fonts", table: "Document")
-                item.toolTip = String(localized: "Toolbar.fonts.tooltip",
-                                      defaultValue: "Change Font", table: "Document")
-                item.image = NSImage(systemSymbolName: "textformat", accessibilityDescription: item.label)
-                item.showsIndicator = false
-                item.menu.items = [
-                    NSMenuItem(),  // dummy item that will be hidden
-                    .sectionHeader(title: String(localized: "Toolbar.fonts.menu.fontType.label",
-                                                 defaultValue: "Font Type", table: "Document", comment: "menu item header")),
-                    NSMenuItem(title: String(localized: "Toolbar.fonts.menu.standard.label",
-                                             defaultValue: "Standard", table: "Document"),
-                               action: #selector(DocumentViewController.makeFontStandard), keyEquivalent: ""),
-                    NSMenuItem(title: String(localized: "Toolbar.fonts.menu.monospaced.label",
-                                             defaultValue: "Monospaced", table: "Document"),
-                               action: #selector(DocumentViewController.makeFontMonospaced), keyEquivalent: ""),
-                    .separator(),
-                    NSMenuItem(title: String(localized: "Toolbar.fonts.menu.showFonts.label",
-                                             defaultValue: "Show Fonts", table: "Document"),
-                               systemImage: "textformat",
-                               action: #selector(NSFontManager.orderFrontFontPanel)),
-                ]
-                return item
-                
-            case .find:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = String(localized: "Toolbar.find.label",
-                                    defaultValue: "Find", table: "Document")
-                item.toolTip = String(localized: "Toolbar.find.tooltip",
-                                      defaultValue: "Show Find & Replace", table: "Document")
-                item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: item.label)
-                item.action = #selector(performTextFinderAction)
-                item.tag = TextFinder.Action.showFindInterface.rawValue
-                return item
-                
-            case .print:
-                let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-                item.isBordered = true
-                item.label = String(localized: "Toolbar.print.label",
-                                    defaultValue: "Print", table: "Document")
-                item.toolTip = String(localized: "Toolbar.print.tooltip",
-                                      defaultValue: "Print document", table: "Document")
-                item.image = NSImage(systemSymbolName: "printer", accessibilityDescription: item.label)
-                item.action = #selector(NSDocument.printDocument)
-                return item
-                
-            case .share:
-                let item = NSSharingServicePickerToolbarItem(itemIdentifier: itemIdentifier)
-                item.toolTip = String(localized: "Toolbar.share.tooltip",
-                                      defaultValue: "Share document file", table: "Document",
-                                      comment: "(label for the Share toolbar item is automatically set)")
-                item.delegate = self
-                return item
-                
             default:
-                return NSToolbarItem(itemIdentifier: itemIdentifier)
+                return nil
         }
+    }
+    
+    
+    private func makeFontsMenuToolbarItem(for itemIdentifier: NSToolbarItem.Identifier) -> NSToolbarItem {
+        let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
+        item.isBordered = true
+        item.label = String(localized: "Toolbar.fonts.label",
+                            defaultValue: "Fonts", table: "Document")
+        item.toolTip = String(localized: "Toolbar.fonts.tooltip",
+                              defaultValue: "Change Font", table: "Document")
+        item.image = NSImage(systemSymbolName: "textformat", accessibilityDescription: item.label)
+        item.showsIndicator = false
+        item.menu.items = [
+            NSMenuItem(),  // dummy item that will be hidden
+            .sectionHeader(title: String(localized: "Toolbar.fonts.menu.fontType.label",
+                                         defaultValue: "Font Type", table: "Document", comment: "menu item header")),
+            NSMenuItem(title: String(localized: "Toolbar.fonts.menu.standard.label",
+                                     defaultValue: "Standard", table: "Document"),
+                       action: #selector(DocumentViewController.makeFontStandard), keyEquivalent: ""),
+            NSMenuItem(title: String(localized: "Toolbar.fonts.menu.monospaced.label",
+                                     defaultValue: "Monospaced", table: "Document"),
+                       action: #selector(DocumentViewController.makeFontMonospaced), keyEquivalent: ""),
+            .separator(),
+            NSMenuItem(title: String(localized: "Toolbar.fonts.menu.showFonts.label",
+                                     defaultValue: "Show Fonts", table: "Document"),
+                       systemImage: "textformat",
+                       action: #selector(NSFontManager.orderFrontFontPanel)),
+        ]
+        return item
     }
     
     
