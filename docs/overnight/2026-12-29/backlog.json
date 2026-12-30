@@ -356,7 +356,9 @@
     ],
     "hypothesis": "Verify SidebarSettingsWindowController tears down NSHostingController on close so pane switches + 10x open->close cycles release all pane observers and key monitors cleanly.",
     "verification_suite": "CenterLifecycleMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "c24db2062"
   },
   {
     "id": "T4-06",
