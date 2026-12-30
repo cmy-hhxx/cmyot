@@ -340,7 +340,9 @@
     ],
     "hypothesis": "Ensure UserAvatarToolbarButtonView and ToolbarCapsuleTodoButtonView release NSPanel hosting controllers, NSEvent monitors, and NotificationCenter observers across 12x open->close cycles with zero idle timer wakeups.",
     "verification_suite": "CenterLifecycleMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "052d6365c"
   },
   {
     "id": "T4-05",
