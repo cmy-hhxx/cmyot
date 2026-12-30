@@ -251,7 +251,9 @@
     ],
     "hypothesis": "Pre-index daily stats by dateKey and hoist repeated sorting/regex scans + add cooperative cancellation handle to AnalyticsManager snapshot/profile refresh paths, cutting 365-day heatmap & snapshot build median time by >=10%.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "698036ba0"
   },
   {
     "id": "T3-05",
