@@ -8,6 +8,7 @@
 import AppKit
 import Darwin
 import Foundation
+import MetalKit
 import SwiftUI
 import Testing
 import WebKit
@@ -540,5 +541,62 @@ struct CenterLifecycleMemoryGovernanceTests {
         ) == false)
         
         AnalyticsManager.shared.cancelInFlightRefreshTasks()
+    }
+    
+    
+    // MARK: - T4-05: SidebarSettingsWindowController Pane Switches + 10x Open->Close Teardown
+    
+    @MainActor
+    @Test func sidebarSettingsWindowControllerTearsDownPanesMetalAndKeyMonitorsAcross10Cycles() {
+        let controller = SidebarSettingsWindowController()
+        defer { controller.close() }
+        guard let window = controller.window else {
+            Issue.record("SidebarSettingsWindowController must own a window")
+            return
+        }
+        #expect(controller.isSwiftUIContentMounted == false)
+        
+        let panesToCycle: [SidebarSettingsItem] = [.profile, .models, .bots, .keyBindings, .pass]
+        for cycle in 0..<10 {
+            weak var weakHostingVC: NSViewController?
+            weak var weakMTKView: MTKView?
+            autoreleasepool {
+                controller.showWindow(nil)
+                #expect(controller.isSwiftUIContentMounted == true)
+                weakHostingVC = window.contentViewController
+                
+                for pane in panesToCycle {
+                    controller.settingsState.selectedItem = pane
+                    window.contentViewController?.view.layoutSubtreeIfNeeded()
+                    Self.drainMainRunLoop(cycles: 1)
+                    if pane == .pass, let root = window.contentViewController?.view {
+                        weakMTKView = Self.findFirstDescendant(of: MTKView.self, in: root)
+                    }
+                }
+                
+                controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+                window.orderOut(nil)
+            }
+            Self.drainMainRunLoop(cycles: 4)
+            #expect(controller.isSwiftUIContentMounted == false)
+            #expect(weakHostingVC == nil, "Cycle \(cycle): Settings NSHostingController must deallocate on close")
+            #expect(weakMTKView == nil, "Cycle \(cycle): CotPass MTKView must deallocate and release drawables on close")
+        }
+        
+        // Verify KeyBindingModel recording monitor & command tree tear down cleanly across 10 cycles
+        for cycle in 0..<10 {
+            let kbModel = KeyBindingModel()
+            kbModel.load()
+            let firstRow = kbModel.curatedSections().first?.rows.first
+            if let item = firstRow?.item {
+                kbModel.startRecording(item)
+                #expect(kbModel.hasActiveKeyMonitor == true, "Cycle \(cycle): KeyBindingModel must attach key monitor")
+                #expect(kbModel.recordingItemID != nil)
+            }
+            kbModel.teardownOnClose()
+            #expect(kbModel.hasActiveKeyMonitor == false, "Cycle \(cycle): KeyBindingModel must remove key monitor")
+            #expect(kbModel.recordingItemID == nil)
+            #expect(kbModel.tree.isEmpty)
+        }
     }
 }

@@ -95,7 +95,7 @@ struct KeyBindingsSettingsView: View {
             self.model.load()
         }
         .onDisappear {
-            self.model.stopRecording()
+            self.model.teardownOnClose()
         }
         .frame(
             width: self.usesFlexibleFrame ? nil : SettingsPaneLayout.width,
@@ -386,6 +386,8 @@ private struct KeyBindingCommandRowView: View {
     @ObservationIgnored private var recordingItem: KeyBindingItem?
     @ObservationIgnored private var keyDownMonitor: Any?
     
+    var hasActiveKeyMonitor: Bool { self.keyDownMonitor != nil }
+    
     
     isolated deinit {
         if let monitor = self.keyDownMonitor {
@@ -432,6 +434,16 @@ private struct KeyBindingCommandRowView: View {
         if self.recordingItemID != nil {
             self.recordingItemID = nil
         }
+    }
+    
+    
+    /// Releases active key monitors, flattened command caches, and localized search dictionaries on pane/window close.
+    func teardownOnClose() {
+        self.stopRecording()
+        self.error = nil
+        self.tree.removeAll()
+        self.rowsByMenu.removeAll()
+        self.searchLabels = nil
     }
     
     

@@ -163,6 +163,9 @@ final class SidebarSettingsWindowController: NSWindowController, NSWindowDelegat
     private let state = SidebarSettingsState()
     private var hasMountedSwiftUIContent = false
     
+    var isSwiftUIContentMounted: Bool { self.hasMountedSwiftUIContent }
+    var settingsState: SidebarSettingsState { self.state }
+    
     
     init() {
         let placeholderVC = Self.makePlaceholderViewController()
@@ -171,6 +174,7 @@ final class SidebarSettingsWindowController: NSWindowController, NSWindowDelegat
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.fullScreenNone)
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.setContentSize(Self.fixedContentSize)
@@ -200,6 +204,10 @@ final class SidebarSettingsWindowController: NSWindowController, NSWindowDelegat
     
     func windowWillClose(_ notification: Notification) {
         // Tear down the hosted SwiftUI view tree when closed so Settings retains zero IOSurfaces/AttributeGraph memory.
+        self.state.pendingAppearanceSubTab = nil
+        self.state.pendingBotID = nil
+        self.state.pendingCustomBotID = nil
+        self.state.pendingCreateCustomBot = false
         guard self.hasMountedSwiftUIContent, let window = self.window else { return }
         self.hasMountedSwiftUIContent = false
         let currentFrame = window.frame

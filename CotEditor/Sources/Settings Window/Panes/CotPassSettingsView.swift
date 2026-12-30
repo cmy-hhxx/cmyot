@@ -1539,20 +1539,7 @@ private final class OcclusionAwareMTKView: MTKView {
     
     override init(frame frameRect: CGRect, device: (any MTLDevice)?) {
         super.init(frame: frameRect, device: device)
-        self.activeObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updatePauseState() }
-        }
-        self.resignObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updatePauseState() }
-        }
+        self.installAppActivityObserversIfNeeded()
     }
     
     
@@ -1568,6 +1555,47 @@ private final class OcclusionAwareMTKView: MTKView {
     }
     
     
+    private func installAppActivityObserversIfNeeded() {
+        if self.activeObserver == nil {
+            self.activeObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePauseState() }
+            }
+        }
+        if self.resignObserver == nil {
+            self.resignObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePauseState() }
+            }
+        }
+    }
+    
+    
+    func teardownObserversAndDrawables() {
+        self.wantsAnimation = false
+        self.isPaused = true
+        if let occlusionObserver {
+            NotificationCenter.default.removeObserver(occlusionObserver)
+            self.occlusionObserver = nil
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+        self.releaseDrawables()
+    }
+    
+    
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let occlusionObserver {
@@ -1575,6 +1603,7 @@ private final class OcclusionAwareMTKView: MTKView {
             self.occlusionObserver = nil
         }
         if let window = self.window {
+            self.installAppActivityObserversIfNeeded()
             self.occlusionObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification,
                 object: window,
@@ -1663,8 +1692,8 @@ private struct FlutedPrismMetalView: NSViewRepresentable {
     
     
     static func dismantleNSView(_ mtkView: OcclusionAwareMTKView, coordinator: Coordinator) {
-        mtkView.isPaused = true
         mtkView.delegate = nil
+        mtkView.teardownObserversAndDrawables()
     }
     
     
