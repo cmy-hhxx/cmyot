@@ -164,139 +164,148 @@ private struct MinimalCloseConfirmCardView: View {
             
             // For untitled docs: lightweight 1-row quick destination + optional inline filename
             if self.isUntitled {
-                HStack(spacing: 8) {
-                    if self.isEditingFileName {
-                        TextField(AppLanguage.text("文件名", en: "Name"), text: self.$fileName)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12))
-                            .onSubmit {
-                                self.commitSave()
-                            }
-                    } else {
-                        Button {
-                            withAnimation(CotMotion.resolve(CotMotion.micro)) {
-                                self.isEditingFileName = true
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("\(self.fileName).\(extLabel)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Image(systemName: "pencil")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(self.pillFill, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                        .help(AppLanguage.text("点击修改文件名", en: "Rename"))
-                    }
-                    
-                    Spacer(minLength: 4)
-                    
-                    Menu {
-                        if let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first {
-                            Button(AppLanguage.text("桌面", en: "Desktop")) {
-                                self.selectDirectory(desktop)
-                            }
-                        }
-                        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-                            Button(AppLanguage.text("文稿", en: "Documents")) {
-                                self.selectDirectory(docs)
-                            }
-                        }
-                        if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-                            Button(AppLanguage.text("下载", en: "Downloads")) {
-                                self.selectDirectory(downloads)
-                            }
-                        }
-                        Divider()
-                        Button(AppLanguage.text("选择文件夹…", en: "Choose Folder…")) {
-                            self.pickCustomFolder()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                            Text(Self.localizedFolderName(folderName))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background(self.pillFill, in: Capsule())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                }
+                self.untitledDestinationRow(extLabel: extLabel, folderName: folderName)
             }
             
-            // Comfortable 1-click action strip
-            HStack(spacing: 8) {
-                Button(role: .destructive) {
-                    self.onOutcome(.discard)
-                } label: {
-                    Text(AppLanguage.text("不保存", en: "Don’t Save"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Color(red: 0.86, green: 0.24, blue: 0.24))
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .background(
-                            Color(red: 0.86, green: 0.24, blue: 0.24).opacity(self.colorScheme == .dark ? 0.16 : 0.09),
-                            in: Capsule()
-                        )
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .keyboardShortcut("d", modifiers: .command)
-                
-                Spacer(minLength: 4)
-                
-                Button {
-                    self.onOutcome(.cancel)
-                } label: {
-                    Text(AppLanguage.text("取消", en: "Cancel"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .background(self.pillFill, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .keyboardShortcut(.cancelAction)
-                
-                Button {
-                    self.commitSave()
-                } label: {
-                    Text(AppLanguage.text("保存", en: "Save"))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 18)
-                        .frame(height: 30)
-                        .background(StudioPaletteManager.shared.activeAccentColor, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .keyboardShortcut(.defaultAction)
-            }
+            self.actionButtonsRow
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
         .frame(width: 344)
         .background(.regularMaterial)
+    }
+    
+    
+    private func untitledDestinationRow(extLabel: String, folderName: String) -> some View {
+        HStack(spacing: 8) {
+            if self.isEditingFileName {
+                TextField(AppLanguage.text("文件名", en: "Name"), text: self.$fileName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .onSubmit {
+                        self.commitSave()
+                    }
+            } else {
+                Button {
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) {
+                        self.isEditingFileName = true
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(self.fileName).\(extLabel)")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "pencil")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(self.pillFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(AppLanguage.text("点击修改文件名", en: "Rename"))
+            }
+            
+            Spacer(minLength: 4)
+            
+            Menu {
+                if let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first {
+                    Button(AppLanguage.text("桌面", en: "Desktop")) {
+                        self.selectDirectory(desktop)
+                    }
+                }
+                if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                    Button(AppLanguage.text("文稿", en: "Documents")) {
+                        self.selectDirectory(docs)
+                    }
+                }
+                if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                    Button(AppLanguage.text("下载", en: "Downloads")) {
+                        self.selectDirectory(downloads)
+                    }
+                }
+                Divider()
+                Button(AppLanguage.text("选择文件夹…", en: "Choose Folder…")) {
+                    self.pickCustomFolder()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text(Self.localizedFolderName(folderName))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 26)
+                .background(self.pillFill, in: Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+    }
+    
+    
+    private var actionButtonsRow: some View {
+        HStack(spacing: 8) {
+            Button(role: .destructive) {
+                self.onOutcome(.discard)
+            } label: {
+                Text(AppLanguage.text("不保存", en: "Don’t Save"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color(red: 0.86, green: 0.24, blue: 0.24))
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(
+                        Color(red: 0.86, green: 0.24, blue: 0.24).opacity(self.colorScheme == .dark ? 0.16 : 0.09),
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .keyboardShortcut("d", modifiers: .command)
+            
+            Spacer(minLength: 4)
+            
+            Button {
+                self.onOutcome(.cancel)
+            } label: {
+                Text(AppLanguage.text("取消", en: "Cancel"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 30)
+                    .background(self.pillFill, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .keyboardShortcut(.cancelAction)
+            
+            Button {
+                self.commitSave()
+            } label: {
+                Text(AppLanguage.text("保存", en: "Save"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 18)
+                    .frame(height: 30)
+                    .background(StudioPaletteManager.shared.activeAccentColor, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .keyboardShortcut(.defaultAction)
+        }
     }
     
     

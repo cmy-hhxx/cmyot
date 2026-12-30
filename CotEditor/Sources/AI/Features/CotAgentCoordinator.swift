@@ -324,6 +324,27 @@ final class CotAgentCoordinator {
             case "convert_tab", "open_board", "open_document", "insert_to_editor":
                 return self.executeDocumentAction(action)
                 
+            case "rename_butler", "update_global_persona", "update_bot":
+                return self.executeIdentityOrBotAction(action)
+                
+            case "upsert_memory", "delete_memory", "watch_stock", "unwatch_stock", "follow_feed", "follow_creator":
+                return await self.executeMemoryOrSubscriptionAction(action)
+                
+            case "play_podcast", "curate_podcast", "attach_sticker", "delegate_bot_task",
+                 "create_automation", "pause_automation", "resume_automation", "delete_automation":
+                return await self.executeMediaOrAutomationAction(action)
+                
+            case "cancel_subagent", "steer_subagent", "read_subagent_transcript":
+                return await self.executeSubagentAction(action)
+                
+            default:
+                return nil
+        }
+    }
+    
+    
+    private func executeIdentityOrBotAction(_ action: CotAgentAction) -> AppliedActionReceipt? {
+        switch action.type {
             case "rename_butler":
                 let newName = action.name?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let newNick = action.nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -346,12 +367,11 @@ final class CotAgentCoordinator {
                 if self.database === CotLocalDatabase.shared {
                     CotMemoryStore.shared.writeSoul(prompt, for: .butler)
                 }
-                // Bots without a persona of their own follow the global one; a bot's own SOUL.md is never overwritten.
                 let ownPersona = Set(AIBotID.allCases.filter {
                     !AIBotStore.shared.config(for: $0).customPersona.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 })
                 self.memoryStore.applyGlobalPersonaToBots(prompt, botsWithOwnPersona: ownPersona)
-                return AppliedActionReceipt(symbolName: "sparkles", summary: AppLanguage.text("众 Bot 人设已同步", en: "All Bots Updated"))
+                return AppliedActionReceipt(symbolName: "person.2.circle", summary: AppLanguage.text("众 Bot 人设已同步", en: "All Bots Updated"))
                 
             case "update_bot":
                 guard let rawID = action.botID?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -363,13 +383,20 @@ final class CotAgentCoordinator {
                 if let persona = action.persona { cfg.customPersona = persona.trimmingCharacters(in: .whitespacesAndNewlines) }
                 if let model = action.modelOverride { cfg.modelOverride = model.trimmingCharacters(in: .whitespacesAndNewlines) }
                 botStore.updateConfig(cfg, for: botID)
-                // The bot's own persona lands in its SOUL.md; butler keeps its global-persona file.
                 let persona = cfg.customPersona.trimmingCharacters(in: .whitespacesAndNewlines)
                 if botID != .butler, !persona.isEmpty {
                     self.memoryStore.writeSoul(persona, for: botID)
                 }
                 return AppliedActionReceipt(symbolName: botID.symbolName, summary: botID.displayName)
                 
+            default:
+                return nil
+        }
+    }
+    
+    
+    private func executeMemoryOrSubscriptionAction(_ action: CotAgentAction) async -> AppliedActionReceipt? {
+        switch action.type {
             case "upsert_memory":
                 let dim = (action.dimension).flatMap(KYCDimension.init(rawValue:)) ?? .cognition
                 let title = (action.title ?? action.key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -435,6 +462,14 @@ final class CotAgentCoordinator {
                 let normalized = handle.hasPrefix("@") ? handle : "@\(handle)"
                 return AppliedActionReceipt(symbolName: "at", summary: normalized)
                 
+            default:
+                return nil
+        }
+    }
+    
+    
+    private func executeMediaOrAutomationAction(_ action: CotAgentAction) async -> AppliedActionReceipt? {
+        switch action.type {
             case "play_podcast":
                 let q = (action.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !q.isEmpty else { return nil }
@@ -451,8 +486,7 @@ final class CotAgentCoordinator {
                 let topic = (action.query ?? action.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !topic.isEmpty else { return nil }
                 let reason = action.detail ?? action.why
-                let shouldOpenBoard = (action.board == "podcast")
-                if shouldOpenBoard,
+                if action.board == "podcast",
                    let docVC = Self.activeDocumentViewController(),
                    let pane = docVC.focusedEditorViewController
                 {
@@ -504,10 +538,7 @@ final class CotAgentCoordinator {
                         reportToButler: true
                     )
                 }
-                return AppliedActionReceipt(
-                    symbolName: "person.2",
-                    summary: taskTitle
-                )
+                return AppliedActionReceipt(symbolName: "person.2", summary: taskTitle)
                 
             case "create_automation":
                 let service = BotAutomationService.shared
@@ -536,18 +567,12 @@ final class CotAgentCoordinator {
                 guard !target.isEmpty else { return nil }
                 let paused = (action.type == "pause_automation")
                 guard BotAutomationService.shared.setPaused(paused, id: target) else { return nil }
-                return AppliedActionReceipt(
-                    symbolName: paused ? "pause.circle" : "play.circle",
-                    summary: target
-                )
+                return AppliedActionReceipt(symbolName: paused ? "pause.circle" : "play.circle", summary: target)
                 
             case "delete_automation":
                 let target = (action.keyOrID ?? action.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !target.isEmpty, BotAutomationService.shared.delete(id: target) else { return nil }
                 return AppliedActionReceipt(symbolName: "trash", summary: target)
-                
-            case "cancel_subagent", "steer_subagent", "read_subagent_transcript":
-                return await self.executeSubagentAction(action)
                 
             default:
                 return nil

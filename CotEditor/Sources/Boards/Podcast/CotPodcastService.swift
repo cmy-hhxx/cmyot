@@ -421,8 +421,21 @@ final class CotPodcastService {
         player.automaticallyWaitsToMinimizeStalling = true
         player.volume = Float(self.volume)
         self.player = player
-        let episodeID = episode.id
-        
+        self.attachPlaybackObservers(
+            player: player,
+            item: item,
+            episodeID: episode.id,
+            resumePosition: existingPos
+        )
+    }
+    
+    
+    private func attachPlaybackObservers(
+        player: AVPlayer,
+        item: AVPlayerItem,
+        episodeID: String,
+        resumePosition: Double
+    ) {
         self.statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak player, weak item] observed, _ in
             Task { @MainActor [weak self] in
                 guard let self, let player, let item,
@@ -437,8 +450,8 @@ final class CotPodcastService {
                         if secs.isFinite && secs > 0 {
                             self.duration = secs
                         }
-                        if existingPos > 1 && existingPos < max(1, self.duration - 2) {
-                            self.seek(to: existingPos, autoplayAfterSeek: self.shouldAutoplayWhenReady)
+                        if resumePosition > 1 && resumePosition < max(1, self.duration - 2) {
+                            self.seek(to: resumePosition, autoplayAfterSeek: self.shouldAutoplayWhenReady)
                         } else if self.shouldAutoplayWhenReady {
                             self.play()
                         } else {

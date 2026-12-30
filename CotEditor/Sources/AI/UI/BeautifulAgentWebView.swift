@@ -965,13 +965,22 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                         self.callbacks.onDismissWorker?(id)
                     }
                     
-                case "toggleMeetingRoom":
-                    let active = (dict["active"] as? Bool) ?? true
-                    self.callbacks.onToggleMeetingRoom?(active)
-                    
                 case "dismissPanel":
                     self.callbacks.onDismissPanel?()
                     
+                default:
+                    if !self.handleMeetingRoomMessage(type: type, dict: dict) {
+                        self.handleBotStickerAndBriefingMessage(type: type, dict: dict)
+                    }
+            }
+        }
+        
+        
+        private func handleMeetingRoomMessage(type: String, dict: [String: Any]) -> Bool {
+            switch type {
+                case "toggleMeetingRoom":
+                    let active = (dict["active"] as? Bool) ?? true
+                    self.callbacks.onToggleMeetingRoom?(active)
                 case "sendMeetingPrompt":
                     let text = (dict["text"] as? String) ?? ""
                     let botID = (dict["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -983,108 +992,93 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                     } else {
                         self.callbacks.onSendMeetingPrompt?(text, cleanBotID)
                     }
-                    
                 case "clearMeetingRoom":
                     self.callbacks.onClearMeetingRoom?()
-                    
                 case "abortMeetingRoom":
                     self.callbacks.onAbortMeetingRoom?()
-                    
                 case "newMeetingSession":
                     self.callbacks.onNewMeetingSession?()
-                    
                 case "selectMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onSelectMeetingSession?(id)
                     }
-                    
                 case "renameMeetingSession":
                     if let id = dict["id"] as? String, let title = dict["title"] as? String {
                         self.callbacks.onRenameMeetingSession?(id, title)
                     }
-                    
                 case "deleteMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onDeleteMeetingSession?(id)
                     }
-                    
                 case "togglePinMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onTogglePinMeetingSession?(id)
                     }
-                    
                 case "toggleMeetingParticipant":
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onToggleMeetingParticipant?(botID)
                     }
-                    
-                case "uploadSticker":
-                    self.callbacks.onUploadSticker?()
-                    
-                case "toggleFavoriteSticker":
-                    if let id = dict["id"] as? String, !id.isEmpty {
-                        self.callbacks.onToggleFavoriteSticker?(id)
-                    }
-                    
-                case "searchOnlineStickers":
-                    let query = (dict["query"] as? String) ?? ""
-                    self.callbacks.onSearchOnlineStickers?(query)
-                    
-                case "openCreateBotSheet":
-                    self.callbacks.onOpenCreateBotSheet?()
-                    
-                case "openBotConfig":
-                    if let botID = dict["botId"] as? String, !botID.isEmpty {
-                        self.callbacks.onOpenBotConfig?(botID)
-                    }
-                    
-                case "refreshStickers":
-                    self.callbacks.onRefreshStickers?()
-                    
-                case "openDirectChat":
-                    if let botID = dict["botId"] as? String, !botID.isEmpty {
-                        self.callbacks.onOpenDirectChat?(botID)
-                    }
-                    
-                case "newTopic":
-                    self.callbacks.onNewTopic?()
-                    
                 case "createGroupSession":
                     let title = (dict["title"] as? String) ?? ""
                     let participantIDs = (dict["participantIDs"] as? [String]) ?? []
                     self.callbacks.onCreateGroupSession?(title, participantIDs)
-                    
                 case "dissolveMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onDissolveMeetingSession?(id)
                     }
-                    
+                default:
+                    return false
+            }
+            return true
+        }
+        
+        
+        private func handleBotStickerAndBriefingMessage(type: String, dict: [String: Any]) {
+            switch type {
+                case "uploadSticker":
+                    self.callbacks.onUploadSticker?()
+                case "toggleFavoriteSticker":
+                    if let id = dict["id"] as? String, !id.isEmpty {
+                        self.callbacks.onToggleFavoriteSticker?(id)
+                    }
+                case "searchOnlineStickers":
+                    let query = (dict["query"] as? String) ?? ""
+                    self.callbacks.onSearchOnlineStickers?(query)
+                case "openCreateBotSheet":
+                    self.callbacks.onOpenCreateBotSheet?()
+                case "openBotConfig":
+                    if let botID = dict["botId"] as? String, !botID.isEmpty {
+                        self.callbacks.onOpenBotConfig?(botID)
+                    }
+                case "refreshStickers":
+                    self.callbacks.onRefreshStickers?()
+                case "openDirectChat":
+                    if let botID = dict["botId"] as? String, !botID.isEmpty {
+                        self.callbacks.onOpenDirectChat?(botID)
+                    }
+                case "newTopic":
+                    self.callbacks.onNewTopic?()
                 case "deleteBotHistory":
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onDeleteBotHistory?(botID)
                     }
-                    
                 case "openDeliverable":
                     let kind = (dict["kind"] as? String) ?? "document"
                     let targetID = (dict["targetId"] as? String) ?? ""
                     let title = (dict["title"] as? String) ?? ""
                     self.callbacks.onOpenDeliverable?(kind, targetID, title)
-                    
                 case "runAutonomousPatrol":
                     self.callbacks.onRunAutonomousPatrol?()
-                    
                 case "newBotSession":
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onNewBotSession?(botID)
                     }
-
                 case "needsYouAnswer":
                     let requestID = (dict["requestId"] as? String) ?? ""
                     let value = (dict["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let cancelled = (dict["cancelled"] as? Bool) ?? false
                     guard !requestID.isEmpty else { break }
                     self.callbacks.onNeedsYouAnswer?(requestID, (value?.isEmpty == false) ? value : nil, cancelled)
-
                 case "briefingAction":
                     if let actionObj = dict["action"],
                        let data = try? JSONSerialization.data(withJSONObject: actionObj),
@@ -1092,7 +1086,6 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                     {
                         self.callbacks.onBriefingAction?(decoded)
                     }
-
                 default:
                     break
             }

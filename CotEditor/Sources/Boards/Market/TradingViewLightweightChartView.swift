@@ -419,6 +419,11 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
     
     
     private static func chartBridgeScript() -> String {
+        self.chartLegendAndResizeScript() + "\n" + self.chartDataSetterScript()
+    }
+    
+    
+    private static func chartLegendAndResizeScript() -> String {
         """
               let prevCloseLine = null;
               let currentPayload = null;
@@ -522,7 +527,12 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
                 }
               });
               ro.observe(container);
-
+        """
+    }
+    
+    
+    private static func chartDataSetterScript() -> String {
+        """
               window.CotChartBridge = {
                 setData: function (payload) {
                   currentPayload = payload;

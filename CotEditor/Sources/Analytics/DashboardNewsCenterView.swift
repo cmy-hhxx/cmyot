@@ -1106,64 +1106,15 @@ struct DashboardNewsCenterView: View {
     // MARK: - Balanced Native Editorial Reader + Polished AI Chat Split
     
     private func detailAndChatStage(for item: AIHotNewsItem) -> some View {
-        let blocks = self.newsService.resolvedArticleBlocks(for: item)
-        let summaryText = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isLoadingArticle = self.newsService.loadingArticleIDs.contains(item.id)
-            || (blocks.isEmpty && summaryText.isEmpty && !self.newsService.hasFinishedDetailFetch(for: item.id))
-        let neighbors = self.adjacentItems
-        let relatedItems: [AIHotNewsItem] = {
-            let excludeIDs: Set<String> = [item.id]
-            let sameCategory = self.displayedItems.filter { !excludeIDs.contains($0.id) && $0.resolvedCategory == item.resolvedCategory }
-            let fallback = self.displayedItems.filter { !excludeIDs.contains($0.id) }
-            let pool = sameCategory.count >= 3 ? sameCategory : fallback
-            return Array(pool.prefix(4))
-        }()
-        // Suppress synthetic auto-generated OG score-card banners (e.g. aihot.news dark headline cards) inside detail reader
-        let readerCover: NSImage? = AIHotNewsService.isSyntheticOGCardURL(item.coverURLString)
-            ? nil
-            : self.newsService.coverImage(for: item)
         let bui = BeautifulUITokens.resolve(isDark: self.tokens.isDark)
-        let quoteHandler: (String) -> Void = { snippet in
-            let clean = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !clean.isEmpty else { return }
-            self.newsQuotedExcerpt = String(clean.prefix(500))
-            self.newsChatWebController.injectDraft("", quote: self.newsQuotedExcerpt)
-            self.newsChatWebController.focusComposer()
-        }
-        let refetchHandler: () -> Void = {
-            Task {
-                await self.newsService.refetchArticleExcerpt(for: item)
-            }
-        }
+        let articlePane = self.makeEditorialArticlePane(for: item, bui: bui)
         
         return GeometryReader { geo in
             let isCompact = geo.size.width < 840
             if isCompact {
                 VStack(spacing: 0) {
-                    NewsEditorialArticlePane(
-                        item: item,
-                        cover: readerCover,
-                        blocks: blocks,
-                        isLoadingArticle: isLoadingArticle,
-                        hasAttemptedFetch: self.newsService.hasFinishedDetailFetch(for: item.id),
-                        previousItem: neighbors.previous,
-                        nextItem: neighbors.next,
-                        relatedItems: relatedItems,
-                        bodyFontSize: self.bodyFontSize,
-                        tokens: self.tokens,
-                        bui: bui,
-                        secondaryInk: self.secondaryInk,
-                        mutedInk: self.mutedInk,
-                        onSelectItem: { nextID in
-                            withAnimation(DashMotion.quick) {
-                                self.selectedItemID = nextID
-                            }
-                        },
-                        onQuoteToAI: quoteHandler,
-                        onRefetchArticle: refetchHandler
-                    )
-                    .equatable()
-                    .frame(height: max(240, geo.size.height * 0.52))
+                    articlePane
+                        .frame(height: max(240, geo.size.height * 0.52))
                     
                     Rectangle()
                         .fill(bui.line)
@@ -1182,30 +1133,8 @@ struct DashboardNewsCenterView: View {
                 let chatWidth = min(maxChatWidth, max(minChatWidth, proposedChatWidth))
                 
                 let splitContent = HStack(spacing: 0) {
-                    NewsEditorialArticlePane(
-                        item: item,
-                        cover: readerCover,
-                        blocks: blocks,
-                        isLoadingArticle: isLoadingArticle,
-                        hasAttemptedFetch: self.newsService.hasFinishedDetailFetch(for: item.id),
-                        previousItem: neighbors.previous,
-                        nextItem: neighbors.next,
-                        relatedItems: relatedItems,
-                        bodyFontSize: self.bodyFontSize,
-                        tokens: self.tokens,
-                        bui: bui,
-                        secondaryInk: self.secondaryInk,
-                        mutedInk: self.mutedInk,
-                        onSelectItem: { nextID in
-                            withAnimation(DashMotion.quick) {
-                                self.selectedItemID = nextID
-                            }
-                        },
-                        onQuoteToAI: quoteHandler,
-                        onRefetchArticle: refetchHandler
-                    )
-                    .equatable()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    articlePane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     
                     if !self.isSideAICollapsed {
                         self.newsSplitDivider(totalWidth: stageWidth, bui: bui)
@@ -1246,6 +1175,56 @@ struct DashboardNewsCenterView: View {
                 }
             }
         }
+    }
+    
+    
+    private func makeEditorialArticlePane(for item: AIHotNewsItem, bui: BeautifulUITokens) -> some View {
+        let blocks = self.newsService.resolvedArticleBlocks(for: item)
+        let summaryText = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isLoadingArticle = self.newsService.loadingArticleIDs.contains(item.id)
+            || (blocks.isEmpty && summaryText.isEmpty && !self.newsService.hasFinishedDetailFetch(for: item.id))
+        let neighbors = self.adjacentItems
+        let excludeIDs: Set<String> = [item.id]
+        let sameCategory = self.displayedItems.filter { !excludeIDs.contains($0.id) && $0.resolvedCategory == item.resolvedCategory }
+        let fallback = self.displayedItems.filter { !excludeIDs.contains($0.id) }
+        let relatedItems = Array((sameCategory.count >= 3 ? sameCategory : fallback).prefix(4))
+        let readerCover: NSImage? = AIHotNewsService.isSyntheticOGCardURL(item.coverURLString)
+            ? nil
+            : self.newsService.coverImage(for: item)
+        
+        return NewsEditorialArticlePane(
+            item: item,
+            cover: readerCover,
+            blocks: blocks,
+            isLoadingArticle: isLoadingArticle,
+            hasAttemptedFetch: self.newsService.hasFinishedDetailFetch(for: item.id),
+            previousItem: neighbors.previous,
+            nextItem: neighbors.next,
+            relatedItems: relatedItems,
+            bodyFontSize: self.bodyFontSize,
+            tokens: self.tokens,
+            bui: bui,
+            secondaryInk: self.secondaryInk,
+            mutedInk: self.mutedInk,
+            onSelectItem: { nextID in
+                withAnimation(DashMotion.quick) {
+                    self.selectedItemID = nextID
+                }
+            },
+            onQuoteToAI: { snippet in
+                let clean = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { return }
+                self.newsQuotedExcerpt = String(clean.prefix(500))
+                self.newsChatWebController.injectDraft("", quote: self.newsQuotedExcerpt)
+                self.newsChatWebController.focusComposer()
+            },
+            onRefetchArticle: {
+                Task {
+                    await self.newsService.refetchArticleExcerpt(for: item)
+                }
+            }
+        )
+        .equatable()
     }
     
     private func newsSplitDivider(totalWidth: CGFloat, bui: BeautifulUITokens) -> some View {
