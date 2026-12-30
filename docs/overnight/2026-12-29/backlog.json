@@ -72,7 +72,9 @@
     ],
     "hypothesis": "Decompose all 7 >140-line functions/bodies across ButlerCommandHubView, DocumentCenterView, AnalyticsDashboardView, and UserAvatarToolbarView into cohesive section builders, reducing static warnings from 20 to 13.",
     "verification_suite": "OvernightEvaluationOracleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "e8e7b8797"
   },
   {
     "id": "T1-05",
