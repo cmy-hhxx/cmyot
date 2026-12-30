@@ -429,109 +429,16 @@ final class VimEngine {
                     self.pendingOperator = OperatorKind(rawValue: character)
                 }
                 
-            case "s":
-                if self.guardEditable() {
-                    let range = self.characterRange(count: self.takeCount())
-                    self.delete(range)
-                    self.enter(mode: .insert)
-                }
-            case "S":
-                if self.guardEditable() { self.substituteWholeLine() }
+            case "s", "S", "x", "X", "D", "C", "Y", "p", "P", "u", "U":
+                self.handleNormalEditShortcut(character, textView: textView)
                 
-            case "x":
-                if self.guardEditable() {
-                    let range = self.characterRange(count: self.takeCount())
-                    self.delete(range)
-                }
-                
-            case "X":
-                if self.guardEditable() {
-                    let end = textView.selectedRange().location
-                    let start = max(0, end - self.takeCount())
-                    self.delete(NSRange(location: start, length: end - start))
-                }
-                
-            case "D":
-                if self.guardEditable() {
-                    let range = self.toLineEnd(from: textView.selectedRange().location)
-                    self.delete(range)
-                }
-                
-            case "C":
-                if self.guardEditable() {
-                    let range = self.toLineEnd(from: textView.selectedRange().location)
-                    self.delete(range)
-                    self.enter(mode: .insert)
-                }
-                
-            case "Y":
-                self.applyLinewiseOperator(.yank)
-                
-            case "p":
-                if self.guardEditable() { self.paste(after: true) }
-            case "P":
-                if self.guardEditable() { self.paste(after: false) }
-                
-            case "u", "U":
-                if self.guardEditable() { self.textView?.undoManager?.undo() }
             case "v":
-                let location = min(textView.selectedRange().location, max(0, (textView.string as NSString).length))
-                self.visualAnchor = location
-                self.visualLinewise = false
-                VimState.shared.visualActiveLocation = location
-                VimState.shared.visualOwnerID = ObjectIdentifier(textView)
-                VimState.shared.mode = .visual
-                self.resetPreferredColumn()
-                self.resetPending(keepCount: false)
-                self.updateVisualSelection(to: location, animated: false)
-                self.updateStatus()
+                self.beginVisualSelection(linewise: false, textView: textView)
             case "V":
-                let location = min(textView.selectedRange().location, max(0, (textView.string as NSString).length))
-                let lineRange = self.lineRange(at: location) ?? NSRange(location: location, length: 0)
-                let active = max(lineRange.location, NSMaxRange(lineRange) - 1)
-                self.visualAnchor = lineRange.location
-                self.visualLinewise = true
-                VimState.shared.visualActiveLocation = active
-                VimState.shared.visualOwnerID = ObjectIdentifier(textView)
-                VimState.shared.mode = .visual
-                self.resetPreferredColumn()
-                self.resetPending(keepCount: false)
-                self.updateVisualSelection(to: active, animated: false)
-                self.updateStatus()
+                self.beginVisualSelection(linewise: true, textView: textView)
                 
-            case "i":
-                if self.guardEditable() { self.enter(mode: .insert) }
-            case "a":
-                if self.guardEditable() {
-                    let string = textView.string as NSString
-                    let loc = textView.selectedRange().location
-                    let next: Int
-                    if let token = self.inlineImageToken(containing: loc, in: string) {
-                        next = min(string.length, token.range.upperBound)
-                    } else {
-                        next = (loc < string.length && string.character(at: loc) != 10) ? loc + 1 : loc
-                    }
-                    self.setCursor(next)
-                    self.enter(mode: .insert)
-                }
-            case "I":
-                if self.guardEditable() {
-                    self.move(.firstNonBlank)
-                    self.enter(mode: .insert)
-                }
-            case "A":
-                if self.guardEditable() {
-                    let lineRange = self.lineRange(at: textView.selectedRange().location) ?? NSRange(location: 0, length: 0)
-                    let string = textView.string as NSString
-                    var end = NSMaxRange(lineRange)
-                    if end > lineRange.location, string.character(at: end - 1) == 10 { end -= 1 }
-                    self.setCursor(end)
-                    self.enter(mode: .insert)
-                }
-            case "o":
-                if self.guardEditable() { self.openLine(below: true) }
-            case "O":
-                if self.guardEditable() { self.openLine(below: false) }
+            case "i", "a", "I", "A", "o", "O":
+                self.handleInsertModeEntry(character, textView: textView)
                 
             case ":":
                 self.commandBuffer = ""
@@ -547,6 +454,113 @@ final class VimEngine {
         }
         self.updateStatus()
         return true
+    }
+    
+    
+    private func handleNormalEditShortcut(_ character: Character, textView: NSTextView) {
+        switch character {
+            case "s":
+                if self.guardEditable() {
+                    let range = self.characterRange(count: self.takeCount())
+                    self.delete(range)
+                    self.enter(mode: .insert)
+                }
+            case "S":
+                if self.guardEditable() { self.substituteWholeLine() }
+            case "x":
+                if self.guardEditable() {
+                    let range = self.characterRange(count: self.takeCount())
+                    self.delete(range)
+                }
+            case "X":
+                if self.guardEditable() {
+                    let end = textView.selectedRange().location
+                    let start = max(0, end - self.takeCount())
+                    self.delete(NSRange(location: start, length: end - start))
+                }
+            case "D":
+                if self.guardEditable() {
+                    self.delete(self.toLineEnd(from: textView.selectedRange().location))
+                }
+            case "C":
+                if self.guardEditable() {
+                    self.delete(self.toLineEnd(from: textView.selectedRange().location))
+                    self.enter(mode: .insert)
+                }
+            case "Y":
+                self.applyLinewiseOperator(.yank)
+            case "p":
+                if self.guardEditable() { self.paste(after: true) }
+            case "P":
+                if self.guardEditable() { self.paste(after: false) }
+            case "u", "U":
+                if self.guardEditable() { self.textView?.undoManager?.undo() }
+            default:
+                break
+        }
+    }
+    
+    
+    private func beginVisualSelection(linewise: Bool, textView: NSTextView) {
+        let location = min(textView.selectedRange().location, max(0, (textView.string as NSString).length))
+        if linewise {
+            let lineRange = self.lineRange(at: location) ?? NSRange(location: location, length: 0)
+            let active = max(lineRange.location, NSMaxRange(lineRange) - 1)
+            self.visualAnchor = lineRange.location
+            self.visualLinewise = true
+            VimState.shared.visualActiveLocation = active
+            VimState.shared.visualOwnerID = ObjectIdentifier(textView)
+            VimState.shared.mode = .visual
+            self.resetPreferredColumn()
+            self.resetPending(keepCount: false)
+            self.updateVisualSelection(to: active, animated: false)
+        } else {
+            self.visualAnchor = location
+            self.visualLinewise = false
+            VimState.shared.visualActiveLocation = location
+            VimState.shared.visualOwnerID = ObjectIdentifier(textView)
+            VimState.shared.mode = .visual
+            self.resetPreferredColumn()
+            self.resetPending(keepCount: false)
+            self.updateVisualSelection(to: location, animated: false)
+        }
+        self.updateStatus()
+    }
+    
+    
+    private func handleInsertModeEntry(_ character: Character, textView: NSTextView) {
+        guard self.guardEditable() else { return }
+        switch character {
+            case "i":
+                self.enter(mode: .insert)
+            case "a":
+                let string = textView.string as NSString
+                let loc = textView.selectedRange().location
+                let next: Int
+                if let token = self.inlineImageToken(containing: loc, in: string) {
+                    next = min(string.length, token.range.upperBound)
+                } else {
+                    next = (loc < string.length && string.character(at: loc) != 10) ? loc + 1 : loc
+                }
+                self.setCursor(next)
+                self.enter(mode: .insert)
+            case "I":
+                self.move(.firstNonBlank)
+                self.enter(mode: .insert)
+            case "A":
+                let lineRange = self.lineRange(at: textView.selectedRange().location) ?? NSRange(location: 0, length: 0)
+                let string = textView.string as NSString
+                var end = NSMaxRange(lineRange)
+                if end > lineRange.location, string.character(at: end - 1) == 10 { end -= 1 }
+                self.setCursor(end)
+                self.enter(mode: .insert)
+            case "o":
+                self.openLine(below: true)
+            case "O":
+                self.openLine(below: false)
+            default:
+                break
+        }
     }
     
     
@@ -1045,42 +1059,10 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         switch motion {
             case .left:
                 self.resetPreferredColumn()
-                for _ in 0..<count {
-                    guard location > 0 else { break }
-                    let prevIndex = min(location - 1, max(0, string.length - 1))
-                    if let token = self.inlineImageToken(containing: prevIndex, in: string) {
-                        location = token.range.location
-                    } else {
-                        location = string.rangeOfComposedCharacterSequence(at: prevIndex).location
-                    }
-                }
+                location = self.stepHorizontalLocation(from: location, count: count, rightward: false, in: string)
             case .right:
                 self.resetPreferredColumn()
-                for _ in 0..<count {
-                    guard location < string.length else { break }
-                    if let token = self.inlineImageToken(containing: location, in: string) {
-                        let afterToken = min(string.length, token.range.upperBound)
-                        if afterToken < string.length,
-                           string.character(at: afterToken) != 10,
-                           string.character(at: afterToken) != 13
-                        {
-                            location = afterToken
-                        } else {
-                            break
-                        }
-                    } else {
-                        let seq = string.rangeOfComposedCharacterSequence(at: location)
-                        let nextLoc = min(string.length, NSMaxRange(seq))
-                        if nextLoc < string.length,
-                           let nextToken = self.inlineImageToken(containing: nextLoc, in: string),
-                           nextLoc > nextToken.range.location
-                        {
-                            location = nextToken.range.location
-                        } else {
-                            location = nextLoc
-                        }
-                    }
-                }
+                location = self.stepHorizontalLocation(from: location, count: count, rightward: true, in: string)
             case .down, .lineDown:
                 location = self.interactiveVerticalLocation(from: location, direction: count)
                 if location < string.length {
@@ -1175,6 +1157,50 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         )
         self.count = nil
         self.countUpdatedTimestamp = 0
+    }
+    
+    
+    private func stepHorizontalLocation(from startLocation: Int, count: Int, rightward: Bool, in string: NSString) -> Int {
+        var location = startLocation
+        if !rightward {
+            for _ in 0..<count {
+                guard location > 0 else { break }
+                let prevIndex = min(location - 1, max(0, string.length - 1))
+                if let token = self.inlineImageToken(containing: prevIndex, in: string) {
+                    location = token.range.location
+                } else {
+                    location = string.rangeOfComposedCharacterSequence(at: prevIndex).location
+                }
+            }
+            return location
+        }
+        
+        for _ in 0..<count {
+            guard location < string.length else { break }
+            if let token = self.inlineImageToken(containing: location, in: string) {
+                let afterToken = min(string.length, token.range.upperBound)
+                if afterToken < string.length,
+                   string.character(at: afterToken) != 10,
+                   string.character(at: afterToken) != 13
+                {
+                    location = afterToken
+                } else {
+                    break
+                }
+            } else {
+                let seq = string.rangeOfComposedCharacterSequence(at: location)
+                let nextLoc = min(string.length, NSMaxRange(seq))
+                if nextLoc < string.length,
+                   let nextToken = self.inlineImageToken(containing: nextLoc, in: string),
+                   nextLoc > nextToken.range.location
+                {
+                    location = nextToken.range.location
+                } else {
+                    location = nextLoc
+                }
+            }
+        }
+        return location
     }
     
     
@@ -3123,49 +3149,20 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
                     }
                 }
                 
-                let steps = abs(direction)
-                var moved = 0
-                for _ in 0..<steps {
-                    if direction > 0 {
-                        if onExtraLine { break }
-                        let nextGlyph = NSMaxRange(curGlyphRange)
-                        if nextGlyph >= totalGlyphs {
-                            if hasExtraLine {
-                                onExtraLine = true
-                                curLineRect = extraRect
-                                moved += 1
-                            }
-                            break
-                        }
-                        var nextRange = NSRange(location: 0, length: 0)
-                        let nextRect = layoutManager.lineFragmentRect(forGlyphAt: nextGlyph, effectiveRange: &nextRange)
-                        guard nextRange.length > 0, nextRange.location != curGlyphRange.location else { break }
-                        curGlyphRange = nextRange
-                        curLineRect = nextRect
-                        moved += 1
-                    } else {
-                        if onExtraLine {
-                            onExtraLine = false
-                            var prevRange = NSRange(location: 0, length: 0)
-                            curLineRect = layoutManager.lineFragmentRect(forGlyphAt: totalGlyphs - 1, effectiveRange: &prevRange)
-                            curGlyphRange = prevRange
-                            moved += 1
-                        } else {
-                            var prevGlyph = curGlyphRange.location - 1
-                            // Skip any trailing `.null` glyphs (e.g. interior characters of `⟦🖼...⟧` inline image tokens)
-                            while prevGlyph > 0, layoutManager.propertyForGlyph(at: prevGlyph) == .null {
-                                prevGlyph -= 1
-                            }
-                            guard prevGlyph >= 0 else { break }
-                            var prevRange = NSRange(location: 0, length: 0)
-                            let prevRect = layoutManager.lineFragmentRect(forGlyphAt: prevGlyph, effectiveRange: &prevRange)
-                            guard prevRange.length > 0, prevRange.location != curGlyphRange.location else { break }
-                            curGlyphRange = prevRange
-                            curLineRect = prevRect
-                            moved += 1
-                        }
-                    }
-                }
+                let stepped = self.stepVisualLineFragments(
+                    layoutManager: layoutManager,
+                    totalGlyphs: totalGlyphs,
+                    hasExtraLine: hasExtraLine,
+                    extraRect: extraRect,
+                    startGlyphRange: curGlyphRange,
+                    startLineRect: curLineRect,
+                    startOnExtraLine: onExtraLine,
+                    direction: direction
+                )
+                curGlyphRange = stepped.glyphRange
+                curLineRect = stepped.lineRect
+                onExtraLine = stepped.onExtraLine
+                let moved = stepped.moved
                 
                 if moved == 0 {
                     return self.verticalLocation(from: location, direction: direction)
@@ -3237,6 +3234,62 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         }
         
         return self.verticalLocation(from: location, direction: direction)
+    }
+    
+    
+    private func stepVisualLineFragments(
+        layoutManager: NSLayoutManager,
+        totalGlyphs: Int,
+        hasExtraLine: Bool,
+        extraRect: CGRect,
+        startGlyphRange: NSRange,
+        startLineRect: CGRect,
+        startOnExtraLine: Bool,
+        direction: Int
+    ) -> (glyphRange: NSRange, lineRect: CGRect, onExtraLine: Bool, moved: Int) {
+        var curGlyphRange = startGlyphRange
+        var curLineRect = startLineRect
+        var onExtraLine = startOnExtraLine
+        var moved = 0
+        for _ in 0..<abs(direction) {
+            if direction > 0 {
+                if onExtraLine { break }
+                let nextGlyph = NSMaxRange(curGlyphRange)
+                if nextGlyph >= totalGlyphs {
+                    if hasExtraLine {
+                        onExtraLine = true
+                        curLineRect = extraRect
+                        moved += 1
+                    }
+                    break
+                }
+                var nextRange = NSRange(location: 0, length: 0)
+                let nextRect = layoutManager.lineFragmentRect(forGlyphAt: nextGlyph, effectiveRange: &nextRange)
+                guard nextRange.length > 0, nextRange.location != curGlyphRange.location else { break }
+                curGlyphRange = nextRange
+                curLineRect = nextRect
+                moved += 1
+            } else if onExtraLine {
+                onExtraLine = false
+                var prevRange = NSRange(location: 0, length: 0)
+                curLineRect = layoutManager.lineFragmentRect(forGlyphAt: totalGlyphs - 1, effectiveRange: &prevRange)
+                curGlyphRange = prevRange
+                moved += 1
+            } else {
+                var prevGlyph = curGlyphRange.location - 1
+                while prevGlyph > 0, layoutManager.propertyForGlyph(at: prevGlyph) == .null {
+                    prevGlyph -= 1
+                }
+                guard prevGlyph >= 0 else { break }
+                var prevRange = NSRange(location: 0, length: 0)
+                let prevRect = layoutManager.lineFragmentRect(forGlyphAt: prevGlyph, effectiveRange: &prevRange)
+                guard prevRange.length > 0, prevRange.location != curGlyphRange.location else { break }
+                curGlyphRange = prevRange
+                curLineRect = prevRect
+                moved += 1
+            }
+        }
+        return (curGlyphRange, curLineRect, onExtraLine, moved)
     }
     
     

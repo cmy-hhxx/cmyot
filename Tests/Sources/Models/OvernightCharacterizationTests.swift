@@ -111,8 +111,18 @@ struct OvernightCharacterizationTests {
             textStorage: textStorage,
             lineEndingScanner: scanner
         )
+        textView.allowsUndo = true
         textView.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         scrollView.documentView = textView
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 220),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        defer { hostWindow.close() }
+        hostWindow.contentView = scrollView
         scrollView.layoutSubtreeIfNeeded()
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         
@@ -162,6 +172,13 @@ struct OvernightCharacterizationTests {
         // Escape / `v` toggles back to normal mode
         try send("v", ts: 2.2)
         #expect(VimState.shared.mode == .normal)
+        
+        // `x` deletes character under cursor ('d' of "delta"), `u` undoes back to original text
+        let original = textView.string
+        try send("x", ts: 2.4)
+        #expect(textView.string != original)
+        try send("u", ts: 2.6)
+        #expect(textView.string == original)
     }
     
     

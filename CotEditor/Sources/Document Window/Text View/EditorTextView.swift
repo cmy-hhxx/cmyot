@@ -1981,78 +1981,24 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             NotesTextColorPaletteController.shared.dismiss(animated: true)
         }
         if selectedRanges != previousSelectedRanges, previousHadSelection || !hasEmptySelection {
-            if self.usesElasticVimVisualOverlay {
-                // GPU CAShapeLayer renders the Visual selection; only clear the prior single-line
-                // highlight when first entering Visual mode (zero full-viewport CPU redraws on j/k!).
-                if !previousHadSelection {
-                    for rect in previousLineRects {
-                        let band = NSRect(x: self.visibleRect.minX,
-                                          y: rect.minY - 6,
-                                          width: self.visibleRect.width,
-                                          height: rect.height + 12)
-                        self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                    }
-                }
-            } else {
-                for rect in previousLineRects {
-                    let band = NSRect(x: self.visibleRect.minX,
-                                      y: rect.minY - 6,
-                                      width: self.visibleRect.width,
-                                      height: rect.height + 12)
-                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                }
-                if let previousSelectionRect {
-                    let band = NSRect(x: self.visibleRect.minX,
-                                      y: previousSelectionRect.minY - 6,
-                                      width: self.visibleRect.width,
-                                      height: previousSelectionRect.height + 12)
-                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                }
-                if !self.selectedRange.isEmpty, let currentSelectionRect = self.boundingRect(for: self.selectedRange) {
-                    let band = NSRect(x: self.visibleRect.minX,
-                                      y: currentSelectionRect.minY - 6,
-                                      width: self.visibleRect.width,
-                                      height: currentSelectionRect.height + 12)
-                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                }
-            }
+            self.invalidateSelectionDisplayBands(
+                previousHadSelection: previousHadSelection,
+                previousLineRects: previousLineRects,
+                previousSelectionRect: previousSelectionRect
+            )
         }
         
         if !self.isUpdatingGhostSuggestion, selectedRanges != previousSelectedRanges {
             self.clearGhostSuggestion(animated: false)
         }
         
-        // invalidate current instance highlights
-        if self.highlightsSelectionInstance {
-            self.instanceHighlightTask?.cancel()
-        }
-        // When the user clears or resizes a selection, force a repaint if rounded highlights were
-        // present: TextKit can leave a 1px colored hairline where a rounded instance highlight sat.
-        let hadRoundedHighlights = self.layoutManager?.hasTemporaryAttribute(.roundedBackgroundColor) == true
-        if self.highlightsSelectionInstance || (previousHadSelection && hasEmptySelection) {
-            self.clearSelectionInstanceHighlight(
-                redraw: previousHadSelection && (hasEmptySelection || (hadRoundedHighlights && selectedRanges != previousSelectedRanges))
-            )
-        }
-        
-        let isRapidVimCursorSweep = self.isPerformingVimCursorMove && self.vimEngine.isContinuousMovement
-        if !stillSelectingFlag, !self.isShowingCompletion, !isRapidVimCursorSweep {
-            // highlight matching symbol
-            if self.highlightsBraces {
-                self.highlightMatchingSymbol(candidates: SymbolPair.braces)
-            }
-            
-            // update instance highlights (skip while actively sweeping a Vim visual selection)
-            let isVimVisual = UserDefaults.standard[.vimMode] && VimState.shared.mode == .visual
-            if self.highlightsSelectionInstance, !isVimVisual {
-                let delay: Duration = .seconds(self.selectionInstanceHighlightDelay)
-                self.instanceHighlightTask?.cancel()
-                self.instanceHighlightTask = Task { [weak self] in
-                    try await Task.sleep(for: delay, tolerance: delay * 0.2)  // debounce
-                    try await self?.highlightInstances()
-                }
-            }
-        }
+        self.refreshSelectionInstanceAndBraceHighlights(
+            stillSelectingFlag: stillSelectingFlag,
+            previousHadSelection: previousHadSelection,
+            hasEmptySelection: hasEmptySelection,
+            selectedRanges: selectedRanges,
+            previousSelectedRanges: previousSelectedRanges
+        )
         
         if (self.layoutManager as? LayoutManager)?.rendersPlainTextInlineImages == true,
            !stillSelectingFlag,
@@ -2082,6 +2028,71 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         DispatchQueue.main.async { [weak self] in
             guard self?.rangesForUserTextChange ?? self?.selectedRanges != currentRanges else { return }
             NotificationCenter.default.post(name: DidLiveChangeSelectionMessage.name, object: self)
+        }
+    }
+    
+    
+    private func invalidateSelectionDisplayBands(
+        previousHadSelection: Bool,
+        previousLineRects: [NSRect],
+        previousSelectionRect: NSRect?
+    ) {
+        if self.usesElasticVimVisualOverlay {
+            if !previousHadSelection {
+                for rect in previousLineRects {
+                    let band = NSRect(x: self.visibleRect.minX, y: rect.minY - 6, width: self.visibleRect.width, height: rect.height + 12)
+                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+                }
+            }
+            return
+        }
+        
+        for rect in previousLineRects {
+            let band = NSRect(x: self.visibleRect.minX, y: rect.minY - 6, width: self.visibleRect.width, height: rect.height + 12)
+            self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+        }
+        if let previousSelectionRect {
+            let band = NSRect(x: self.visibleRect.minX, y: previousSelectionRect.minY - 6, width: self.visibleRect.width, height: previousSelectionRect.height + 12)
+            self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+        }
+        if !self.selectedRange.isEmpty, let currentSelectionRect = self.boundingRect(for: self.selectedRange) {
+            let band = NSRect(x: self.visibleRect.minX, y: currentSelectionRect.minY - 6, width: self.visibleRect.width, height: currentSelectionRect.height + 12)
+            self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+        }
+    }
+    
+    
+    private func refreshSelectionInstanceAndBraceHighlights(
+        stillSelectingFlag: Bool,
+        previousHadSelection: Bool,
+        hasEmptySelection: Bool,
+        selectedRanges: [NSRange],
+        previousSelectedRanges: [NSRange]
+    ) {
+        if self.highlightsSelectionInstance {
+            self.instanceHighlightTask?.cancel()
+        }
+        let hadRoundedHighlights = self.layoutManager?.hasTemporaryAttribute(.roundedBackgroundColor) == true
+        if self.highlightsSelectionInstance || (previousHadSelection && hasEmptySelection) {
+            self.clearSelectionInstanceHighlight(
+                redraw: previousHadSelection && (hasEmptySelection || (hadRoundedHighlights && selectedRanges != previousSelectedRanges))
+            )
+        }
+        
+        let isRapidVimCursorSweep = self.isPerformingVimCursorMove && self.vimEngine.isContinuousMovement
+        guard !stillSelectingFlag, !self.isShowingCompletion, !isRapidVimCursorSweep else { return }
+        
+        if self.highlightsBraces {
+            self.highlightMatchingSymbol(candidates: SymbolPair.braces)
+        }
+        let isVimVisual = UserDefaults.standard[.vimMode] && VimState.shared.mode == .visual
+        if self.highlightsSelectionInstance, !isVimVisual {
+            let delay: Duration = .seconds(self.selectionInstanceHighlightDelay)
+            self.instanceHighlightTask?.cancel()
+            self.instanceHighlightTask = Task { [weak self] in
+                try await Task.sleep(for: delay, tolerance: delay * 0.2)
+                try await self?.highlightInstances()
+            }
         }
     }
     
@@ -3165,59 +3176,81 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             let repaintBounds = (isSelected || isHoveredImage) ? cardRect.insetBy(dx: -48, dy: -52) : cardRect
             guard repaintBounds.intersects(dirtyRect) else { continue }
             
-            NSGraphicsContext.saveGraphicsState()
-            let interpolation: NSImageInterpolation = self.isLiveManipulatingInlineImage ? .medium : .high
-            NSGraphicsContext.current?.imageInterpolation = interpolation
-            
-            let xform = NSAffineTransform()
-            xform.translateX(by: center.x, yBy: center.y)
-            xform.rotate(byDegrees: tx.rotationDegrees)
-            xform.concat()
-            
-            let cardPath = NSBezierPath(roundedRect: unrotatedCardRect, xRadius: isSelected ? 2 : 6, yRadius: isSelected ? 2 : 6)
-            fillColor.setFill()
-            cardPath.fill()
-            if !isSelected {
-                let frameStroke = isHoveredImage
-                    ? NSColor.labelColor.withAlphaComponent(0.32)
-                    : borderColor
-                frameStroke.setStroke()
-                cardPath.lineWidth = isHoveredImage ? 1.25 : 0.75
-                cardPath.stroke()
-            }
-            
-            let drawRect = unrotatedCardRect.insetBy(dx: 4, dy: 4)
-            let clipPath = NSBezierPath(roundedRect: drawRect, xRadius: isSelected ? 1 : 4, yRadius: isSelected ? 1 : 4)
-            clipPath.addClip()
-            let exactThumb = PlainTextInlineImageStore.shared.displayImage(
-                for: token.identifier,
-                documentURL: docURL,
-                maxPixel: max(drawRect.width, drawRect.height) * backingScale
+            self.drawInlineImageCardBitmap(
+                entry: entry,
+                unrotatedCardRect: unrotatedCardRect,
+                docURL: docURL,
+                fillColor: fillColor,
+                borderColor: borderColor,
+                backingScale: backingScale,
+                isSelected: isSelected,
+                isHoveredImage: isHoveredImage
             )
-            if let cgThumb = exactThumb, let cgCtx = NSGraphicsContext.current?.cgContext {
-                cgCtx.saveGState()
-                cgCtx.interpolationQuality = self.isLiveManipulatingInlineImage ? .medium : .high
-                cgCtx.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
-                cgCtx.scaleBy(x: 1, y: -1)
-                cgCtx.draw(cgThumb, in: drawRect)
-                cgCtx.restoreGState()
-            } else if let image = PlainTextInlineImageStore.shared.image(for: token.identifier, documentURL: docURL) {
-                image.draw(
-                    in: drawRect,
-                    from: .zero,
-                    operation: .sourceOver,
-                    fraction: 1.0,
-                    respectFlipped: true,
-                    hints: nil
-                )
-            }
-            NSGraphicsContext.restoreGraphicsState()
             
             if isSelected {
                 self.drawSelectionHandles(for: entry, accentColor: accentColor, haloColor: fillColor)
             } else if isHoveredImage {
                 self.drawHoverAffordance(for: entry, haloColor: fillColor)
             }
+        }
+    }
+    
+    
+    private func drawInlineImageCardBitmap(
+        entry: InlineImageCardEntry,
+        unrotatedCardRect: NSRect,
+        docURL: URL?,
+        fillColor: NSColor,
+        borderColor: NSColor,
+        backingScale: CGFloat,
+        isSelected: Bool,
+        isHoveredImage: Bool
+    ) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.imageInterpolation = self.isLiveManipulatingInlineImage ? .medium : .high
+        
+        let xform = NSAffineTransform()
+        xform.translateX(by: entry.center.x, yBy: entry.center.y)
+        xform.rotate(byDegrees: entry.rotationDegrees)
+        xform.concat()
+        
+        let cardPath = NSBezierPath(roundedRect: unrotatedCardRect, xRadius: isSelected ? 2 : 6, yRadius: isSelected ? 2 : 6)
+        fillColor.setFill()
+        cardPath.fill()
+        if !isSelected {
+            let frameStroke = isHoveredImage
+                ? NSColor.labelColor.withAlphaComponent(0.32)
+                : borderColor
+            frameStroke.setStroke()
+            cardPath.lineWidth = isHoveredImage ? 1.25 : 0.75
+            cardPath.stroke()
+        }
+        
+        let drawRect = unrotatedCardRect.insetBy(dx: 4, dy: 4)
+        let clipPath = NSBezierPath(roundedRect: drawRect, xRadius: isSelected ? 1 : 4, yRadius: isSelected ? 1 : 4)
+        clipPath.addClip()
+        let exactThumb = PlainTextInlineImageStore.shared.displayImage(
+            for: entry.identifier,
+            documentURL: docURL,
+            maxPixel: max(drawRect.width, drawRect.height) * backingScale
+        )
+        if let cgThumb = exactThumb, let cgCtx = NSGraphicsContext.current?.cgContext {
+            cgCtx.saveGState()
+            cgCtx.interpolationQuality = self.isLiveManipulatingInlineImage ? .medium : .high
+            cgCtx.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
+            cgCtx.scaleBy(x: 1, y: -1)
+            cgCtx.draw(cgThumb, in: drawRect)
+            cgCtx.restoreGState()
+        } else if let image = PlainTextInlineImageStore.shared.image(for: entry.identifier, documentURL: docURL) {
+            image.draw(
+                in: drawRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
         }
     }
     
@@ -4170,93 +4203,13 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         
         // 2. Live Stepless Zoom Rail & Geometry (editable documents only)
         if editable {
-            let containerW = self.effectiveInlineImageContainerWidth
-            let maxImgW = PlainTextInlineImageStore.effectiveMaxImageWidth(containerWidth: containerW, glyphX: 0)
-            let naturalSize = PlainTextInlineImageStore.shared.naturalSize(for: identifier, documentURL: docURL)
-                ?? self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize
-                ?? NSSize(width: 320, height: 200)
-            let scaleBounds = InlineImageZoomMath.scaleBounds(
-                naturalSize: naturalSize,
-                containerWidth: containerW,
-                maxImageWidth: maxImgW
+            self.appendEditableInlineImageTransformItems(
+                to: menu,
+                identifier: identifier,
+                tokenRange: tokenRange,
+                docURL: docURL,
+                payload: payload
             )
-            let currentDrawW = self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize.width
-                ?? PlainTextInlineImageStore.shared.displayGeometry(
-                    for: identifier,
-                    documentURL: docURL,
-                    containerWidth: containerW,
-                    maxImageWidth: maxImgW
-                )?.drawSize.width
-                ?? naturalSize.width
-            let effectiveScale = InlineImageZoomMath.effectiveScale(
-                drawWidth: currentDrawW,
-                naturalSize: naturalSize,
-                maxImageWidth: maxImgW
-            )
-            
-            menu.addItem(.separator())
-            let zoomItem = NSMenuItem(title: AppLanguage.text("无极缩放", en: "Stepless Zoom"), action: nil, keyEquivalent: "")
-            zoomItem.view = ContextMenuInlineImageZoomView(
-                initialScale: effectiveScale,
-                scaleBounds: scaleBounds,
-                isIdentity: currentTx.isIdentity,
-                onScaleChange: { [weak self] targetScale, isLive in
-                    guard let self else { return currentTx }
-                    return self.applyInlineImageSteplessScale(
-                        targetScale,
-                        for: identifier,
-                        tokenRange: tokenRange,
-                        isLiveManipulation: isLive
-                    )
-                },
-                onReset: { [weak self] in
-                    guard let self else { return }
-                    PlainTextInlineImageStore.shared.resetTransform(for: identifier, documentURL: self.currentInlineImageDocURL)
-                    self.applyInlineImageLayoutUpdate(in: tokenRange)
-                }
-            )
-            menu.addItem(zoomItem)
-            
-            menu.addItem(.separator())
-            menu.addItem(item(
-                AppLanguage.text("调整大小、位置与角度…", en: "Adjust Size, Position & Angle…"),
-                systemImage: "slider.horizontal.3",
-                action: #selector(inlineImageContextOpenTransformPanel(_:))
-            ))
-            menu.addItem(item(
-                AppLanguage.text("向左旋转 90°", en: "Rotate Left 90°"),
-                systemImage: "rotate.left",
-                action: #selector(inlineImageContextRotateByTag(_:)),
-                tag: -90
-            ))
-            menu.addItem(item(
-                AppLanguage.text("向右旋转 90°", en: "Rotate Right 90°"),
-                systemImage: "rotate.right",
-                action: #selector(inlineImageContextRotateByTag(_:)),
-                tag: 90
-            ))
-            
-            let alignMenu = NSMenu()
-            alignMenu.autoenablesItems = false
-            alignMenu.addItem(item(AppLanguage.text("靠左对齐", en: "Align Left"), systemImage: "align.horizontal.left", action: #selector(inlineImageContextAlignByTag(_:)), tag: 0))
-            alignMenu.addItem(item(AppLanguage.text("水平居中", en: "Align Center"), systemImage: "align.horizontal.center", action: #selector(inlineImageContextAlignByTag(_:)), tag: 1))
-            alignMenu.addItem(item(AppLanguage.text("靠右对齐", en: "Align Right"), systemImage: "align.horizontal.right", action: #selector(inlineImageContextAlignByTag(_:)), tag: 2))
-            let alignParent = NSMenuItem(
-                title: AppLanguage.text("水平对齐", en: "Align Position"),
-                action: nil,
-                keyEquivalent: ""
-            )
-            alignParent.image = Self.contextMenuSymbol("align.horizontal.center")
-            alignParent.submenu = alignMenu
-            menu.addItem(alignParent)
-            
-            if !currentTx.isIdentity {
-                menu.addItem(item(
-                    AppLanguage.text("恢复原始大小与角度", en: "Reset Transform"),
-                    systemImage: "arrow.counterclockwise",
-                    action: #selector(inlineImageContextResetTransform(_:))
-                ))
-            }
         }
         
         // 3. File & Destructive Delete (isolated at bottom per macOS HIG)
@@ -4280,6 +4233,112 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         }
         
         return menu
+    }
+    
+    
+    private func appendEditableInlineImageTransformItems(
+        to menu: NSMenu,
+        identifier: String,
+        tokenRange: NSRange,
+        docURL: URL?,
+        payload: InlineImageMenuPayload
+    ) {
+        func makeItem(_ title: String, systemImage: String? = nil, action: Selector, tag: Int = 0) -> NSMenuItem {
+            let m = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            m.target = self
+            m.tag = tag
+            m.isEnabled = true
+            m.representedObject = payload
+            if let systemImage {
+                m.image = Self.contextMenuSymbol(systemImage)
+            }
+            return m
+        }
+        
+        let currentTx = PlainTextInlineImageStore.shared.transform(for: identifier, documentURL: docURL)
+        let containerW = self.effectiveInlineImageContainerWidth
+        let maxImgW = PlainTextInlineImageStore.effectiveMaxImageWidth(containerWidth: containerW, glyphX: 0)
+        let naturalSize = PlainTextInlineImageStore.shared.naturalSize(for: identifier, documentURL: docURL)
+            ?? self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize
+            ?? NSSize(width: 320, height: 200)
+        let scaleBounds = InlineImageZoomMath.scaleBounds(
+            naturalSize: naturalSize,
+            containerWidth: containerW,
+            maxImageWidth: maxImgW
+        )
+        let currentDrawW = self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize.width
+            ?? PlainTextInlineImageStore.shared.displayGeometry(
+                for: identifier,
+                documentURL: docURL,
+                containerWidth: containerW,
+                maxImageWidth: maxImgW
+            )?.drawSize.width
+            ?? naturalSize.width
+        let effectiveScale = InlineImageZoomMath.effectiveScale(
+            drawWidth: currentDrawW,
+            naturalSize: naturalSize,
+            maxImageWidth: maxImgW
+        )
+        
+        menu.addItem(.separator())
+        let zoomItem = NSMenuItem(title: AppLanguage.text("无极缩放", en: "Stepless Zoom"), action: nil, keyEquivalent: "")
+        zoomItem.view = ContextMenuInlineImageZoomView(
+            initialScale: effectiveScale,
+            scaleBounds: scaleBounds,
+            isIdentity: currentTx.isIdentity,
+            onScaleChange: { [weak self] targetScale, isLive in
+                guard let self else { return currentTx }
+                return self.applyInlineImageSteplessScale(
+                    targetScale,
+                    for: identifier,
+                    tokenRange: tokenRange,
+                    isLiveManipulation: isLive
+                )
+            },
+            onReset: { [weak self] in
+                guard let self else { return }
+                PlainTextInlineImageStore.shared.resetTransform(for: identifier, documentURL: self.currentInlineImageDocURL)
+                self.applyInlineImageLayoutUpdate(in: tokenRange)
+            }
+        )
+        menu.addItem(zoomItem)
+        
+        menu.addItem(.separator())
+        menu.addItem(makeItem(
+            AppLanguage.text("调整大小、位置与角度…", en: "Adjust Size, Position & Angle…"),
+            systemImage: "slider.horizontal.3",
+            action: #selector(inlineImageContextOpenTransformPanel(_:))
+        ))
+        menu.addItem(makeItem(
+            AppLanguage.text("向左旋转 90°", en: "Rotate Left 90°"),
+            systemImage: "rotate.left",
+            action: #selector(inlineImageContextRotateByTag(_:)),
+            tag: -90
+        ))
+        menu.addItem(makeItem(
+            AppLanguage.text("向右旋转 90°", en: "Rotate Right 90°"),
+            systemImage: "rotate.right",
+            action: #selector(inlineImageContextRotateByTag(_:)),
+            tag: 90
+        ))
+        
+        let alignMenu = NSMenu()
+        alignMenu.autoenablesItems = false
+        alignMenu.addItem(makeItem(AppLanguage.text("靠左对齐", en: "Align Left"), systemImage: "align.horizontal.left", action: #selector(inlineImageContextAlignByTag(_:)), tag: 0))
+        alignMenu.addItem(makeItem(AppLanguage.text("水平居中", en: "Align Center"), systemImage: "align.horizontal.center", action: #selector(inlineImageContextAlignByTag(_:)), tag: 1))
+        alignMenu.addItem(makeItem(AppLanguage.text("靠右对齐", en: "Align Right"), systemImage: "align.horizontal.right", action: #selector(inlineImageContextAlignByTag(_:)), tag: 2))
+        let alignParent = NSMenuItem(title: AppLanguage.text("水平对齐", en: "Align Position"), action: nil, keyEquivalent: "")
+        alignParent.image = Self.contextMenuSymbol("align.horizontal.center")
+        alignParent.submenu = alignMenu
+        menu.addItem(alignParent)
+        
+        if !currentTx.isIdentity {
+            menu.addItem(makeItem(
+                AppLanguage.text("恢复原始大小与角度", en: "Reset Transform"),
+                systemImage: "arrow.counterclockwise",
+                action: #selector(inlineImageContextResetTransform(_:))
+            ))
+        }
     }
     
     
