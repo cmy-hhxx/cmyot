@@ -326,7 +326,9 @@
     ],
     "hypothesis": "Clear BeautifulAgentWebController callbacks, pending state payloads, butlerPanels weak table entries, and WKScriptMessageHandler on Butler panel unload/close; verify 10x open->close cycles leave zero controller/closure retention.",
     "verification_suite": "CenterLifecycleMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "335f33d75"
   },
   {
     "id": "T4-04",
