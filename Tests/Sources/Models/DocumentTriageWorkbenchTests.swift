@@ -340,4 +340,108 @@ struct DocumentTriageWorkbenchTests {
         #expect(db.trashedDocuments.isEmpty)
         #expect(db.fetchDocumentBodyOnly(id: "doc:short-note") == originalBody)
     }
+    
+    
+    @Test func snippetDeduplicationSiblingDisambiguationMonospaceTreesAndGalleryBrowserModes() async throws {
+        let noteBody = """
+        我们要做一次比较大的项目聚合和代码基的重构。
+        eval_harness/
+        dashboard/        === 看板层
+        eval/             === 评测层
+        cluster/          === 聚类层
+        Readme.md
+        这是一个比较大的工程。
+        """
+        
+        // 1. Promoted title is never echoed inside the body excerpt
+        let meta = IncrementalTopicClusterer.computeMeta(
+            title: "未命名",
+            filePath: nil,
+            syntax: "Plain Text",
+            explicitGroup: "",
+            content: noteBody,
+            knownClusters: []
+        )
+        #expect(meta.displayTitle == "我们要做一次比较大的项目聚合和代码基的重构")
+        #expect(!meta.excerpt.hasPrefix("我们要做一次比较大的项目聚合和代码基的重构"))
+        #expect(meta.excerpt.contains("eval_harness/"))
+        
+        // 2. Unfenced directory tree & column-aligned lines preserve exact spaces & monospaced font
+        #expect(DocumentMarkdownPreviewRenderer.isPreformattedAlignedLine("eval_harness/"))
+        #expect(DocumentMarkdownPreviewRenderer.isPreformattedAlignedLine("dashboard/        === 看板层"))
+        
+        let rendered = DocumentMarkdownPreviewRenderer.render(
+            text: noteBody,
+            syntax: "Plain Text",
+            isDark: false,
+            highlightTerms: ["看板层"]
+        )
+        let nsRendered = rendered.attributed.string as NSString
+        let alignedRange = nsRendered.range(of: "dashboard/        === 看板层")
+        #expect(alignedRange.location != NSNotFound)
+        let usedFont = try #require(rendered.attributed.attribute(.font, at: alignedRange.location, effectiveRange: nil) as? NSFont)
+        #expect(usedFont.isFixedPitch || usedFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+        
+        // 3. Thumbnail extractor skips redundant title and tags aligned lines as `.codeOrTree`
+        let thumb = DocumentThumbnailLineExtractor.extract(
+            from: noteBody,
+            syntax: "Plain Text",
+            skipTitle: "我们要做一次比较大的项目聚合和代码基的重构",
+            maxLines: 8
+        )
+        #expect(!thumb.lines.isEmpty)
+        #expect(!thumb.lines.contains { $0.text.contains("我们要做一次比较大的项目聚合和代码基的重构") })
+        #expect(thumb.lines.contains { $0.kind == .codeOrTree && $0.text.contains("dashboard/") })
+        
+        // 4. Sibling drafts with identical promoted titles receive distinct disambiguation tags & mount across all 3 view modes
+        let db = CotLocalDatabase.shared
+        let siblingIDs = ["doc:__test_sib_1", "doc:__test_sib_2"]
+        defer {
+            for id in siblingIDs {
+                db.permanentlyDeleteDocument(id: id, filePath: nil)
+            }
+        }
+        for (idx, id) in siblingIDs.enumerated() {
+            db.saveDocument(
+                id: id,
+                title: "未命名",
+                filePath: nil,
+                syntax: "Plain Text",
+                content: noteBody + "\n版本分支 \(idx + 1)"
+            )
+        }
+        
+        let state = DocumentCenterState()
+        state.refresh()
+        
+        let c1 = DocumentCenterState.canonicalKey(filePath: nil, rawID: siblingIDs[0])
+        let c2 = DocumentCenterState.canonicalKey(filePath: nil, rawID: siblingIDs[1])
+        let item1 = try #require(state.item(forID: c1))
+        let item2 = try #require(state.item(forID: c2))
+        #expect(item1.effectiveTitle == item2.effectiveTitle)
+        #expect(item1.disambiguationTag != nil)
+        #expect(item2.disambiguationTag != nil)
+        #expect(item1.disambiguationTag != item2.disambiguationTag)
+        #expect(item1.disambiguatedDisplayTitle != item2.disambiguatedDisplayTitle)
+        
+        // Verify Gallery, Multi-Column Finder Table, and Bounded Paper Split-Reader mount cleanly on ultrawide bounds
+        let previousMode = state.viewMode
+        defer { state.viewMode = previousMode }
+        
+        for mode in DocumentBrowserViewMode.allCases {
+            state.viewMode = mode
+            let host = NSHostingView(rootView: DocumentCenterView(
+                state: state,
+                onOpenDocument: { _, _ in },
+                onCreateNewDocument: { },
+                onDismiss: { }
+            ))
+            host.frame = NSRect(x: 0, y: 0, width: 1680, height: 960)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(40))
+            host.layoutSubtreeIfNeeded()
+            #expect(host.bounds.width == 1680)
+            #expect(host.bounds.height == 960)
+        }
+    }
 }

@@ -26,6 +26,7 @@ import SwiftUI
 struct VirtualizedDocumentRowModel: Identifiable, Equatable {
     let id: String
     let primaryTitle: String
+    var disambiguationTag: String? = nil
     let originBadge: String
     let secondaryLine: String
     let topicTag: String
@@ -43,17 +44,24 @@ struct VirtualizedDocumentRowModel: Identifiable, Equatable {
 
 
 /// Native AppKit `NSTableView` wrapper delivering:
-/// - True cell recycling (**List Virtualization**) at fixed `54pt` row height (`O(1)` scroll layout).
-/// - **`0ms` single-click selection** without double-click **Gesture Disambiguation Delay**.
-/// - Native `doubleAction` open, `↑`/`↓`/`Return` keyboard navigation, and per-row context menu.
+/// - **Finder Multi-Column Table** (`layoutStyle == .finderColumns`, `36pt` rows with crisp column headers: 名称 · 位置与摘要 · 文件夹 · 修改时间 · 字数)
+/// - **Compact Split-Reader Master List** (`layoutStyle == .compactMaster`, `50pt` rows with zero title duplication)
+/// - True cell recycling (**List Virtualization**), **`0ms` single-click selection**, `doubleAction` open, and context menu.
 struct VirtualizedDocumentTableView: NSViewRepresentable {
+    
+    enum LayoutStyle: Equatable {
+        case finderColumns
+        case compactMaster
+    }
     
     let rows: [VirtualizedDocumentRowModel]
     let selectedID: String?
     let availableTopics: [String]
+    var layoutStyle: LayoutStyle = .compactMaster
     let isDark: Bool
     let onSelect: (String) -> Void
     let onOpen: (String) -> Void
+    var onQuickLook: ((String) -> Void)? = nil
     let onTogglePin: (String) -> Void
     let onAssignTopic: (String, String) -> Void
     let onArchiveOrRestore: (String) -> Void
@@ -62,7 +70,12 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
     let onRestoreTrash: (String) -> Void
     let onPermanentlyDelete: (String) -> Void
     
-    private static let cellIdentifier = NSUserInterfaceItemIdentifier("CotVirtualizedDocumentCell")
+    fileprivate static let colName = NSUserInterfaceItemIdentifier("FinderColName")
+    fileprivate static let colPreview = NSUserInterfaceItemIdentifier("FinderColPreview")
+    fileprivate static let colTopic = NSUserInterfaceItemIdentifier("FinderColTopic")
+    fileprivate static let colTime = NSUserInterfaceItemIdentifier("FinderColTime")
+    fileprivate static let colSize = NSUserInterfaceItemIdentifier("FinderColSize")
+    fileprivate static let colCompact = NSUserInterfaceItemIdentifier("CompactMasterCol")
     
     
     func makeCoordinator() -> Coordinator {
@@ -79,20 +92,14 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         scrollView.scrollerStyle = .overlay
         
         let tableView = TriageNSTableView()
-        tableView.headerView = nil
-        tableView.rowHeight = 54
-        tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
         tableView.style = .plain
         tableView.usesAutomaticRowHeights = false
         tableView.allowsEmptySelection = false
         tableView.allowsMultipleSelection = false
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("DocumentColumn"))
-        column.resizingMask = .autoresizingMask
-        tableView.addTableColumn(column)
+        self.configureColumns(on: tableView, style: self.layoutStyle)
         
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
@@ -104,8 +111,12 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         tableView.onReturnKey = { [weak coordinator = context.coordinator] in
             coordinator?.openSelectedRow()
         }
+        tableView.onSpaceKey = { [weak coordinator = context.coordinator] in
+            coordinator?.quickLookSelectedRow()
+        }
         
         context.coordinator.tableView = tableView
+        context.coordinator.installedStyle = self.layoutStyle
         scrollView.documentView = tableView
         return scrollView
     }
@@ -116,6 +127,7 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         let oldRows = coordinator.rows
         let oldIsDark = coordinator.isDark
         let oldSelectedID = coordinator.selectedID
+        let oldStyle = coordinator.installedStyle
         
         coordinator.parent = self
         coordinator.rows = self.rows
@@ -123,6 +135,16 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         coordinator.selectedID = self.selectedID
         
         guard let tableView = coordinator.tableView else { return }
+        
+        if oldStyle != self.layoutStyle {
+            coordinator.installedStyle = self.layoutStyle
+            coordinator.isProgrammaticUpdate = true
+            self.configureColumns(on: tableView, style: self.layoutStyle)
+            tableView.reloadData()
+            coordinator.syncSelection(in: tableView, scrollIfNeeded: true)
+            coordinator.isProgrammaticUpdate = false
+            return
+        }
         
         let structureChanged = (oldRows.count != self.rows.count)
             || zip(oldRows, self.rows).contains(where: { $0.id != $1.id })
@@ -138,16 +160,74 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             if visibleRange.length > 0 {
                 let upper = min(self.rows.count, visibleRange.location + visibleRange.length)
                 if visibleRange.location < upper {
-                    for rowIdx in visibleRange.location..<upper {
-                        if let cell = tableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? DocumentTriageRowCellView {
-                            let model = self.rows[rowIdx]
-                            cell.configure(with: model, isSelected: model.id == self.selectedID, isDark: self.isDark)
-                        }
-                    }
+                    tableView.reloadData(
+                        forRowIndexes: IndexSet(integersIn: visibleRange.location..<upper),
+                        columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns)
+                    )
                 }
             }
             coordinator.syncSelection(in: tableView, scrollIfNeeded: oldSelectedID != self.selectedID)
             coordinator.isProgrammaticUpdate = false
+        }
+    }
+    
+    
+    private func configureColumns(on tableView: NSTableView, style: LayoutStyle) {
+        for col in tableView.tableColumns {
+            tableView.removeTableColumn(col)
+        }
+        
+        switch style {
+            case .compactMaster:
+                tableView.headerView = nil
+                tableView.rowHeight = 50
+                tableView.intercellSpacing = NSSize(width: 0, height: 2)
+                tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+                let col = NSTableColumn(identifier: Self.colCompact)
+                col.resizingMask = .autoresizingMask
+                tableView.addTableColumn(col)
+                
+            case .finderColumns:
+                let header = NSTableHeaderView()
+                tableView.headerView = header
+                tableView.rowHeight = 36
+                tableView.intercellSpacing = NSSize(width: 10, height: 1)
+                tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+                
+                let nameCol = NSTableColumn(identifier: Self.colName)
+                nameCol.title = "名称"
+                nameCol.minWidth = 210
+                nameCol.width = 290
+                nameCol.resizingMask = [.autoresizingMask, .userResizingMask]
+                tableView.addTableColumn(nameCol)
+                
+                let previewCol = NSTableColumn(identifier: Self.colPreview)
+                previewCol.title = "位置与摘要"
+                previewCol.minWidth = 170
+                previewCol.width = 280
+                previewCol.resizingMask = [.autoresizingMask, .userResizingMask]
+                tableView.addTableColumn(previewCol)
+                
+                let topicCol = NSTableColumn(identifier: Self.colTopic)
+                topicCol.title = "文件夹"
+                topicCol.minWidth = 88
+                topicCol.width = 108
+                topicCol.resizingMask = .userResizingMask
+                tableView.addTableColumn(topicCol)
+                
+                let timeCol = NSTableColumn(identifier: Self.colTime)
+                timeCol.title = "修改时间"
+                timeCol.minWidth = 82
+                timeCol.width = 94
+                timeCol.resizingMask = .userResizingMask
+                tableView.addTableColumn(timeCol)
+                
+                let sizeCol = NSTableColumn(identifier: Self.colSize)
+                sizeCol.title = "大小"
+                sizeCol.minWidth = 70
+                sizeCol.width = 82
+                sizeCol.resizingMask = .userResizingMask
+                tableView.addTableColumn(sizeCol)
         }
     }
     
@@ -160,6 +240,7 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         var rows: [VirtualizedDocumentRowModel]
         var selectedID: String?
         var isDark: Bool
+        var installedStyle: LayoutStyle
         var isProgrammaticUpdate = false
         weak var tableView: TriageNSTableView?
         
@@ -168,6 +249,7 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             self.rows = parent.rows
             self.selectedID = parent.selectedID
             self.isDark = parent.isDark
+            self.installedStyle = parent.layoutStyle
         }
         
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -175,26 +257,102 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         }
         
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-            let id = NSUserInterfaceItemIdentifier("CotTransparentRowView")
-            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? TransparentTableRowView {
-                return reused
+            let id = NSUserInterfaceItemIdentifier("CotFinderRowView")
+            let rowView: FinderStyleTableRowView
+            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? FinderStyleTableRowView {
+                rowView = reused
+            } else {
+                rowView = FinderStyleTableRowView()
+                rowView.identifier = id
             }
-            let rowView = TransparentTableRowView()
-            rowView.identifier = id
+            let modelID = (row >= 0 && row < self.rows.count) ? self.rows[row].id : nil
+            rowView.configureRow(
+                rowIndex: row,
+                isFinderMultiColumn: self.installedStyle == .finderColumns,
+                isRowSelected: modelID != nil && modelID == self.selectedID,
+                isDark: self.isDark
+            )
             return rowView
         }
         
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard row >= 0, row < self.rows.count else { return nil }
             let model = self.rows[row]
-            let cell: DocumentTriageRowCellView
-            if let reused = tableView.makeView(withIdentifier: VirtualizedDocumentTableView.cellIdentifier, owner: nil) as? DocumentTriageRowCellView {
-                cell = reused
-            } else {
-                cell = DocumentTriageRowCellView()
-                cell.identifier = VirtualizedDocumentTableView.cellIdentifier
+            let isSelected = (model.id == self.selectedID)
+            let colID = tableColumn?.identifier ?? VirtualizedDocumentTableView.colCompact
+            
+            if colID == VirtualizedDocumentTableView.colCompact {
+                let id = NSUserInterfaceItemIdentifier("CotCompactMasterCell")
+                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? DocumentTriageRowCellView)
+                    ?? {
+                        let c = DocumentTriageRowCellView()
+                        c.identifier = id
+                        return c
+                    }()
+                cell.configure(with: model, isSelected: isSelected, isDark: self.isDark)
+                return cell
             }
-            cell.configure(with: model, isSelected: model.id == self.selectedID, isDark: self.isDark)
+            
+            if colID == VirtualizedDocumentTableView.colName {
+                let id = NSUserInterfaceItemIdentifier("CotFinderNameCell")
+                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? FinderNameColumnCellView)
+                    ?? {
+                        let c = FinderNameColumnCellView()
+                        c.identifier = id
+                        return c
+                    }()
+                cell.configure(with: model, isSelected: isSelected)
+                return cell
+            }
+            
+            let id = NSUserInterfaceItemIdentifier("CotFinderTextCell_\(colID.rawValue)")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? FinderPlainColumnCellView)
+                ?? {
+                    let c = FinderPlainColumnCellView()
+                    c.identifier = id
+                    return c
+                }()
+            
+            switch colID {
+                case VirtualizedDocumentTableView.colPreview:
+                    let text: String = if model.isDiskFile {
+                        model.originBadge.isEmpty ? model.secondaryLine : model.originBadge
+                    } else {
+                        model.secondaryLine
+                    }
+                    cell.configure(
+                        text: text.isEmpty ? "—" : text,
+                        alignment: .left,
+                        monospacedDigits: false,
+                        color: model.isMissingOnDisk ? .systemOrange : .secondaryLabelColor
+                    )
+                case VirtualizedDocumentTableView.colTopic:
+                    cell.configure(
+                        text: model.topicTag.isEmpty ? "—" : model.topicTag,
+                        alignment: .left,
+                        monospacedDigits: false,
+                        color: .secondaryLabelColor
+                    )
+                case VirtualizedDocumentTableView.colTime:
+                    cell.configure(
+                        text: model.timeText,
+                        alignment: .left,
+                        monospacedDigits: true,
+                        color: .tertiaryLabelColor
+                    )
+                case VirtualizedDocumentTableView.colSize:
+                    cell.configure(
+                        text: model.sizeOrHitText,
+                        alignment: .right,
+                        monospacedDigits: true,
+                        color: model.isSearchHitCount
+                            ? StudioPaletteManager.shared.activeNSAccentColor
+                            : .tertiaryLabelColor,
+                        isBold: model.isSearchHitCount
+                    )
+                default:
+                    break
+            }
             return cell
         }
         
@@ -206,7 +364,7 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             if newID != self.selectedID {
                 let prevID = self.selectedID
                 self.selectedID = newID
-                self.refreshCellSelectionState(previousID: prevID, currentID: newID, in: tableView)
+                self.refreshRowSelectionVisuals(previousID: prevID, currentID: newID, in: tableView)
                 self.parent.onSelect(newID)
             }
         }
@@ -221,6 +379,14 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             if tableView.selectedRow != idx {
                 tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
             }
+            if let rv = tableView.rowView(atRow: idx, makeIfNecessary: false) as? FinderStyleTableRowView {
+                rv.configureRow(
+                    rowIndex: idx,
+                    isFinderMultiColumn: self.installedStyle == .finderColumns,
+                    isRowSelected: true,
+                    isDark: self.isDark
+                )
+            }
             if scrollIfNeeded {
                 let visible = tableView.rows(in: tableView.visibleRect)
                 if visible.length > 0, !NSLocationInRange(idx, visible) {
@@ -229,12 +395,27 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             }
         }
         
-        private func refreshCellSelectionState(previousID: String?, currentID: String, in tableView: NSTableView) {
+        private func refreshRowSelectionVisuals(previousID: String?, currentID: String, in tableView: NSTableView) {
             for targetID in [previousID, currentID].compactMap({ $0 }) {
-                guard let idx = self.rows.firstIndex(where: { $0.id == targetID }),
-                      let cell = tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DocumentTriageRowCellView
-                else { continue }
-                cell.configure(with: self.rows[idx], isSelected: targetID == currentID, isDark: self.isDark)
+                guard let idx = self.rows.firstIndex(where: { $0.id == targetID }) else { continue }
+                let nowSelected = (targetID == currentID)
+                if let rv = tableView.rowView(atRow: idx, makeIfNecessary: false) as? FinderStyleTableRowView {
+                    rv.configureRow(
+                        rowIndex: idx,
+                        isFinderMultiColumn: self.installedStyle == .finderColumns,
+                        isRowSelected: nowSelected,
+                        isDark: self.isDark
+                    )
+                }
+                if self.installedStyle == .compactMaster,
+                   let cell = tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DocumentTriageRowCellView
+                {
+                    cell.configure(with: self.rows[idx], isSelected: nowSelected, isDark: self.isDark)
+                } else if self.installedStyle == .finderColumns,
+                          let nameCell = tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? FinderNameColumnCellView
+                {
+                    nameCell.configure(with: self.rows[idx], isSelected: nowSelected)
+                }
             }
         }
         
@@ -261,6 +442,13 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             }
         }
         
+        func quickLookSelectedRow() {
+            guard let tableView = self.tableView else { return }
+            let row = tableView.selectedRow
+            guard row >= 0, row < self.rows.count else { return }
+            self.parent.onQuickLook?(self.rows[row].id)
+        }
+        
         // MARK: Context Menu
         
         func buildContextMenu(forRow row: Int) -> NSMenu? {
@@ -272,7 +460,7 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
                 self.isProgrammaticUpdate = false
                 let prev = self.selectedID
                 self.selectedID = model.id
-                self.refreshCellSelectionState(previousID: prev, currentID: model.id, in: tv)
+                self.refreshRowSelectionVisuals(previousID: prev, currentID: model.id, in: tv)
                 self.parent.onSelect(model.id)
             }
             
@@ -287,6 +475,9 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             }
             
             menu.addItem(self.menuItem("在编辑器打开", payload: model.id, action: #selector(ctxOpen(_:))))
+            if self.parent.onQuickLook != nil {
+                menu.addItem(self.menuItem("快速预览", payload: model.id, action: #selector(ctxQuickLook(_:))))
+            }
             menu.addItem(.separator())
             
             if model.isArchived {
@@ -295,8 +486,8 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
                 let pinTitle = model.isPinned ? "取消置顶" : "置顶"
                 menu.addItem(self.menuItem(pinTitle, payload: model.id, action: #selector(ctxTogglePin(_:))))
                 menu.addItem(self.topicSubmenuItem(for: model))
-                menu.addItem(self.menuItem("归档", payload: model.id, action: #selector(ctxArchiveToggle(_:))))
                 menu.addItem(self.menuItem("重命名", payload: model.id, action: #selector(ctxRename(_:))))
+                menu.addItem(self.menuItem("归档", payload: model.id, action: #selector(ctxArchiveToggle(_:))))
             }
             
             menu.addItem(.separator())
@@ -305,8 +496,8 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         }
         
         private func topicSubmenuItem(for model: VirtualizedDocumentRowModel) -> NSMenuItem {
-            let parentItem = NSMenuItem(title: "主题簇", action: nil, keyEquivalent: "")
-            let sub = NSMenu(title: "主题簇")
+            let parentItem = NSMenuItem(title: "移入文件夹", action: nil, keyEquivalent: "")
+            let sub = NSMenu(title: "移入文件夹")
             sub.autoenablesItems = false
             
             let defaultTopics = ["项目方案", "代码开发", "技术笔记", "评测分析", "数据分析", "会议纪要", "工作清单"]
@@ -323,7 +514,7 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
             }
             if !model.topicTag.isEmpty {
                 sub.addItem(.separator())
-                let clear = NSMenuItem(title: "清除主题", action: #selector(ctxAssignTopic(_:)), keyEquivalent: "")
+                let clear = NSMenuItem(title: "移出文件夹", action: #selector(ctxAssignTopic(_:)), keyEquivalent: "")
                 clear.target = self
                 clear.representedObject = [model.id, ""]
                 sub.addItem(clear)
@@ -341,6 +532,9 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
         
         @objc private func ctxOpen(_ sender: NSMenuItem) {
             if let id = sender.representedObject as? String { self.parent.onOpen(id) }
+        }
+        @objc private func ctxQuickLook(_ sender: NSMenuItem) {
+            if let id = sender.representedObject as? String { self.parent.onQuickLook?(id) }
         }
         @objc private func ctxTogglePin(_ sender: NSMenuItem) {
             if let id = sender.representedObject as? String { self.parent.onTogglePin(id) }
@@ -368,12 +562,13 @@ struct VirtualizedDocumentTableView: NSViewRepresentable {
 }
 
 
-// MARK: - AppKit Table & Reusable High-Scent Cell Views
+// MARK: - AppKit Table & Finder Row / Cell Views
 
 final class TriageNSTableView: NSTableView {
     
     var menuProvider: ((Int) -> NSMenu?)?
     var onReturnKey: (() -> Void)?
+    var onSpaceKey: (() -> Void)?
     
     override func menu(for event: NSEvent) -> NSMenu? {
         let pt = self.convert(event.locationInWindow, from: nil)
@@ -387,14 +582,186 @@ final class TriageNSTableView: NSTableView {
             self.onReturnKey?()
             return
         }
+        if event.keyCode == 49 {
+            self.onSpaceKey?()
+            return
+        }
         super.keyDown(with: event)
     }
 }
 
 
-private final class TransparentTableRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) { }
-    override func drawBackground(in dirtyRect: NSRect) { }
+private final class FinderStyleTableRowView: NSTableRowView {
+    
+    private var rowIndex = 0
+    private var isFinderMultiColumn = false
+    private var isRowSelected = false
+    private var isDarkTheme = false
+    
+    func configureRow(
+        rowIndex: Int,
+        isFinderMultiColumn: Bool,
+        isRowSelected: Bool,
+        isDark: Bool
+    ) {
+        self.rowIndex = rowIndex
+        self.isFinderMultiColumn = isFinderMultiColumn
+        self.isRowSelected = isRowSelected
+        self.isDarkTheme = isDark
+        self.needsDisplay = true
+    }
+    
+    override func drawSelection(in dirtyRect: NSRect) {}
+    
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard self.isFinderMultiColumn else { return }
+        let insetRect = self.bounds.insetBy(dx: 8, dy: 1)
+        let path = NSBezierPath(roundedRect: insetRect, xRadius: 6, yRadius: 6)
+        if self.isRowSelected {
+            let accent = StudioPaletteManager.shared.activeNSAccentColor
+            accent.withAlphaComponent(self.isDarkTheme ? 0.22 : 0.13).setFill()
+            path.fill()
+        } else if self.rowIndex % 2 == 1 {
+            let stripe = self.isDarkTheme
+                ? NSColor.white.withAlphaComponent(0.022)
+                : NSColor.black.withAlphaComponent(0.018)
+            stripe.setFill()
+            path.fill()
+        }
+    }
+}
+
+
+private final class FinderNameColumnCellView: NSTableCellView {
+    
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let disambigBadge = NSTextField(labelWithString: "")
+    private let stateDot = NSView()
+    
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        self.iconView.symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
+        self.iconView.translatesAutoresizingMaskIntoConstraints = false
+        
+        self.titleLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        self.titleLabel.lineBreakMode = .byTruncatingTail
+        self.titleLabel.maximumNumberOfLines = 1
+        self.titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        
+        self.disambigBadge.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        self.disambigBadge.textColor = .secondaryLabelColor
+        self.disambigBadge.wantsLayer = true
+        self.disambigBadge.layer?.cornerRadius = 4
+        self.disambigBadge.setContentHuggingPriority(.required, for: .horizontal)
+        self.disambigBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        self.stateDot.wantsLayer = true
+        self.stateDot.layer?.cornerRadius = 3
+        self.stateDot.translatesAutoresizingMaskIntoConstraints = false
+        
+        let stack = NSStackView(views: [self.iconView, self.titleLabel, self.disambigBadge, self.stateDot])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 7
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(stack)
+        
+        NSLayoutConstraint.activate([
+            self.iconView.widthAnchor.constraint(equalToConstant: 15),
+            self.iconView.heightAnchor.constraint(equalToConstant: 15),
+            self.stateDot.widthAnchor.constraint(equalToConstant: 6),
+            self.stateDot.heightAnchor.constraint(equalToConstant: 6),
+            stack.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: self.trailingAnchor, constant: -6),
+            stack.centerYAnchor.constraint(equalTo: self.centerYAnchor),
+        ])
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    func configure(with model: VirtualizedDocumentRowModel, isSelected: Bool) {
+        let symbolName: String = if model.isPinned {
+            "pin.fill"
+        } else if model.isMissingOnDisk {
+            "exclamationmark.triangle"
+        } else if model.isDiskFile {
+            "doc.text.fill"
+        } else {
+            "note.text"
+        }
+        self.iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        self.iconView.contentTintColor = if model.isPinned || isSelected {
+            StudioPaletteManager.shared.activeNSAccentColor
+        } else if model.isMissingOnDisk {
+            .systemOrange
+        } else {
+            .secondaryLabelColor
+        }
+        
+        self.titleLabel.stringValue = model.primaryTitle
+        self.titleLabel.font = .systemFont(ofSize: 12.5, weight: isSelected || model.isPinned ? .semibold : .medium)
+        self.titleLabel.textColor = .labelColor
+        
+        if let tag = model.disambiguationTag, !tag.isEmpty {
+            self.disambigBadge.isHidden = false
+            self.disambigBadge.stringValue = " \(tag) "
+            self.disambigBadge.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.28).cgColor
+        } else {
+            self.disambigBadge.isHidden = true
+        }
+        
+        if model.isDirty {
+            self.stateDot.isHidden = false
+            self.stateDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+        } else if model.isOpenNow {
+            self.stateDot.isHidden = false
+            self.stateDot.layer?.backgroundColor = StudioPaletteManager.shared.activeNSAccentColor.cgColor
+        } else {
+            self.stateDot.isHidden = true
+        }
+    }
+}
+
+
+private final class FinderPlainColumnCellView: NSTableCellView {
+    
+    private let label = NSTextField(labelWithString: "")
+    
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        self.label.lineBreakMode = .byTruncatingTail
+        self.label.maximumNumberOfLines = 1
+        self.label.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.label)
+        NSLayoutConstraint.activate([
+            self.label.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: 4),
+            self.label.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -10),
+            self.label.centerYAnchor.constraint(equalTo: self.centerYAnchor),
+        ])
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    func configure(
+        text: String,
+        alignment: NSTextAlignment,
+        monospacedDigits: Bool,
+        color: NSColor,
+        isBold: Bool = false
+    ) {
+        self.label.stringValue = text
+        self.label.alignment = alignment
+        let weight: NSFont.Weight = isBold ? .semibold : .regular
+        self.label.font = monospacedDigits
+            ? .monospacedDigitSystemFont(ofSize: 12, weight: weight)
+            : .systemFont(ofSize: 12, weight: weight)
+        self.label.textColor = color
+    }
 }
 
 
@@ -404,7 +771,6 @@ private final class DocumentTriageRowCellView: NSTableCellView {
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let stateDot = NSView()
-    private let topicBadge = NSTextField(labelWithString: "")
     private let timeLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let countLabel = NSTextField(labelWithString: "")
@@ -426,7 +792,7 @@ private final class DocumentTriageRowCellView: NSTableCellView {
         self.wantsLayer = true
         
         self.cardLayerView.wantsLayer = true
-        self.cardLayerView.layer?.cornerRadius = 8
+        self.cardLayerView.layer?.cornerRadius = 7
         self.cardLayerView.layer?.cornerCurve = .continuous
         self.cardLayerView.translatesAutoresizingMaskIntoConstraints = false
         self.addSubview(self.cardLayerView)
@@ -434,7 +800,7 @@ private final class DocumentTriageRowCellView: NSTableCellView {
         self.iconView.symbolConfiguration = .init(pointSize: 11.5, weight: .medium)
         self.iconView.translatesAutoresizingMaskIntoConstraints = false
         
-        self.titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        self.titleLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         self.titleLabel.lineBreakMode = .byTruncatingTail
         self.titleLabel.maximumNumberOfLines = 1
         self.titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -447,19 +813,12 @@ private final class DocumentTriageRowCellView: NSTableCellView {
             self.stateDot.heightAnchor.constraint(equalToConstant: 6),
         ])
         
-        self.topicBadge.font = .systemFont(ofSize: 10.5, weight: .medium)
-        self.topicBadge.alignment = .center
-        self.topicBadge.wantsLayer = true
-        self.topicBadge.layer?.cornerRadius = 4
-        self.topicBadge.setContentHuggingPriority(.required, for: .horizontal)
-        self.topicBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        
         self.timeLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         self.timeLabel.alignment = .right
         self.timeLabel.setContentHuggingPriority(.required, for: .horizontal)
         self.timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         
-        self.subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+        self.subtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
         self.subtitleLabel.lineBreakMode = .byTruncatingTail
         self.subtitleLabel.maximumNumberOfLines = 1
         self.subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -469,11 +828,10 @@ private final class DocumentTriageRowCellView: NSTableCellView {
         self.countLabel.setContentHuggingPriority(.required, for: .horizontal)
         self.countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         
-        let topRow = NSStackView(views: [self.iconView, self.titleLabel, self.stateDot, self.topicBadge, self.timeLabel])
+        let topRow = NSStackView(views: [self.iconView, self.titleLabel, self.stateDot, self.timeLabel])
         topRow.orientation = .horizontal
         topRow.alignment = .centerY
         topRow.spacing = 6
-        topRow.setCustomSpacing(4, after: self.titleLabel)
         
         let bottomRow = NSStackView(views: [self.subtitleLabel, self.countLabel])
         bottomRow.orientation = .horizontal
@@ -483,7 +841,7 @@ private final class DocumentTriageRowCellView: NSTableCellView {
         let vStack = NSStackView(views: [topRow, bottomRow])
         vStack.orientation = .vertical
         vStack.alignment = .leading
-        vStack.spacing = 3
+        vStack.spacing = 2.5
         vStack.translatesAutoresizingMaskIntoConstraints = false
         self.cardLayerView.addSubview(vStack)
         
@@ -491,13 +849,13 @@ private final class DocumentTriageRowCellView: NSTableCellView {
             self.iconView.widthAnchor.constraint(equalToConstant: 14),
             self.iconView.heightAnchor.constraint(equalToConstant: 14),
             
-            self.cardLayerView.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: 8),
-            self.cardLayerView.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -8),
+            self.cardLayerView.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: 7),
+            self.cardLayerView.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -7),
             self.cardLayerView.topAnchor.constraint(equalTo: self.topAnchor, constant: 1),
             self.cardLayerView.bottomAnchor.constraint(equalTo: self.bottomAnchor, constant: -1),
             
-            vStack.leadingAnchor.constraint(equalTo: self.cardLayerView.leadingAnchor, constant: 10),
-            vStack.trailingAnchor.constraint(equalTo: self.cardLayerView.trailingAnchor, constant: -10),
+            vStack.leadingAnchor.constraint(equalTo: self.cardLayerView.leadingAnchor, constant: 9),
+            vStack.trailingAnchor.constraint(equalTo: self.cardLayerView.trailingAnchor, constant: -9),
             vStack.centerYAnchor.constraint(equalTo: self.cardLayerView.centerYAnchor),
             topRow.widthAnchor.constraint(equalTo: vStack.widthAnchor),
             bottomRow.widthAnchor.constraint(equalTo: vStack.widthAnchor),
@@ -542,12 +900,12 @@ private final class DocumentTriageRowCellView: NSTableCellView {
         } else if model.isMissingOnDisk {
             "exclamationmark.triangle"
         } else if model.isDiskFile {
-            "doc.text"
+            "doc.text.fill"
         } else {
             "note.text"
         }
         self.iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
-        self.iconView.contentTintColor = if model.isPinned {
+        self.iconView.contentTintColor = if model.isPinned || isSelected {
             StudioPaletteManager.shared.activeNSAccentColor
         } else if model.isMissingOnDisk {
             .systemOrange
@@ -555,8 +913,13 @@ private final class DocumentTriageRowCellView: NSTableCellView {
             .secondaryLabelColor
         }
         
-        self.titleLabel.stringValue = model.primaryTitle
-        self.titleLabel.font = .systemFont(ofSize: 13, weight: isSelected || model.isPinned ? .semibold : .medium)
+        let titleText: String = if let tag = model.disambiguationTag, !tag.isEmpty {
+            "\(model.primaryTitle) · \(tag)"
+        } else {
+            model.primaryTitle
+        }
+        self.titleLabel.stringValue = titleText
+        self.titleLabel.font = .systemFont(ofSize: 12.5, weight: isSelected || model.isPinned ? .semibold : .medium)
         self.titleLabel.textColor = .labelColor
         
         if model.isDirty {
@@ -569,26 +932,14 @@ private final class DocumentTriageRowCellView: NSTableCellView {
             self.stateDot.isHidden = true
         }
         
-        if model.topicTag.isEmpty {
-            self.topicBadge.isHidden = true
-        } else {
-            self.topicBadge.isHidden = false
-            self.topicBadge.stringValue = " \(model.topicTag) "
-            self.topicBadge.textColor = .secondaryLabelColor
-            self.topicBadge.layer?.backgroundColor = (isDark
-                ? NSColor.white.withAlphaComponent(0.07)
-                : NSColor.black.withAlphaComponent(0.05)).cgColor
-        }
-        
         self.timeLabel.stringValue = model.timeText
         self.timeLabel.textColor = .tertiaryLabelColor
         
-        let scentLine: String = if model.secondaryLine.isEmpty {
-            model.originBadge
-        } else {
-            "\(model.originBadge) · \(model.secondaryLine)"
-        }
-        self.subtitleLabel.stringValue = scentLine
+        let secondParts: [String] = [
+            model.isDiskFile ? model.originBadge : model.topicTag,
+            model.secondaryLine,
+        ].filter { !$0.isEmpty }
+        self.subtitleLabel.stringValue = secondParts.isEmpty ? (model.isDiskFile ? "磁盘文件" : "随手草稿") : secondParts.joined(separator: " · ")
         self.subtitleLabel.textColor = model.isMissingOnDisk ? .systemOrange : .secondaryLabelColor
         
         self.countLabel.stringValue = model.sizeOrHitText
@@ -606,21 +957,18 @@ private final class DocumentTriageRowCellView: NSTableCellView {
     private func updateSurfaceAppearance() {
         guard let layer = self.cardLayerView.layer else { return }
         if self.isRowSelected {
-            layer.backgroundColor = (self.isDarkTheme
-                ? NSColor.white.withAlphaComponent(0.11)
-                : NSColor.black.withAlphaComponent(0.07)).cgColor
-            layer.borderWidth = 0.85
-            layer.borderColor = (self.isDarkTheme
-                ? NSColor.white.withAlphaComponent(0.18)
-                : NSColor.black.withAlphaComponent(0.13)).cgColor
+            let accent = StudioPaletteManager.shared.activeNSAccentColor
+            layer.backgroundColor = accent.withAlphaComponent(self.isDarkTheme ? 0.20 : 0.12).cgColor
+            layer.borderWidth = 0.8
+            layer.borderColor = accent.withAlphaComponent(self.isDarkTheme ? 0.36 : 0.24).cgColor
         } else if self.isHovered {
             layer.backgroundColor = (self.isDarkTheme
-                ? NSColor.white.withAlphaComponent(0.055)
-                : NSColor.black.withAlphaComponent(0.035)).cgColor
-            layer.borderWidth = 0.75
+                ? NSColor.white.withAlphaComponent(0.05)
+                : NSColor.black.withAlphaComponent(0.032)).cgColor
+            layer.borderWidth = 0.7
             layer.borderColor = (self.isDarkTheme
-                ? NSColor.white.withAlphaComponent(0.11)
-                : NSColor.black.withAlphaComponent(0.08)).cgColor
+                ? NSColor.white.withAlphaComponent(0.10)
+                : NSColor.black.withAlphaComponent(0.07)).cgColor
         } else {
             layer.backgroundColor = NSColor.clear.cgColor
             layer.borderWidth = 0

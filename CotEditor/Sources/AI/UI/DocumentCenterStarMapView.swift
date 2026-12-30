@@ -23,12 +23,15 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Local-First Information Triage Workbench (`文档中心`):
-/// - Covering-Index list loading + FTS5 Inverted-Index search.
-/// - AppKit `NSTableView` List Virtualization (`0ms` single-click preview, zero gesture disambiguation lag).
-/// - Orthogonal Faceted Classification (Status × Origin × Topic Cluster) with high Information Scent rows.
-/// - `<16ms` Mixed-Initiative Triage Sheet with Transclusion hubs, live Before/After Diff, and persistent SQLite Revision Undo.
+/// Iconic macOS Document Browser & Local-First Information Triage Workbench (`文档中心`):
+/// - Native `NSVisualEffectView(.sidebar)` two-level Source List Sidebar (Locations + Topic Folders).
+/// - Tactile Gallery Mode (`GlassFolderCardView` folders + A-series miniature paper sheets with live micro-typeset previews),
+///   Finder Multi-Column Table Mode (`NSTableView` cell virtualization), and Split-Reader Mode (bounded `760pt` Paper Sheet).
+/// - Origin-anchored Spacebar Quick Look (`StarMapQuickLookOverlay`), single unified semantic accent (`StudioPaletteManager`),
+///   and `<16ms` Mixed-Initiative Triage with persistent SQLite Revision Undo.
 struct DocumentCenterView: View {
+    
+    private static let rootCoordinateSpaceName = "DocumentCenterRootSpace"
     
     @Bindable var state: DocumentCenterState
     var onOpenDocument: ((Document?, StoredDocumentRecord?) -> Void)?
@@ -40,11 +43,18 @@ struct DocumentCenterView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.registerWorkspaceCenterEscPop) private var registerEscPop
     @State private var db = CotLocalDatabase.shared
+    @State private var palette = StudioPaletteManager.shared
+    @State private var quickLook = StarMapQuickLookController()
+    @State private var selectedCardAnchorRect: CGRect?
+    @State private var galleryColumnsEstimate: Int = 4
+    
     @State private var searchDraft = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
     
     @State private var isRenaming = false
+    @State private var isShowingModalRename = false
+    @State private var renameTargetID: String?
     @State private var renameDraft = ""
     @FocusState private var isRenameFieldFocused: Bool
     
@@ -58,9 +68,8 @@ struct DocumentCenterView: View {
     
     var body: some View {
         let isDark = (self.colorScheme == .dark)
-        let tokens = DashPalette.editorialTokens(isDark: isDark)
-        let activeItem = self.state.resolvedSelectedItem()
-        let provenanceSources = activeItem.map { self.state.provenanceSources(for: $0) } ?? []
+        let _ = self.palette.revision
+        let tokens = self.palette.tokens(isDark: isDark)
         let highlightTerms = StarMapSearchEngine.parseTerms(self.state.searchText)
         
         ZStack(alignment: .bottom) {
@@ -74,8 +83,220 @@ struct DocumentCenterView: View {
                 }
                 
                 HStack(spacing: 0) {
+                    if !self.state.isSidebarCollapsed {
+                        DocumentCenterSidebarView(
+                            state: self.state,
+                            tokens: tokens,
+                            isDark: isDark
+                        )
+                        Rectangle().fill(tokens.hairline).frame(width: 1)
+                    }
+                    
+                    self.mainStageContent(
+                        tokens: tokens,
+                        isDark: isDark,
+                        highlightTerms: highlightTerms
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .background(tokens.canvasTop)
+            
+            if let mountedQuickLookID = self.quickLook.mountedID,
+               let quickLookItem = self.state.item(forID: mountedQuickLookID) ?? self.state.resolvedSelectedItem()
+            {
+                self.quickLookOverlay(
+                    for: quickLookItem,
+                    tokens: tokens,
+                    highlightTerms: highlightTerms
+                )
+                .zIndex(15)
+            }
+            
+            if let toastMessage = self.toastMessage {
+                self.toastPill(message: toastMessage, tokens: tokens)
+                    .zIndex(25)
+            }
+        }
+        .coordinateSpace(name: Self.rootCoordinateSpaceName)
+        .sheet(isPresented: self.$isShowingTriageSheet) {
+            if let planBinding = Binding(self.$state.pendingTriagePlan) {
+                DocumentTriageSheet(
+                    plan: planBinding,
+                    tokens: tokens,
+                    onCancel: {
+                        self.triagePolishTask?.cancel()
+                        self.isShowingTriageSheet = false
+                        self.state.pendingTriagePlan = nil
+                    },
+                    onApply: { self.applyPendingTriagePlan() }
+                )
+            }
+        }
+        .sheet(isPresented: self.$isShowingRevisionHistory) {
+            if let activeItem = self.state.resolvedSelectedItem() {
+                DocumentRevisionHistorySheet(
+                    currentTitle: activeItem.effectiveTitle,
+                    currentContent: self.state.activeResolvedBody?.content ?? "",
+                    revisions: self.state.activeRevisions,
+                    tokens: tokens,
+                    onRestore: { self.restoreRevisionSnapshot($0) },
+                    onClose: { self.isShowingRevisionHistory = false }
+                )
+            }
+        }
+        .sheet(isPresented: self.$isShowingModalRename) {
+            self.modalRenameSheet(tokens: tokens)
+        }
+        .onAppear {
+            self.state.refresh()
+            self.searchDraft = self.state.searchText
+            self.installKeyboardMonitor()
+            self.registerEscPop? { self.handleEscapePop() }
+            if self.state.autoTriggerCompactionToken > 0 {
+                self.state.autoTriggerCompactionToken = 0
+                self.openInstantTriageWorkbench()
+            }
+        }
+        .onDisappear {
+            self.quickLook.cancelPendingDismiss()
+            self.removeKeyboardMonitor()
+            self.searchDebounceTask?.cancel()
+            self.triagePolishTask?.cancel()
+            self.registerEscPop?(nil)
+        }
+        .onChange(of: self.db.documentsRevision) { _, _ in
+            self.state.refresh()
+        }
+        .onChange(of: self.state.autoTriggerCompactionToken) { _, newValue in
+            guard newValue > 0 else { return }
+            self.state.autoTriggerCompactionToken = 0
+            self.openInstantTriageWorkbench()
+        }
+        .onChange(of: self.searchDraft) { _, newValue in
+            self.scheduleSearchUpdate(newValue)
+        }
+        .onChange(of: self.state.searchText) { _, newValue in
+            if self.searchDraft != newValue { self.searchDraft = newValue }
+        }
+    }
+    
+    
+    // MARK: Main Stage Switcher (Gallery · Multi-Column Finder Table · Split Reader)
+    
+    @ViewBuilder
+    private func mainStageContent(
+        tokens: StudioColorTokens,
+        isDark: Bool,
+        highlightTerms: [String]
+    ) -> some View {
+        switch self.state.viewMode {
+            case .gallery:
+                DocumentCenterGalleryView(
+                    state: self.state,
+                    tokens: tokens,
+                    isDark: isDark,
+                    rootCoordinateSpaceName: Self.rootCoordinateSpaceName,
+                    onSelectedCardAnchorChange: { rect in
+                        self.selectedCardAnchorRect = rect
+                    },
+                    onColumnCountEstimateChange: { cols in
+                        self.galleryColumnsEstimate = max(1, cols)
+                    },
+                    onSelectID: { id in
+                        self.isRenaming = false
+                        self.state.selectDocument(id: id)
+                    },
+                    onQuickLookID: { id, rect in
+                        self.state.selectDocument(id: id)
+                        self.quickLook.toggle(id, anchorRect: rect)
+                    },
+                    onOpenID: { id in
+                        if let item = self.state.item(forID: id) {
+                            self.open(item: item)
+                        }
+                    },
+                    onOpenAllInFolder: { folderName in
+                        let docs = self.state.items.filter { $0.effectiveTopic == folderName }
+                        if let onOpenAll = self.onOpenAllDocuments, !docs.isEmpty {
+                            onOpenAll(docs)
+                        } else if let first = docs.first {
+                            self.open(item: first)
+                        }
+                    },
+                    onCreateInFolder: { _ in
+                        self.onCreateNewDocument?()
+                    },
+                    onTogglePinID: { id in
+                        if let item = self.state.item(forID: id) { self.togglePin(item) }
+                    },
+                    onAssignTopicID: { id, topic in
+                        if let item = self.state.item(forID: id) { self.assignTopic(item, topic: topic) }
+                    },
+                    onArchiveOrRestoreID: { id in
+                        self.toggleArchive(forID: id)
+                    },
+                    onRenameID: { id in
+                        if let item = self.state.item(forID: id) { self.beginRename(item) }
+                    },
+                    onTrashID: { id in
+                        if let item = self.state.item(forID: id) { self.trash(item) }
+                    },
+                    onRestoreTrashID: { id in
+                        if let item = self.state.item(forID: id) { self.restoreTrash(item) }
+                    },
+                    onPermanentlyDeleteID: { id in
+                        if let item = self.state.item(forID: id) { self.permanentlyDelete(item) }
+                    },
+                    onEmptyTrash: { self.confirmEmptyTrash() }
+                )
+                
+            case .table:
+                DocumentCenterListPane(
+                    state: self.state,
+                    layoutStyle: .finderColumns,
+                    tokens: tokens,
+                    isDark: isDark,
+                    onSelectID: { id in
+                        self.isRenaming = false
+                        self.state.selectDocument(id: id)
+                    },
+                    onOpenID: { id in
+                        if let item = self.state.item(forID: id) { self.open(item: item) }
+                    },
+                    onQuickLookID: { id in
+                        self.state.selectDocument(id: id)
+                        self.quickLook.toggle(id, anchorRect: nil)
+                    },
+                    onTogglePinID: { id in
+                        if let item = self.state.item(forID: id) { self.togglePin(item) }
+                    },
+                    onAssignTopicID: { id, topic in
+                        if let item = self.state.item(forID: id) { self.assignTopic(item, topic: topic) }
+                    },
+                    onArchiveOrRestoreID: { self.toggleArchive(forID: $0) },
+                    onRenameID: { id in
+                        if let item = self.state.item(forID: id) { self.beginRename(item) }
+                    },
+                    onTrashID: { id in
+                        if let item = self.state.item(forID: id) { self.trash(item) }
+                    },
+                    onRestoreTrashID: { id in
+                        if let item = self.state.item(forID: id) { self.restoreTrash(item) }
+                    },
+                    onPermanentlyDeleteID: { id in
+                        if let item = self.state.item(forID: id) { self.permanentlyDelete(item) }
+                    },
+                    onEmptyTrash: { self.confirmEmptyTrash() }
+                )
+                
+            case .splitReader:
+                let activeItem = self.state.resolvedSelectedItem()
+                let provenanceSources = activeItem.map { self.state.provenanceSources(for: $0) } ?? []
+                HStack(spacing: 0) {
                     DocumentCenterListPane(
                         state: self.state,
+                        layoutStyle: .compactMaster,
                         tokens: tokens,
                         isDark: isDark,
                         onSelectID: { id in
@@ -83,52 +304,34 @@ struct DocumentCenterView: View {
                             self.state.selectDocument(id: id)
                         },
                         onOpenID: { id in
-                            if let item = self.state.item(forID: id) {
-                                self.open(item: item)
-                            }
+                            if let item = self.state.item(forID: id) { self.open(item: item) }
+                        },
+                        onQuickLookID: { id in
+                            self.state.selectDocument(id: id)
+                            self.quickLook.toggle(id, anchorRect: nil)
                         },
                         onTogglePinID: { id in
-                            if let item = self.state.item(forID: id) {
-                                self.togglePin(item)
-                            }
+                            if let item = self.state.item(forID: id) { self.togglePin(item) }
                         },
                         onAssignTopicID: { id, topic in
-                            if let item = self.state.item(forID: id) {
-                                self.assignTopic(item, topic: topic)
-                            }
+                            if let item = self.state.item(forID: id) { self.assignTopic(item, topic: topic) }
                         },
-                        onArchiveOrRestoreID: { id in
-                            if let item = self.state.item(forID: id) {
-                                if item.isArchived {
-                                    self.restoreArchived(item)
-                                } else {
-                                    self.archive(item)
-                                }
-                            }
-                        },
+                        onArchiveOrRestoreID: { self.toggleArchive(forID: $0) },
                         onRenameID: { id in
-                            if let item = self.state.item(forID: id) {
-                                self.beginRename(item)
-                            }
+                            if let item = self.state.item(forID: id) { self.beginRename(item) }
                         },
                         onTrashID: { id in
-                            if let item = self.state.item(forID: id) {
-                                self.trash(item)
-                            }
+                            if let item = self.state.item(forID: id) { self.trash(item) }
                         },
                         onRestoreTrashID: { id in
-                            if let item = self.state.item(forID: id) {
-                                self.restoreTrash(item)
-                            }
+                            if let item = self.state.item(forID: id) { self.restoreTrash(item) }
                         },
                         onPermanentlyDeleteID: { id in
-                            if let item = self.state.item(forID: id) {
-                                self.permanentlyDelete(item)
-                            }
+                            if let item = self.state.item(forID: id) { self.permanentlyDelete(item) }
                         },
                         onEmptyTrash: { self.confirmEmptyTrash() }
                     )
-                    .frame(width: 376)
+                    .frame(width: 304)
                     
                     Rectangle().fill(tokens.hairline).frame(width: 1)
                     
@@ -157,74 +360,11 @@ struct DocumentCenterView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }
-            .background(tokens.canvasTop)
-            
-            if let toastMessage = self.toastMessage {
-                self.toastPill(message: toastMessage, tokens: tokens)
-                    .zIndex(20)
-            }
-        }
-        .sheet(isPresented: self.$isShowingTriageSheet) {
-            if let planBinding = Binding(self.$state.pendingTriagePlan) {
-                DocumentTriageSheet(
-                    plan: planBinding,
-                    tokens: tokens,
-                    onCancel: {
-                        self.triagePolishTask?.cancel()
-                        self.isShowingTriageSheet = false
-                        self.state.pendingTriagePlan = nil
-                    },
-                    onApply: { self.applyPendingTriagePlan() }
-                )
-            }
-        }
-        .sheet(isPresented: self.$isShowingRevisionHistory) {
-            if let activeItem {
-                DocumentRevisionHistorySheet(
-                    currentTitle: activeItem.effectiveTitle,
-                    currentContent: self.state.activeResolvedBody?.content ?? "",
-                    revisions: self.state.activeRevisions,
-                    tokens: tokens,
-                    onRestore: { self.restoreRevisionSnapshot($0) },
-                    onClose: { self.isShowingRevisionHistory = false }
-                )
-            }
-        }
-        .onAppear {
-            self.state.refresh()
-            self.searchDraft = self.state.searchText
-            self.installKeyboardMonitor()
-            self.registerEscPop? { self.handleEscapePop() }
-            if self.state.autoTriggerCompactionToken > 0 {
-                self.state.autoTriggerCompactionToken = 0
-                self.openInstantTriageWorkbench()
-            }
-        }
-        .onDisappear {
-            self.removeKeyboardMonitor()
-            self.searchDebounceTask?.cancel()
-            self.triagePolishTask?.cancel()
-            self.registerEscPop?(nil)
-        }
-        .onChange(of: self.db.documentsRevision) { _, _ in
-            self.state.refresh()
-        }
-        .onChange(of: self.state.autoTriggerCompactionToken) { _, newValue in
-            guard newValue > 0 else { return }
-            self.state.autoTriggerCompactionToken = 0
-            self.openInstantTriageWorkbench()
-        }
-        .onChange(of: self.searchDraft) { _, newValue in
-            self.scheduleSearchUpdate(newValue)
-        }
-        .onChange(of: self.state.searchText) { _, newValue in
-            if self.searchDraft != newValue { self.searchDraft = newValue }
         }
     }
     
     
-    // MARK: Minimal Top Bar
+    // MARK: Unified Single-Row Top Toolbar
     
     private func topBar(tokens: StudioColorTokens) -> some View {
         HStack(spacing: 10) {
@@ -246,15 +386,36 @@ struct DocumentCenterView: View {
                 .pointerStyle(.link)
             }
             
-            Text("文档")
+            Button {
+                withAnimation(CotMotion.resolve(CotMotion.snappy)) {
+                    self.state.isSidebarCollapsed.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(self.state.isSidebarCollapsed ? tokens.primaryInk.opacity(0.55) : tokens.accent)
+                    .frame(width: 28, height: 28)
+                    .background(tokens.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .help(self.state.isSidebarCollapsed ? "展开侧边栏" : "收起侧边栏")
+            
+            Text(self.state.activeSidebarLocation.title)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(tokens.primaryInk)
+                .lineLimit(1)
             
             Text("\(self.state.displayedItems.count)")
                 .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
                 .foregroundStyle(tokens.primaryInk.opacity(0.46))
             
             Spacer(minLength: 8)
+            
+            self.viewModeSwitcher(tokens: tokens)
+            
+            self.quickLookToolbarButton(tokens: tokens)
             
             StarMapSearchField(
                 placeholder: "搜索",
@@ -281,26 +442,81 @@ struct DocumentCenterView: View {
             self.triageButton(tokens: tokens)
             
             if let onCreateNewDocument = self.onCreateNewDocument {
-                Button(action: onCreateNewDocument) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("新建")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(tokens.onAccentInk)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(tokens.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
+                DocumentCenterPrimaryButton(
+                    title: "新建",
+                    symbolName: "plus",
+                    tokens: tokens,
+                    action: onCreateNewDocument
+                )
             }
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
         .background(tokens.canvasTop)
+    }
+    
+    
+    private func viewModeSwitcher(tokens: StudioColorTokens) -> some View {
+        HStack(spacing: 2) {
+            ForEach(DocumentBrowserViewMode.allCases) { mode in
+                let isActive = (self.state.viewMode == mode)
+                Button {
+                    if mode == .splitReader && self.quickLook.isOpen {
+                        self.quickLook.close(animated: false)
+                    }
+                    self.state.viewMode = mode
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mode.symbolName)
+                            .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                        Text(mode.label)
+                            .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isActive ? tokens.primaryInk : tokens.primaryInk.opacity(0.56))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isActive ? tokens.card : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(isActive ? tokens.hairlineStrong : Color.clear, lineWidth: 0.7)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+            }
+        }
+        .padding(2)
+        .background(tokens.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+    
+    
+    private func quickLookToolbarButton(tokens: StudioColorTokens) -> some View {
+        let hasTarget = (self.state.resolvedSelectedItem() != nil)
+        return Button {
+            self.toggleQuickLookForSelection()
+        } label: {
+            Image(systemName: "eye")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(self.quickLook.isOpen ? tokens.accent : tokens.primaryInk.opacity(hasTarget ? 0.72 : 0.30))
+                .frame(width: 28, height: 28)
+                .background(
+                    self.quickLook.isOpen ? tokens.positivePillBg : tokens.inset,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(self.quickLook.isOpen ? tokens.hairlineStrong : tokens.hairline, lineWidth: 0.75)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasTarget)
+        .pointerStyle(hasTarget ? .link : .default)
+        .help("快速预览")
     }
     
     
@@ -315,7 +531,7 @@ struct DocumentCenterView: View {
                 Text(candidateCount > 0 ? "整理 · \(candidateCount)" : "整理")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
             }
-            .foregroundStyle(candidateCount > 0 ? tokens.accentText : tokens.primaryInk.opacity(0.70))
+            .foregroundStyle(candidateCount > 0 ? tokens.accentText : tokens.primaryInk.opacity(0.72))
             .padding(.horizontal, 10)
             .frame(height: 28)
             .background(
@@ -330,6 +546,173 @@ struct DocumentCenterView: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
+    }
+    
+    
+    // MARK: Spacebar Quick Look Overlay (Origin-Anchored Paper Sheet Preview)
+    
+    private func quickLookOverlay(
+        for item: DocumentCenterState.ManagedDocumentItem,
+        tokens: StudioColorTokens,
+        highlightTerms: [String]
+    ) -> some View {
+        let list = self.state.displayedItems
+        let idx = list.firstIndex(where: { $0.id == item.id }) ?? 0
+        let canPrev = idx > 0
+        let canNext = (idx + 1) < list.count
+        let indexText = list.isEmpty ? nil : "\(idx + 1)/\(list.count)"
+        let originPart = item.isDiskFile ? item.abbreviatedParentPath : "随手草稿"
+        let subtitle = [originPart, item.disambiguationTag, item.compactCharCount, item.relativeTimeText]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        let bodyText: String = {
+            if self.state.activeResolvedBody?.docID == item.id,
+               let resolved = self.state.activeResolvedBody?.content
+            {
+                return resolved
+            }
+            return self.db.fetchDocumentBodyOnly(id: item.dbRecordID ?? item.id, filePath: item.filePath) ?? ""
+        }()
+        let provenanceSources = self.state.provenanceSources(for: item)
+        
+        return StarMapQuickLookOverlay(
+            isPresented: self.quickLook.isVisible,
+            title: item.effectiveTitle,
+            subtitle: subtitle,
+            indexText: indexText,
+            anchorRect: self.state.viewMode == .gallery ? (self.quickLook.anchorRect ?? self.selectedCardAnchorRect) : nil,
+            isExpanded: self.quickLook.isExpanded,
+            canStepPrevious: canPrev,
+            canStepNext: canNext,
+            onToggleExpand: { self.quickLook.isExpanded.toggle() },
+            onPrevious: {
+                guard canPrev else { return }
+                let target = list[idx - 1]
+                self.state.selectDocument(id: target.id)
+                self.quickLook.step(to: target.id, anchorRect: nil)
+            },
+            onNext: {
+                guard canNext else { return }
+                let target = list[idx + 1]
+                self.state.selectDocument(id: target.id)
+                self.quickLook.step(to: target.id, anchorRect: nil)
+            },
+            onClose: {
+                self.quickLook.close(animated: true)
+            },
+            headerActions: {
+                HStack(spacing: 6) {
+                    if !item.isTrashed && !item.isArchived {
+                        DocumentCenterSecondaryButton(
+                            title: item.isPinned ? "取消置顶" : "置顶",
+                            symbolName: item.isPinned ? "pin.slash" : "pin",
+                            tokens: tokens
+                        ) {
+                            self.togglePin(item)
+                        }
+                    }
+                    if !item.isTrashed {
+                        DocumentCenterPrimaryButton(title: "打开", tokens: tokens) {
+                            self.quickLook.close(animated: false)
+                            self.open(item: item)
+                        }
+                    }
+                }
+            },
+            bodyContent: {
+                VStack(spacing: 0) {
+                    if !provenanceSources.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                Text("引用原稿 \(provenanceSources.count)")
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(tokens.primaryInk.opacity(0.56))
+                                ForEach(provenanceSources) { src in
+                                    Button {
+                                        self.navigateToDocument(rawID: src.id)
+                                        if let nextID = self.state.selectedID {
+                                            self.quickLook.step(to: nextID, anchorRect: nil)
+                                        }
+                                    } label: {
+                                        Text(src.disambiguatedDisplayTitle)
+                                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(tokens.primaryInk.opacity(0.82))
+                                            .padding(.horizontal, 9)
+                                            .frame(height: 22)
+                                            .background(tokens.inset, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(tokens.hairline, lineWidth: 0.7))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .pointerStyle(.link)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 7)
+                        }
+                        .background(tokens.canvasTop)
+                        Rectangle().fill(tokens.hairline).frame(height: 1)
+                    }
+                    
+                    DocumentPaperSheetStageView(
+                        text: bodyText,
+                        syntax: item.syntax,
+                        highlightTerms: highlightTerms,
+                        tokens: tokens,
+                        onActivateTransclusionDocID: { rawID in
+                            self.navigateToDocument(rawID: rawID)
+                            if let nextID = self.state.selectedID {
+                                self.quickLook.step(to: nextID, anchorRect: nil)
+                            }
+                        }
+                    )
+                }
+            }
+        )
+    }
+    
+    
+    private func modalRenameSheet(tokens: StudioColorTokens) -> some View {
+        let targetItem = self.renameTargetID.flatMap { self.state.item(forID: $0) }
+            ?? self.state.resolvedSelectedItem()
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("重命名文档")
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(tokens.primaryInk)
+            
+            TextField("标题", text: self.$renameDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13.5, weight: .medium))
+                .focused(self.$isRenameFieldFocused)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(tokens.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(tokens.hairlineStrong, lineWidth: 0.75)
+                )
+                .onSubmit {
+                    if let targetItem { self.commitRename(for: targetItem) }
+                    self.isShowingModalRename = false
+                }
+            
+            HStack {
+                Spacer()
+                DocumentCenterSecondaryButton(title: "取消", tokens: tokens) {
+                    self.isShowingModalRename = false
+                }
+                DocumentCenterPrimaryButton(title: "保存", tokens: tokens) {
+                    if let targetItem { self.commitRename(for: targetItem) }
+                    self.isShowingModalRename = false
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 360)
+        .background(tokens.canvasTop)
+        .onAppear {
+            DispatchQueue.main.async { self.isRenameFieldFocused = true }
+        }
     }
     
     
@@ -387,7 +770,7 @@ struct DocumentCenterView: View {
         self.triagePolishTask?.cancel()
         var plan = self.state.buildInstantTriagePlan()
         guard !plan.isEmpty else {
-            self.showToast("当前文档标题与主题簇已整齐")
+            self.showToast("当前文档标题与文件夹已整齐")
             return
         }
         
@@ -436,6 +819,24 @@ struct DocumentCenterView: View {
     
     // MARK: Document Actions
     
+    private func toggleQuickLookForSelection() {
+        guard let active = self.state.resolvedSelectedItem() else { return }
+        self.state.selectDocument(id: active.id)
+        let anchor = (self.state.viewMode == .gallery) ? self.selectedCardAnchorRect : nil
+        self.quickLook.toggle(active.id, anchorRect: anchor)
+    }
+    
+    
+    private func toggleArchive(forID id: String) {
+        guard let item = self.state.item(forID: id) else { return }
+        if item.isArchived {
+            self.restoreArchived(item)
+        } else {
+            self.archive(item)
+        }
+    }
+    
+    
     private func togglePin(_ item: DocumentCenterState.ManagedDocumentItem) {
         let nextPinned = !item.isPinned
         let bodyText = self.state.activeResolvedBody?.docID == item.id
@@ -461,7 +862,7 @@ struct DocumentCenterView: View {
             topic: topic
         )
         self.state.refresh()
-        self.showToast(topic.isEmpty ? "已清除主题" : "已归入「\(topic)」")
+        self.showToast(topic.isEmpty ? "已移出文件夹" : "已移入「\(topic)」")
     }
     
     
@@ -492,6 +893,9 @@ struct DocumentCenterView: View {
     
     
     private func trash(_ item: DocumentCenterState.ManagedDocumentItem) {
+        if self.quickLook.activeID == item.id {
+            self.quickLook.close(animated: false)
+        }
         if let onDeleteDocument = self.onDeleteDocument, !item.isArchived {
             onDeleteDocument(item)
         } else {
@@ -539,9 +943,14 @@ struct DocumentCenterView: View {
     
     private func beginRename(_ item: DocumentCenterState.ManagedDocumentItem) {
         self.state.selectDocument(id: item.id)
+        self.renameTargetID = item.id
         self.renameDraft = item.title
-        self.isRenaming = true
-        DispatchQueue.main.async { self.isRenameFieldFocused = true }
+        if self.state.viewMode == .splitReader {
+            self.isRenaming = true
+            DispatchQueue.main.async { self.isRenameFieldFocused = true }
+        } else {
+            self.isShowingModalRename = true
+        }
     }
     
     
@@ -582,6 +991,9 @@ struct DocumentCenterView: View {
     
     
     private func open(item: DocumentCenterState.ManagedDocumentItem) {
+        if self.quickLook.isOpen {
+            self.quickLook.close(animated: false)
+        }
         let liveDoc = self.state.liveDocument(for: item.id)
         if let onOpenDocument = self.onOpenDocument {
             onOpenDocument(liveDoc, item.storedRecord)
@@ -636,7 +1048,7 @@ struct DocumentCenterView: View {
     }
     
     
-    // MARK: Search, Escape & Keyboard Navigation
+    // MARK: Search, Escape, Spacebar Quick Look & Arrow Navigation
     
     private func scheduleSearchUpdate(_ newValue: String) {
         self.searchDebounceTask?.cancel()
@@ -661,6 +1073,14 @@ struct DocumentCenterView: View {
     
     
     private func handleEscapePop() -> Bool {
+        if self.quickLook.isOpen {
+            self.quickLook.close(animated: true)
+            return true
+        }
+        if self.isShowingModalRename {
+            self.isShowingModalRename = false
+            return true
+        }
         if self.isShowingTriageSheet {
             self.isShowingTriageSheet = false
             return true
@@ -678,6 +1098,10 @@ struct DocumentCenterView: View {
             self.state.searchText = ""
             return true
         }
+        if case .topicFolder = self.state.activeSidebarLocation {
+            self.state.selectSidebarLocation(.all)
+            return true
+        }
         return false
     }
     
@@ -690,19 +1114,48 @@ struct DocumentCenterView: View {
                 self.isSearchFocused = true
                 return nil
             }
+            if self.isShowingTriageSheet || self.isShowingRevisionHistory || self.isShowingModalRename {
+                return event
+            }
             if let tv = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView, tv.isEditable {
                 return event
             }
+            
+            if event.keyCode == 53, self.quickLook.isOpen {
+                self.quickLook.close(animated: true)
+                return nil
+            }
+            
             let navList = self.state.displayedItems
             guard !navList.isEmpty else { return event }
+            
             switch event.keyCode {
-                case 126:
-                    self.stepSelection(by: -1, in: navList)
+                case 49: // Spacebar -> Origin-anchored Quick Look
+                    self.toggleQuickLookForSelection()
                     return nil
-                case 125:
-                    self.stepSelection(by: 1, in: navList)
+                case 123: // Left arrow
+                    if self.state.viewMode == .gallery || self.quickLook.isOpen {
+                        self.stepSelection(by: -1, in: navList)
+                        return nil
+                    }
+                case 124: // Right arrow
+                    if self.state.viewMode == .gallery || self.quickLook.isOpen {
+                        self.stepSelection(by: 1, in: navList)
+                        return nil
+                    }
+                case 126: // Up arrow
+                    let step = (self.state.viewMode == .gallery && !self.quickLook.isOpen)
+                        ? -self.galleryColumnsEstimate
+                        : -1
+                    self.stepSelection(by: step, in: navList)
                     return nil
-                case 36:
+                case 125: // Down arrow
+                    let step = (self.state.viewMode == .gallery && !self.quickLook.isOpen)
+                        ? self.galleryColumnsEstimate
+                        : 1
+                    self.stepSelection(by: step, in: navList)
+                    return nil
+                case 36, 76: // Return / Enter
                     if let active = self.state.resolvedSelectedItem(), !active.isTrashed {
                         self.open(item: active)
                         return nil
@@ -725,13 +1178,18 @@ struct DocumentCenterView: View {
     
     private func stepSelection(by delta: Int, in list: [DocumentCenterState.ManagedDocumentItem]) {
         guard !list.isEmpty else { return }
+        let nextID: String
         if let currentID = self.state.selectedID,
            let idx = list.firstIndex(where: { $0.id == currentID })
         {
             let next = min(list.count - 1, max(0, idx + delta))
-            self.state.selectDocument(id: list[next].id)
+            nextID = list[next].id
         } else {
-            self.state.selectDocument(id: list[0].id)
+            nextID = list[0].id
+        }
+        self.state.selectDocument(id: nextID)
+        if self.quickLook.isOpen {
+            self.quickLook.step(to: nextID, anchorRect: nil)
         }
     }
     

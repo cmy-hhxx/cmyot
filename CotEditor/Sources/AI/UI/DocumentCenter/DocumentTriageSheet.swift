@@ -293,8 +293,8 @@ struct DocumentTriageSheet: View {
                     .foregroundStyle(self.tokens.primaryInk.opacity(0.55))
                 
                 ForEach(sources) { src in
-                    Text(src.effectiveTitle)
-                        .font(.system(size: 11, weight: .medium))
+                    Text("\(src.effectiveTitle) · \(DocumentCenterState.compactChars(src.charCount))")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(self.tokens.primaryInk.opacity(0.78))
                         .padding(.horizontal, 8)
                         .frame(height: 22)
@@ -328,29 +328,30 @@ struct DocumentTriageSheet: View {
     
     private var footer: some View {
         HStack(spacing: 10) {
-            Button("全选") {
+            DocumentCenterSecondaryButton(title: "全选", tokens: self.tokens) {
                 for idx in self.plan.proposals.indices {
                     self.plan.proposals[idx].isIncluded = true
                 }
             }
-            .controlSize(.small)
             
-            Button("全不选") {
+            DocumentCenterSecondaryButton(title: "全不选", tokens: self.tokens) {
                 for idx in self.plan.proposals.indices {
                     self.plan.proposals[idx].isIncluded = false
                 }
             }
-            .controlSize(.small)
             
             Spacer()
             
-            Button("取消", action: self.onCancel)
+            DocumentCenterSecondaryButton(title: "取消", tokens: self.tokens, action: self.onCancel)
                 .keyboardShortcut(.cancelAction)
             
-            Button("应用所选（\(self.plan.includedCount)）", action: self.onApply)
-                .buttonStyle(.borderedProminent)
-                .disabled(self.plan.includedCount == 0)
-                .keyboardShortcut(.defaultAction)
+            DocumentCenterPrimaryButton(
+                title: "应用所选（\(self.plan.includedCount)）",
+                tokens: self.tokens,
+                isDisabled: self.plan.includedCount == 0,
+                action: self.onApply
+            )
+            .keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 18)
         .frame(height: 50)

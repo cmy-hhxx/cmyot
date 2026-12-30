@@ -112,6 +112,84 @@ nonisolated struct IncrementalDocumentMeta: Equatable, Sendable {
 }
 
 
+// MARK: - Browser View Modes & Source-List Sidebar Locations
+
+nonisolated enum DocumentBrowserViewMode: String, CaseIterable, Identifiable, Sendable {
+    case gallery = "gallery"
+    case table = "table"
+    case splitReader = "reader"
+    
+    var id: String { self.rawValue }
+    
+    var label: String {
+        switch self {
+            case .gallery: "画廊"
+            case .table: "列表"
+            case .splitReader: "分栏"
+        }
+    }
+    
+    var symbolName: String {
+        switch self {
+            case .gallery: "square.grid.2x2"
+            case .table: "list.bullet"
+            case .splitReader: "sidebar.right"
+        }
+    }
+}
+
+
+nonisolated enum DocumentSidebarLocation: Hashable, Sendable {
+    case all
+    case openNow
+    case pinned
+    case diskFiles
+    case scratchpads
+    case archived
+    case trash
+    case topicFolder(String)
+    
+    var title: String {
+        switch self {
+            case .all: "全部文档"
+            case .openNow: "打开中"
+            case .pinned: "置顶"
+            case .diskFiles: "磁盘文件"
+            case .scratchpads: "随手草稿"
+            case .archived: "归档"
+            case .trash: "废纸篓"
+            case .topicFolder(let topic):
+                topic == "__unclustered__" ? "未归簇" : topic
+        }
+    }
+    
+    func symbolName(isSelected: Bool) -> String {
+        switch self {
+            case .all:
+                isSelected ? "doc.on.doc.fill" : "doc.on.doc"
+            case .openNow:
+                "macwindow"
+            case .pinned:
+                isSelected ? "pin.fill" : "pin"
+            case .diskFiles:
+                isSelected ? "doc.text.fill" : "doc.text"
+            case .scratchpads:
+                "note.text"
+            case .archived:
+                isSelected ? "archivebox.fill" : "archivebox"
+            case .trash:
+                isSelected ? "trash.fill" : "trash"
+            case .topicFolder(let topic):
+                if topic == "__unclustered__" {
+                    isSelected ? "tray.fill" : "tray"
+                } else {
+                    isSelected ? "folder.fill" : "folder"
+                }
+        }
+    }
+}
+
+
 // MARK: - Orthogonal Faceted Classification
 
 nonisolated enum DocumentOriginFacet: String, CaseIterable, Identifiable, Sendable {

@@ -1663,10 +1663,52 @@ nonisolated enum DocumentCenterAgentOrganizer {
         var digestSummary: String = ""
         var provenanceRefs: [DocumentProvenanceRef] = []
         var compactedIntoID: String? = nil
+        var disambiguationTag: String? = nil
         
         var isDiskFile: Bool {
             guard let path = self.filePath else { return false }
             return !path.isEmpty
+        }
+        
+        var parentFolderName: String {
+            guard let path = self.filePath, !path.isEmpty else { return "" }
+            let parent = URL(filePath: path).deletingLastPathComponent().lastPathComponent
+            return parent.isEmpty ? "本地磁盘" : parent
+        }
+        
+        var abbreviatedParentPath: String {
+            guard let path = self.filePath, !path.isEmpty else { return "" }
+            let parent = URL(filePath: path).deletingLastPathComponent().path(percentEncoded: false)
+            return (parent as NSString).abbreviatingWithTildeInPath
+        }
+        
+        var fileExtensionBadge: String? {
+            if let path = self.filePath, !path.isEmpty {
+                let ext = URL(filePath: path).pathExtension.uppercased()
+                if !ext.isEmpty {
+                    return String(ext.prefix(5))
+                }
+            }
+            let syn = self.syntax.lowercased()
+            switch syn {
+                case "markdown": return self.isDiskFile ? "MD" : nil
+                case "swift": return "SWIFT"
+                case "python": return "PY"
+                case "json": return "JSON"
+                case "yaml": return "YAML"
+                case "sql": return "SQL"
+                case "shell script", "bash": return "SH"
+                case "typescript": return "TS"
+                case "javascript": return "JS"
+                default: return self.isDiskFile ? "TXT" : nil
+            }
+        }
+        
+        var disambiguatedDisplayTitle: String {
+            guard let tag = self.disambiguationTag, !tag.isEmpty else {
+                return self.effectiveTitle
+            }
+            return "\(self.effectiveTitle) · \(tag)"
         }
         
         var effectiveTopic: String {
@@ -1685,7 +1727,8 @@ nonisolated enum DocumentCenterAgentOrganizer {
         
         var focusSnippet: String {
             let trimmed = self.digestSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? self.excerpt : trimmed
+            let raw = trimmed.isEmpty ? self.excerpt : trimmed
+            return DocumentCenterState.stripRedundantLeadingTitle(from: raw, title: self.effectiveTitle)
         }
         
         /// Lazily fetches the single stored record on demand when opening a virtual note in the editor.
@@ -1697,6 +1740,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
             lhs.id == rhs.id
                 && lhs.title == rhs.title
                 && lhs.effectiveTitle == rhs.effectiveTitle
+                && lhs.disambiguationTag == rhs.disambiguationTag
                 && lhs.isOpenNow == rhs.isOpenNow
                 && lhs.isDirty == rhs.isDirty
                 && lhs.isPinned == rhs.isPinned
@@ -1732,6 +1776,25 @@ nonisolated enum DocumentCenterAgentOrganizer {
     var collapsedClusterIDs: Set<String> = []
     var defaultCollapseAll: Bool = true
     
+    private static let viewModeDefaultsKey = "CotDocumentCenterBrowserViewMode"
+    
+    var viewMode: DocumentBrowserViewMode = {
+        if let raw = UserDefaults.standard.string(forKey: "CotDocumentCenterBrowserViewMode"),
+           let saved = DocumentBrowserViewMode(rawValue: raw)
+        {
+            return saved
+        }
+        return .gallery
+    }() {
+        didSet {
+            if oldValue != self.viewMode {
+                UserDefaults.standard.set(self.viewMode.rawValue, forKey: Self.viewModeDefaultsKey)
+            }
+        }
+    }
+    
+    var isSidebarCollapsed: Bool = false
+    
     // Orthogonal Facets
     var statusFacet: DocumentStatusFacet = .active {
         didSet {
@@ -1757,9 +1820,35 @@ nonisolated enum DocumentCenterAgentOrganizer {
         }
     }
     var topicFacetOptions: [TopicFacetOption] = []
+    var sidebarTopicFolders: [TopicFacetOption] = []
+    var sidebarUnclusteredCount: Int = 0
+    var diskFileCount: Int = 0
+    var scratchpadCount: Int = 0
     var unclusteredCount: Int = 0
     var pinnedCount: Int = 0
     var pendingTriageCandidateCount: Int = 0
+    
+    var activeSidebarLocation: DocumentSidebarLocation {
+        switch self.statusFacet {
+            case .trash:
+                return .trash
+            case .archived:
+                return .archived
+            case .openNow:
+                return .openNow
+            case .pinned:
+                return .pinned
+            case .active:
+                if let topic = self.selectedTopicFacet {
+                    return .topicFolder(topic)
+                }
+                switch self.originFacet {
+                    case .diskFiles: return .diskFiles
+                    case .scratchpads: return .scratchpads
+                    case .all: return .all
+                }
+        }
+    }
     
     var timeHorizon: TimeHorizon = .all {
         didSet {
@@ -1800,22 +1889,34 @@ nonisolated enum DocumentCenterAgentOrganizer {
             self.isSyncingFilter = true
             switch self.sidebarFilter {
                 case .all:
+                    self.usesStrictExplicitGroupFilter = false
                     self.statusFacet = .active
+                    self.originFacet = .all
                     self.selectedTopicFacet = nil
                 case .archived:
+                    self.usesStrictExplicitGroupFilter = false
                     self.statusFacet = .archived
+                    self.originFacet = .all
                     self.selectedTopicFacet = nil
                 case .openNow:
+                    self.usesStrictExplicitGroupFilter = false
                     self.statusFacet = .openNow
+                    self.originFacet = .all
                     self.selectedTopicFacet = nil
                 case .group(let name):
+                    self.usesStrictExplicitGroupFilter = true
                     self.statusFacet = .active
+                    self.originFacet = .all
                     self.selectedTopicFacet = name
                 case .ungrouped:
+                    self.usesStrictExplicitGroupFilter = true
                     self.statusFacet = .active
+                    self.originFacet = .all
                     self.selectedTopicFacet = Self.unclusteredTopicKey
                 case .trash:
+                    self.usesStrictExplicitGroupFilter = false
                     self.statusFacet = .trash
+                    self.originFacet = .all
                     self.selectedTopicFacet = nil
             }
             let isTrash = (self.sidebarFilter == .trash)
@@ -1999,6 +2100,63 @@ nonisolated enum DocumentCenterAgentOrganizer {
         }
     }
     
+    func selectSidebarLocation(_ location: DocumentSidebarLocation) {
+        self.usesStrictExplicitGroupFilter = false
+        self.isSyncingFilter = true
+        switch location {
+            case .all:
+                self.statusFacet = .active
+                self.originFacet = .all
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .all
+                self.showingTrash = false
+            case .openNow:
+                self.statusFacet = .openNow
+                self.originFacet = .all
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .openNow
+                self.showingTrash = false
+            case .pinned:
+                self.statusFacet = .pinned
+                self.originFacet = .all
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .all
+                self.showingTrash = false
+            case .diskFiles:
+                self.statusFacet = .active
+                self.originFacet = .diskFiles
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .all
+                self.showingTrash = false
+            case .scratchpads:
+                self.statusFacet = .active
+                self.originFacet = .scratchpads
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .all
+                self.showingTrash = false
+            case .archived:
+                self.statusFacet = .archived
+                self.originFacet = .all
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .archived
+                self.showingTrash = false
+            case .trash:
+                self.statusFacet = .trash
+                self.originFacet = .all
+                self.selectedTopicFacet = nil
+                self.sidebarFilter = .trash
+                self.showingTrash = true
+            case .topicFolder(let topic):
+                self.statusFacet = .active
+                self.originFacet = .all
+                self.selectedTopicFacet = topic
+                self.sidebarFilter = (topic == Self.unclusteredTopicKey) ? .ungrouped : .group(topic)
+                self.showingTrash = false
+        }
+        self.isSyncingFilter = false
+        self.recomputeDisplayedItems()
+    }
+    
     private func syncLegacySidebarFilterFromFacets() {
         guard !self.isSyncingFilter else { return }
         self.isSyncingFilter = true
@@ -2117,14 +2275,29 @@ nonisolated enum DocumentCenterAgentOrganizer {
                 return item
             }
         
+        var disambiguatedActive = activeItems
+        var disambiguatedArchived = mappedArchived
+        Self.assignSiblingDisambiguationTags(
+            activeItems: &disambiguatedActive,
+            archivedItems: &disambiguatedArchived,
+            now: now
+        )
+        for item in disambiguatedActive {
+            lookupByID[item.id] = item
+        }
+        for item in disambiguatedArchived {
+            lookupByID[item.id] = item
+        }
+        self.updateSidebarLocationCounts(from: disambiguatedActive)
+        
         self.liveDocsByID = liveByKey
         self.projectionsByRecordID = projByRecordID
         self.projectionsByCanonicalID = projByCanonID
         self.allItemsByID = lookupByID
-        self.items = activeItems
-        self.canonicalItems = activeItems.filter(\.isCanonical).sorted { $0.updatedAt > $1.updatedAt }
-        self.inboxItems = activeItems.filter { !$0.isCanonical }.sorted { $0.updatedAt > $1.updatedAt }
-        self.archivedItems = mappedArchived
+        self.items = disambiguatedActive
+        self.canonicalItems = disambiguatedActive.filter(\.isCanonical).sorted { $0.updatedAt > $1.updatedAt }
+        self.inboxItems = disambiguatedActive.filter { !$0.isCanonical }.sorted { $0.updatedAt > $1.updatedAt }
+        self.archivedItems = disambiguatedArchived
         self.trashedItems = mappedTrash
         self.openCount = openTotal
         self.pinnedCount = pinnedTotal
@@ -2140,6 +2313,33 @@ nonisolated enum DocumentCenterAgentOrganizer {
             self.recomputeDisplayedItems()
         }
         self.loadSelectedDocumentBodyIfNeeded()
+    }
+    
+    
+    private func updateSidebarLocationCounts(from activeItems: [ManagedDocumentItem]) {
+        var folderCounts: [String: Int] = [:]
+        var rootUnclustered = 0
+        var diskTotal = 0
+        var scratchTotal = 0
+        for item in activeItems {
+            if item.isDiskFile { diskTotal += 1 } else { scratchTotal += 1 }
+            let topic = item.effectiveTopic
+            if topic.isEmpty {
+                rootUnclustered += 1
+            } else {
+                folderCounts[topic, default: 0] += 1
+            }
+        }
+        self.sidebarTopicFolders = folderCounts
+            .filter { $0.value > 0 }
+            .map { TopicFacetOption(name: $0.key, count: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.name < rhs.name
+            }
+        self.sidebarUnclusteredCount = rootUnclustered
+        self.diskFileCount = diskTotal
+        self.scratchpadCount = scratchTotal
     }
     
     
@@ -2717,11 +2917,13 @@ nonisolated enum DocumentCenterAgentOrganizer {
                 return lhs.name < rhs.name
             }
         
-        // 4. Apply Topic Facet (respecting legacy `sidebarFilter = .group / .ungrouped` exact `groupName` expectations)
-        let strictExplicitGroup: Bool = switch self.sidebarFilter {
-            case .group, .ungrouped: true
-            default: false
-        }
+        // 4. Apply Topic Facet (respecting explicit programmatic `sidebarFilter = .group / .ungrouped` exact `groupName` expectations)
+        let strictExplicitGroup = self.usesStrictExplicitGroupFilter && ({
+            switch self.sidebarFilter {
+                case .group, .ungrouped: true
+                default: false
+            }
+        }())
         let topicFiltered: [ManagedDocumentItem] = if let activeTopic = self.selectedTopicFacet, self.statusFacet != .trash {
             originFiltered.filter { item in
                 if activeTopic == Self.unclusteredTopicKey {
@@ -2802,18 +3004,17 @@ nonisolated enum DocumentCenterAgentOrganizer {
         searchHit: DocumentFTSSearchHit?
     ) -> VirtualizedDocumentRowModel {
         let originBadge: String = {
-            if let path = item.filePath, !path.isEmpty {
-                let parent = URL(filePath: path).deletingLastPathComponent().path(percentEncoded: false)
-                return (parent as NSString).abbreviatingWithTildeInPath
+            if item.isDiskFile {
+                return item.abbreviatedParentPath
             }
             if let placeholder = item.promotedFromPlaceholderTitle {
-                return "草稿(\(placeholder))"
+                return placeholder
             }
-            return "草稿"
+            return ""
         }()
         
         let snippetText: String = if let hitSnippet = searchHit?.snippet, !hitSnippet.isEmpty {
-            hitSnippet
+            Self.stripRedundantLeadingTitle(from: hitSnippet, title: item.effectiveTitle)
         } else {
             item.focusSnippet
         }
@@ -2827,6 +3028,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
         return VirtualizedDocumentRowModel(
             id: item.id,
             primaryTitle: item.effectiveTitle,
+            disambiguationTag: item.disambiguationTag,
             originBadge: originBadge,
             secondaryLine: snippetText,
             topicTag: item.isArchived ? "归档" : item.effectiveTopic,
@@ -2936,6 +3138,185 @@ nonisolated enum DocumentCenterAgentOrganizer {
         guard joined.count > maxLength else { return joined }
         let cutoff = joined.index(joined.startIndex, offsetBy: max(1, maxLength - 1))
         return String(joined[..<cutoff]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+    
+    
+    /// Extracts a clean body preview strictly from lines **after** any promoted title heading/sentence,
+    /// eliminating duplicated title-as-excerpt rows.
+    nonisolated static func bodyExcerptSkippingTitle(
+        from content: String,
+        skippedTitle: String,
+        maxLength: Int = 112
+    ) -> String {
+        guard maxLength > 0, !content.isEmpty else { return "" }
+        let normalizedSkip = Self.normalizeTitleComparisonKey(skippedTitle)
+        var didCheckLeadLine = false
+        var remainingLines: [String] = []
+        
+        for rawLine in content.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !didCheckLeadLine {
+                if trimmed.isEmpty || trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                    continue
+                }
+                let ruleChars = CharacterSet(charactersIn: "-*_=")
+                if trimmed.count >= 3 && trimmed.unicodeScalars.allSatisfy({ ruleChars.contains($0) || $0 == " " }) {
+                    continue
+                }
+                didCheckLeadLine = true
+                let strippedLead = Self.stripRedundantLeadingTitle(from: trimmed, title: skippedTitle)
+                let normalizedLine = Self.normalizeTitleComparisonKey(trimmed)
+                if !normalizedSkip.isEmpty,
+                   (normalizedLine == normalizedSkip || normalizedLine.hasPrefix(normalizedSkip))
+                {
+                    if !strippedLead.isEmpty {
+                        remainingLines.append(strippedLead)
+                    }
+                    continue
+                }
+            }
+            remainingLines.append(rawLine)
+        }
+        
+        let rawExcerpt = Self.cleanExcerpt(from: remainingLines.joined(separator: "\n"), maxLength: maxLength)
+        return Self.stripRedundantLeadingTitle(from: rawExcerpt, title: skippedTitle)
+    }
+    
+    
+    /// Removes any leading echo of `title` from an existing stored `excerpt` or `digestSummary`.
+    nonisolated static func stripRedundantLeadingTitle(from snippet: String, title: String) -> String {
+        var work = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !work.isEmpty else { return "" }
+        while let first = work.first, first == "#" || first == ">" {
+            work.removeFirst()
+            work = work.trimmingCharacters(in: .whitespaces)
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanTitle.count >= 2 else { return work }
+        
+        let trimPunct = CharacterSet(charactersIn: " \t\n。，、；：:;,.!！？?—–-·|/\"'“”()（）[]【】")
+        if work == cleanTitle {
+            return ""
+        }
+        if work.hasPrefix(cleanTitle) {
+            let tail = String(work.dropFirst(cleanTitle.count)).trimmingCharacters(in: trimPunct)
+            if tail == "…" || tail == "..." {
+                return ""
+            }
+            return tail
+        }
+        let normTitle = Self.normalizeTitleComparisonKey(cleanTitle)
+        let normWork = Self.normalizeTitleComparisonKey(work)
+        if !normTitle.isEmpty, normWork == normTitle {
+            return ""
+        }
+        return work
+    }
+    
+    
+    private nonisolated static func normalizeTitleComparisonKey(_ text: String) -> String {
+        let ignored = CharacterSet.whitespacesAndNewlines
+            .union(CharacterSet(charactersIn: "#>*`-—–_·:：;；,，.。!！?？/\\\"'“”()（）[]【】"))
+        return text.unicodeScalars
+            .filter { !ignored.contains($0) }
+            .map(String.init)
+            .joined()
+            .lowercased()
+    }
+    
+    
+    private static let siblingSameDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    
+    private static let siblingMonthDayTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+    
+    /// Assigns compact disambiguating cues whenever 2+ documents share the exact same `effectiveTitle`
+    /// so sibling drafts and provenance chips never look like indistinguishable clones.
+    private static func assignSiblingDisambiguationTags(
+        activeItems: inout [ManagedDocumentItem],
+        archivedItems: inout [ManagedDocumentItem],
+        now: Date
+    ) {
+        struct Ref {
+            let isArchived: Bool
+            let index: Int
+            let updatedAt: Date
+            let isDiskFile: Bool
+            let parentFolder: String
+            let isPinned: Bool
+        }
+        
+        var groups: [String: [Ref]] = [:]
+        for (idx, item) in activeItems.enumerated() {
+            let key = item.effectiveTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            groups[key, default: []].append(Ref(
+                isArchived: false,
+                index: idx,
+                updatedAt: item.updatedAt,
+                isDiskFile: item.isDiskFile,
+                parentFolder: item.parentFolderName,
+                isPinned: item.isPinned
+            ))
+        }
+        for (idx, item) in archivedItems.enumerated() {
+            let key = item.effectiveTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            groups[key, default: []].append(Ref(
+                isArchived: true,
+                index: idx,
+                updatedAt: item.updatedAt,
+                isDiskFile: item.isDiskFile,
+                parentFolder: item.parentFolderName,
+                isPinned: item.isPinned
+            ))
+        }
+        
+        let cal = Calendar.current
+        for (_, members) in groups where members.count > 1 {
+            let sorted = members.sorted { $0.updatedAt > $1.updatedAt }
+            var stampCounts: [String: Int] = [:]
+            var baseStamps: [String] = []
+            for m in sorted {
+                let timeStamp = cal.isDate(m.updatedAt, inSameDayAs: now)
+                    ? Self.siblingSameDayFormatter.string(from: m.updatedAt)
+                    : Self.siblingMonthDayTimeFormatter.string(from: m.updatedAt)
+                let base: String = if m.isDiskFile, !m.parentFolder.isEmpty {
+                    m.parentFolder
+                } else if m.isPinned && !m.isArchived {
+                    "置顶 \(timeStamp)"
+                } else if m.isArchived {
+                    "归档 \(timeStamp)"
+                } else {
+                    timeStamp
+                }
+                baseStamps.append(base)
+                stampCounts[base, default: 0] += 1
+            }
+            
+            var seenPerStamp: [String: Int] = [:]
+            for (rank, m) in sorted.enumerated() {
+                let base = baseStamps[rank]
+                let tag: String
+                if (stampCounts[base] ?? 0) > 1 {
+                    let seq = (seenPerStamp[base] ?? 0) + 1
+                    seenPerStamp[base] = seq
+                    tag = "\(base) #\(seq)"
+                } else {
+                    tag = base
+                }
+                if m.isArchived {
+                    archivedItems[m.index].disambiguationTag = tag
+                } else {
+                    activeItems[m.index].disambiguationTag = tag
+                }
+            }
+        }
     }
     
     

@@ -70,7 +70,6 @@ nonisolated enum IncrementalTopicClusterer {
     ) -> IncrementalDocumentMeta {
         let hasDiskPath = (filePath != nil && filePath?.isEmpty == false)
         let charCount = content.count
-        let excerpt = DocumentCenterState.cleanExcerpt(from: content, maxLength: 108)
         let fingerprint = StoredDocumentRecord.computeContentFingerprint(title: title, content: content)
         
         let isPlaceholderTitle = DocumentCenterAgentOrganizer.isGenericUntitled(title, hasFilePath: hasDiskPath)
@@ -88,6 +87,15 @@ nonisolated enum IncrementalTopicClusterer {
             }
             return trimmedRaw
         }()
+        
+        let effectiveShownTitle = (!hasDiskPath && !resolvedDisplayTitle.isEmpty)
+            ? resolvedDisplayTitle
+            : title
+        let excerpt = DocumentCenterState.bodyExcerptSkippingTitle(
+            from: content,
+            skippedTitle: effectiveShownTitle,
+            maxLength: 112
+        )
         
         let resolvedTopic = Self.inferTopicCluster(
             rawTitle: title,

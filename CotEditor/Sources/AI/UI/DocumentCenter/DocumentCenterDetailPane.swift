@@ -22,10 +22,90 @@
 import AppKit
 import SwiftUI
 
+// MARK: - Unified Studio Chrome Action Buttons (Single Semantic Accent)
+
+struct DocumentCenterPrimaryButton: View {
+    
+    let title: String
+    var symbolName: String? = nil
+    let tokens: StudioColorTokens
+    var isDisabled: Bool = false
+    let action: () -> Void
+    
+    var body: some View {
+        Button(action: self.action) {
+            HStack(spacing: 4.5) {
+                if let symbolName = self.symbolName {
+                    Image(systemName: symbolName)
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                Text(self.title)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(self.tokens.onAccentInk)
+            .padding(.horizontal, 11)
+            .frame(height: 27)
+            .background(
+                self.tokens.accent.opacity(self.isDisabled ? 0.42 : 1.0),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(self.isDisabled)
+        .pointerStyle(self.isDisabled ? .default : .link)
+    }
+}
+
+
+struct DocumentCenterSecondaryButton: View {
+    
+    let title: String
+    var symbolName: String? = nil
+    let tokens: StudioColorTokens
+    var isDestructive: Bool = false
+    let action: () -> Void
+    
+    @State private var isHovered = false
+    
+    var body: some View {
+        Button(action: self.action) {
+            HStack(spacing: 4) {
+                if let symbolName = self.symbolName {
+                    Image(systemName: symbolName)
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                Text(self.title)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+            }
+            .foregroundStyle(self.isDestructive ? Color.red : self.tokens.primaryInk.opacity(0.82))
+            .padding(.horizontal, 10)
+            .frame(height: 27)
+            .background(
+                self.isHovered ? self.tokens.insetHover : self.tokens.inset,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(self.isHovered ? self.tokens.hairlineStrong : self.tokens.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .onHover { hovering in
+            if hovering != self.isHovered {
+                self.isHovered = hovering
+            }
+        }
+    }
+}
+
+
 /// Right-hand reading & inspection stage:
-/// - Renders lazily loaded single-document text with structured Markdown & clickable Transclusion blocks.
-/// - Surfaces external disk `mtime` sync / missing-file status badges.
-/// - Provides persistent SQLite revision history inspection & rollback.
+/// - Places the document on a centered, bounded 760pt Paper Sheet over a recessed matte desk surface.
+/// - Preserves monospaced directory trees & column alignment alongside structured Markdown & Transclusions.
+/// - Disambiguates sibling provenance chips and enforces a single unified semantic accent color.
 struct DocumentCenterDetailPane: View {
     
     let item: DocumentCenterState.ManagedDocumentItem?
@@ -69,19 +149,19 @@ struct DocumentCenterDetailPane: View {
                         Rectangle().fill(self.tokens.hairline).frame(height: 1)
                     }
                     
-                    StructuredDocumentPreviewView(
+                    DocumentPaperSheetStageView(
                         text: bodyText,
                         syntax: item.syntax,
                         highlightTerms: self.highlightTerms,
+                        tokens: self.tokens,
                         onActivateTransclusionDocID: self.onNavigateToDocumentID
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .background(self.tokens.canvasBottom)
             } else {
                 VStack {
                     Spacer()
-                    Text("选择文档以预览")
+                    Text("选择文档以阅读")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(self.tokens.primaryInk.opacity(0.42))
                     Spacer()
@@ -93,7 +173,7 @@ struct DocumentCenterDetailPane: View {
     }
     
     
-    // MARK: Header Bar with High Information Scent
+    // MARK: Header Bar with Calm Monochrome Badges & Unified Accent CTA
     
     private func headerBar(for item: DocumentCenterState.ManagedDocumentItem, bodyText: String) -> some View {
         HStack(spacing: 10) {
@@ -108,12 +188,13 @@ struct DocumentCenterDetailPane: View {
                     .onSubmit { self.onCommitRename(item) }
                     .onExitCommand { self.isRenaming = false }
                 
-                Button("保存") { self.onCommitRename(item) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                DocumentCenterPrimaryButton(title: "保存", tokens: self.tokens) {
+                    self.onCommitRename(item)
+                }
                 
-                Button("取消") { self.isRenaming = false }
-                    .controlSize(.small)
+                DocumentCenterSecondaryButton(title: "取消", tokens: self.tokens) {
+                    self.isRenaming = false
+                }
             } else {
                 self.titleAndMetadataBlock(for: item)
             }
@@ -125,7 +206,7 @@ struct DocumentCenterDetailPane: View {
             }
         }
         .padding(.horizontal, 20)
-        .frame(height: 56)
+        .frame(height: 54)
         .background(self.tokens.canvasTop)
     }
     
@@ -138,27 +219,30 @@ struct DocumentCenterDetailPane: View {
                     .foregroundStyle(self.tokens.primaryInk)
                     .lineLimit(1)
                 
-                Text(item.isDiskFile ? "磁盘文件" : "随手草稿")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(self.tokens.primaryInk.opacity(0.62))
-                    .padding(.horizontal, 7)
-                    .frame(height: 18)
-                    .background(self.tokens.inset, in: Capsule())
+                if let disambig = item.disambiguationTag, !disambig.isEmpty {
+                    Text(disambig)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(self.tokens.primaryInk.opacity(0.62))
+                        .padding(.horizontal, 7)
+                        .frame(height: 18)
+                        .background(self.tokens.inset, in: Capsule())
+                }
                 
                 if !item.effectiveTopic.isEmpty {
                     Text(item.effectiveTopic)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(self.tokens.accentText)
+                        .foregroundStyle(self.tokens.primaryInk.opacity(0.66))
                         .padding(.horizontal, 7)
                         .frame(height: 18)
-                        .background(self.tokens.positivePillBg, in: Capsule())
+                        .background(self.tokens.inset, in: Capsule())
+                        .overlay(Capsule().strokeBorder(self.tokens.hairline, lineWidth: 0.6))
                 }
             }
             
             HStack(spacing: 6) {
-                Text("\(item.compactCharCount) · \(item.relativeTimeText)")
+                Text("\(item.isDiskFile ? "磁盘文件" : "随手草稿") · \(item.compactCharCount) · \(item.relativeTimeText)")
                     .font(.system(size: 11, design: .rounded).monospacedDigit())
-                    .foregroundStyle(self.tokens.primaryInk.opacity(0.48))
+                    .foregroundStyle(self.tokens.primaryInk.opacity(0.50))
                 
                 if let path = item.filePath, !path.isEmpty {
                     Text("· \((path as NSString).abbreviatingWithTildeInPath)")
@@ -167,7 +251,7 @@ struct DocumentCenterDetailPane: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 } else if let rawPlaceholder = item.promotedFromPlaceholderTitle {
-                    Text("· 标签名「\(rawPlaceholder)」")
+                    Text("· 原名「\(rawPlaceholder)」")
                         .font(.system(size: 11))
                         .foregroundStyle(self.tokens.primaryInk.opacity(0.44))
                         .lineLimit(1)
@@ -180,54 +264,50 @@ struct DocumentCenterDetailPane: View {
     @ViewBuilder
     private func headerActions(for item: DocumentCenterState.ManagedDocumentItem, bodyText: String) -> some View {
         if item.isTrashed {
-            Button("恢复") { self.onRestoreTrash(item) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+            DocumentCenterPrimaryButton(title: "恢复", tokens: self.tokens) {
+                self.onRestoreTrash(item)
+            }
             
-            Button("彻底删除") { self.onPermanentlyDelete(item) }
-                .foregroundStyle(.red)
-                .controlSize(.small)
+            DocumentCenterSecondaryButton(title: "彻底删除", tokens: self.tokens, isDestructive: true) {
+                self.onPermanentlyDelete(item)
+            }
         } else if item.isArchived {
             if !self.revisions.isEmpty {
                 self.revisionsButton
             }
-            Button("移出归档") { self.onRestoreArchived(item) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            
-            Button("打开") { self.onOpen(item) }
-                .controlSize(.small)
-            
+            DocumentCenterPrimaryButton(title: "移出归档", tokens: self.tokens) {
+                self.onRestoreArchived(item)
+            }
+            DocumentCenterSecondaryButton(title: "打开", tokens: self.tokens) {
+                self.onOpen(item)
+            }
             self.moreMenu(for: item, bodyText: bodyText)
         } else {
             if !self.revisions.isEmpty {
                 self.revisionsButton
             }
-            
-            Button(item.isPinned ? "取消置顶" : "置顶") {
+            DocumentCenterSecondaryButton(
+                title: item.isPinned ? "取消置顶" : "置顶",
+                symbolName: item.isPinned ? "pin.slash" : "pin",
+                tokens: self.tokens
+            ) {
                 self.onTogglePin(item)
             }
-            .controlSize(.small)
-            
-            Button("打开") { self.onOpen(item) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            
+            DocumentCenterPrimaryButton(title: "打开", tokens: self.tokens) {
+                self.onOpen(item)
+            }
             self.moreMenu(for: item, bodyText: bodyText)
         }
     }
     
     
     private var revisionsButton: some View {
-        Button(action: self.onInspectRevisions) {
-            HStack(spacing: 4) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 11, weight: .medium))
-                Text("历史 \(self.revisions.count)")
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-            }
-        }
-        .controlSize(.small)
+        DocumentCenterSecondaryButton(
+            title: "历史 \(self.revisions.count)",
+            symbolName: "clock.arrow.circlepath",
+            tokens: self.tokens,
+            action: self.onInspectRevisions
+        )
     }
     
     
@@ -255,9 +335,13 @@ struct DocumentCenterDetailPane: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(self.tokens.primaryInk.opacity(0.66))
-                .frame(width: 26, height: 26)
-                .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .foregroundStyle(self.tokens.primaryInk.opacity(0.68))
+                .frame(width: 27, height: 27)
+                .background(self.tokens.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(self.tokens.hairline, lineWidth: 0.75)
+                )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -266,7 +350,7 @@ struct DocumentCenterDetailPane: View {
     }
     
     
-    // MARK: Disk Sync & Transclusion Provenance Strips
+    // MARK: Disk Sync & Disambiguated Transclusion Provenance Strips
     
     private func diskSyncBanner(text: String, isWarning: Bool) -> some View {
         HStack(spacing: 7) {
@@ -282,7 +366,7 @@ struct DocumentCenterDetailPane: View {
         }
         .padding(.horizontal, 20)
         .frame(height: 30)
-        .background(self.tokens.canvasTop.opacity(0.65))
+        .background(self.tokens.canvasTop)
     }
     
     
@@ -291,17 +375,18 @@ struct DocumentCenterDetailPane: View {
             HStack(spacing: 6) {
                 Text("引用原稿 \(self.provenanceSources.count)")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(self.tokens.primaryInk.opacity(0.58))
+                    .foregroundStyle(self.tokens.primaryInk.opacity(0.56))
                 
                 ForEach(self.provenanceSources) { src in
                     Button {
                         self.onNavigateToDocumentID(src.id)
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 4.5) {
                             Image(systemName: src.isDiskFile ? "doc.text" : "note.text")
                                 .font(.system(size: 10))
-                            Text(src.effectiveTitle)
-                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(self.tokens.primaryInk.opacity(0.52))
+                            Text(src.disambiguatedDisplayTitle)
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                 .lineLimit(1)
                         }
                         .foregroundStyle(self.tokens.primaryInk.opacity(0.82))
@@ -317,7 +402,7 @@ struct DocumentCenterDetailPane: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 7)
         }
-        .background(self.tokens.canvasTop.opacity(0.45))
+        .background(self.tokens.canvasTop)
     }
 }
 
@@ -348,7 +433,7 @@ struct DocumentRevisionHistorySheet: View {
         }
         
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("版本历史 · \(self.currentTitle)")
                         .font(.system(size: 14.5, weight: .semibold))
@@ -359,15 +444,12 @@ struct DocumentRevisionHistorySheet: View {
                 }
                 Spacer()
                 if let rev = activeRev {
-                    Button("恢复到此快照") {
+                    DocumentCenterPrimaryButton(title: "恢复到此快照", tokens: self.tokens) {
                         self.onRestore(rev)
                         self.onClose()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                 }
-                Button("关闭", action: self.onClose)
-                    .controlSize(.small)
+                DocumentCenterSecondaryButton(title: "关闭", tokens: self.tokens, action: self.onClose)
             }
             .padding(.horizontal, 18)
             .frame(height: 54)

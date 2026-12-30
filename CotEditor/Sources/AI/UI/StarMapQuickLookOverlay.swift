@@ -256,7 +256,9 @@ struct StarMapQuickLookOverlay<HeaderActions: View, BodyContent: View>: View {
     
     var body: some View {
         let isDark = (self.colorScheme == .dark)
-        let tokens = DashPalette.editorialTokens(isDark: isDark)
+        let palette = StudioPaletteManager.shared
+        let _ = palette.revision
+        let tokens = palette.tokens(isDark: isDark)
         let p = self.visualProgress
         
         GeometryReader { geo in

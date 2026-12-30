@@ -22,38 +22,111 @@
 import AppKit
 import SwiftUI
 
-/// Fast, deterministic AppKit Markdown + Transclusion + Code preview renderer for Document Center.
+/// Fast, deterministic AppKit Markdown + Transclusion + Preformatted Monospace renderer for Document Center.
 enum DocumentMarkdownPreviewRenderer {
     
-    static let transclusionURLScheme = "cotdoc"
+    nonisolated static let transclusionURLScheme = "cotdoc"
     private static let maxRenderedChars = 120_000
     
-    private static let codeSyntaxNames: Set<String> = [
+    private nonisolated static let codeSyntaxNames: Set<String> = [
         "swift", "python", "javascript", "typescript", "json", "yaml", "toml", "xml",
         "html", "css", "sql", "shell script", "bash", "c", "c++", "rust", "go", "java", "ruby",
     ]
     
+    private nonisolated static let treeAndBoxGlyphs: [String] = [
+        "├──", "└──", "│", "┌", "┐", "└", "┘", "┬", "┴", "┼", "──", "══",
+    ]
     
-    static func isCodeSyntax(_ syntax: String) -> Bool {
+    
+    nonisolated static func isCodeSyntax(_ syntax: String) -> Bool {
         Self.codeSyntaxNames.contains(syntax.lowercased())
     }
     
     
+    /// Detects unfenced ASCII directory trees, column-aligned architecture sketches (`dashboard/   === 看板层`),
+    /// and tab/space-indented code blocks so proportional fonts never destroy column alignment.
+    nonisolated static func isPreformattedAlignedLine(_ rawLine: String) -> Bool {
+        guard !rawLine.isEmpty else { return false }
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("#") || trimmed.hasPrefix(">") || trimmed.hasPrefix("![[") {
+            return false
+        }
+        
+        // 1. Box-drawing / ASCII tree glyphs
+        for glyph in Self.treeAndBoxGlyphs where rawLine.contains(glyph) {
+            return true
+        }
+        
+        // 2. Explicit column-annotation separators (`dashboard/   === 看板层`, `a --> b`)
+        if trimmed.contains("===") || trimmed.contains("<--") || trimmed.contains("-->") || trimmed.contains("==>") {
+            let ruleChars = CharacterSet(charactersIn: "=-*_ ")
+            let isPureHorizontalRule = trimmed.unicodeScalars.allSatisfy { ruleChars.contains($0) }
+            if !isPureHorizontalRule {
+                return true
+            }
+        }
+        
+        // 3. Three or more consecutive internal spaces or an internal tab used for column alignment
+        let nonLeading = rawLine.drop(while: { $0 == " " || $0 == "\t" })
+        if nonLeading.contains("   ") || nonLeading.contains("\t") {
+            return true
+        }
+        
+        // 4. Bare directory path lines (`eval_harness/`, `src/core/`)
+        if trimmed.hasSuffix("/"),
+           !trimmed.contains(" "),
+           !trimmed.hasPrefix("http://"),
+           !trimmed.hasPrefix("https://"),
+           trimmed.count <= 64
+        {
+            return true
+        }
+        
+        // 5. Four-space or tab-indented code lines (excluding Markdown lists)
+        if (rawLine.hasPrefix("    ") || rawLine.hasPrefix("\t")),
+           Self.parseListItem(rawLine) == nil
+        {
+            return true
+        }
+        
+        return false
+    }
+    
+    
+    private nonisolated static func isCompanionFilenameLine(_ trimmed: String) -> Bool {
+        guard !trimmed.isEmpty, !trimmed.contains(" "), trimmed.count <= 48 else { return false }
+        let lower = trimmed.lowercased()
+        for ext in [".md", ".swift", ".py", ".ts", ".tsx", ".js", ".json", ".yaml", ".yml", ".toml", ".sh", ".sql"] {
+            if lower.hasSuffix(ext) { return true }
+        }
+        return false
+    }
+    
+    
+    @MainActor
     static func render(
         text: String,
         syntax: String,
         isDark: Bool,
+        accentColor: NSColor? = nil,
         highlightTerms: [String]
     ) -> (attributed: NSAttributedString, firstHighlightRange: NSRange?) {
         let capped = text.count > Self.maxRenderedChars
             ? String(text.prefix(Self.maxRenderedChars)) + "\n\n…"
             : text
+        let resolvedAccent: NSColor
+        if let accentColor {
+            resolvedAccent = accentColor
+        } else {
+            resolvedAccent = StudioPaletteManager.shared.activeNSAccentColor
+        }
         
         let attributed: NSMutableAttributedString
         if Self.isCodeSyntax(syntax) {
             attributed = Self.renderMonospaceDocument(capped)
         } else {
-            attributed = Self.renderStructuredMarkdown(capped, isDark: isDark)
+            attributed = Self.renderStructuredMarkdown(capped, isDark: isDark, accentColor: resolvedAccent)
         }
         
         let firstMatch = Self.applyKeywordHighlights(to: attributed, terms: highlightTerms)
@@ -74,17 +147,21 @@ enum DocumentMarkdownPreviewRenderer {
     }
     
     
-    // MARK: Lightweight Structured Markdown + Transclusion Blocks
+    // MARK: Lightweight Structured Markdown + Preformatted Tree + Transclusion Blocks
     
-    private static func renderStructuredMarkdown(_ raw: String, isDark: Bool) -> NSMutableAttributedString {
+    private static func renderStructuredMarkdown(
+        _ raw: String,
+        isDark: Bool,
+        accentColor: NSColor
+    ) -> NSMutableAttributedString {
         let normalized = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         let output = NSMutableAttributedString()
         let codeBg = isDark
-            ? NSColor.white.withAlphaComponent(0.055)
-            : NSColor.black.withAlphaComponent(0.04)
+            ? NSColor.white.withAlphaComponent(0.05)
+            : NSColor.black.withAlphaComponent(0.036)
         
         var idx = 0
         while idx < lines.count {
@@ -112,7 +189,12 @@ enum DocumentMarkdownPreviewRenderer {
             
             // 2. Transclusion reference `![[doc:<id>|<title>]]`
             if let transclusion = Self.parseTransclusionLine(trimmed) {
-                output.append(Self.transclusionBlock(docID: transclusion.docID, title: transclusion.title, isDark: isDark))
+                output.append(Self.transclusionBlock(
+                    docID: transclusion.docID,
+                    title: transclusion.title,
+                    accentColor: accentColor,
+                    isDark: isDark
+                ))
                 idx += 1
                 continue
             }
@@ -143,7 +225,15 @@ enum DocumentMarkdownPreviewRenderer {
                 continue
             }
             
-            // 6. Blockquote
+            // 6. Unfenced Preformatted / Column-Aligned / Directory-Tree Block
+            if Self.isPreformattedAlignedLine(line) {
+                let (alignedLines, nextIdx) = Self.collectPreformattedRun(in: lines, startingAt: idx)
+                output.append(Self.preformattedTreeBlock(alignedLines.joined(separator: "\n"), background: codeBg))
+                idx = nextIdx
+                continue
+            }
+            
+            // 7. Blockquote
             if trimmed.hasPrefix(">") {
                 var quoteBody = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
                 while quoteBody.hasPrefix(">") {
@@ -154,14 +244,21 @@ enum DocumentMarkdownPreviewRenderer {
                 continue
             }
             
-            // 7. Checklist / Bullet / Ordered List
+            // 8. Checklist / Bullet / Ordered List
             if let list = Self.parseListItem(line) {
-                output.append(Self.listItemBlock(marker: list.marker, text: list.text, depth: list.depth, isDone: list.isDone, codeBg: codeBg))
+                output.append(Self.listItemBlock(
+                    marker: list.marker,
+                    text: list.text,
+                    depth: list.depth,
+                    isDone: list.isDone,
+                    accentColor: accentColor,
+                    codeBg: codeBg
+                ))
                 idx += 1
                 continue
             }
             
-            // 8. Standard Paragraph
+            // 9. Standard Paragraph
             output.append(Self.paragraphBlock(trimmed, codeBg: codeBg))
             idx += 1
         }
@@ -170,9 +267,42 @@ enum DocumentMarkdownPreviewRenderer {
     }
     
     
+    /// Collects contiguous preformatted/directory-tree lines (bridging single blank lines and trailing filename leaves like `Readme.md`).
+    private static func collectPreformattedRun(
+        in lines: [String],
+        startingAt startIdx: Int
+    ) -> (collected: [String], nextIndex: Int) {
+        var collected: [String] = []
+        var idx = startIdx
+        while idx < lines.count {
+            let current = lines[idx]
+            let trimmed = current.trimmingCharacters(in: .whitespaces)
+            
+            if Self.isPreformattedAlignedLine(current) || (!collected.isEmpty && Self.isCompanionFilenameLine(trimmed)) {
+                collected.append(current)
+                idx += 1
+                continue
+            }
+            
+            // Bridge a single blank line inside an author's spaced directory tree (`eval_harness/\n\ndashboard/ === ...`)
+            if trimmed.isEmpty,
+               idx + 1 < lines.count,
+               (Self.isPreformattedAlignedLine(lines[idx + 1])
+                || Self.isCompanionFilenameLine(lines[idx + 1].trimmingCharacters(in: .whitespaces)))
+            {
+                idx += 1
+                continue
+            }
+            
+            break
+        }
+        return (collected, idx)
+    }
+    
+    
     // MARK: Block Parsers & Builders
     
-    static func parseTransclusionLine(_ trimmed: String) -> (docID: String, title: String)? {
+    nonisolated static func parseTransclusionLine(_ trimmed: String) -> (docID: String, title: String)? {
         guard trimmed.hasPrefix("![["), trimmed.hasSuffix("]]") else { return nil }
         let inner = String(trimmed.dropFirst(3).dropLast(2)).trimmingCharacters(in: .whitespaces)
         guard !inner.isEmpty else { return nil }
@@ -199,7 +329,7 @@ enum DocumentMarkdownPreviewRenderer {
     }
     
     
-    private static func parseListItem(_ rawLine: String) -> (marker: String, text: String, depth: Int, isDone: Bool)? {
+    private nonisolated static func parseListItem(_ rawLine: String) -> (marker: String, text: String, depth: Int, isDone: Bool)? {
         var leadingSpaces = 0
         for ch in rawLine {
             if ch == " " { leadingSpaces += 1 }
@@ -242,15 +372,15 @@ enum DocumentMarkdownPreviewRenderer {
     
     private static func headingBlock(_ text: String, level: Int, isFirst: Bool) -> NSAttributedString {
         let size: CGFloat = switch level {
-            case 1: 18.0
+            case 1: 18.5
             case 2: 15.5
             case 3: 14.0
             default: 13.5
         }
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3.5
-        style.paragraphSpacingBefore = isFirst ? 0 : (level <= 2 ? 14 : 10)
-        style.paragraphSpacing = level == 1 ? 8 : 5
+        style.lineSpacing = 4.0
+        style.paragraphSpacingBefore = isFirst ? 0 : (level <= 2 ? 15 : 10)
+        style.paragraphSpacing = level == 1 ? 9 : 6
         return NSAttributedString(string: Self.stripInlineDelimiters(text) + "\n", attributes: [
             .font: NSFont.systemFont(ofSize: size, weight: .semibold),
             .foregroundColor: NSColor.labelColor,
@@ -261,8 +391,8 @@ enum DocumentMarkdownPreviewRenderer {
     
     private static func paragraphBlock(_ text: String, codeBg: NSColor) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 5.0
-        style.paragraphSpacing = 7.5
+        style.lineSpacing = 5.5
+        style.paragraphSpacing = 8.0
         let attr = Self.inlineFormatted(
             text,
             baseFont: .systemFont(ofSize: 13.5, weight: .regular),
@@ -303,6 +433,7 @@ enum DocumentMarkdownPreviewRenderer {
         text: String,
         depth: Int,
         isDone: Bool,
+        accentColor: NSColor,
         codeBg: NSColor
     ) -> NSAttributedString {
         let baseIndent = CGFloat(depth) * 16
@@ -312,7 +443,7 @@ enum DocumentMarkdownPreviewRenderer {
         style.firstLineHeadIndent = baseIndent
         style.headIndent = baseIndent + 18
         
-        let markerColor: NSColor = isDone ? .systemGreen : .secondaryLabelColor
+        let markerColor: NSColor = isDone ? accentColor : .secondaryLabelColor
         let out = NSMutableAttributedString(string: "\(marker)\t", attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium),
             .foregroundColor: markerColor,
@@ -336,8 +467,8 @@ enum DocumentMarkdownPreviewRenderer {
     private static func codeBlock(_ code: String, background: NSColor) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3.5
-        style.paragraphSpacingBefore = 4
-        style.paragraphSpacing = 8
+        style.paragraphSpacingBefore = 5
+        style.paragraphSpacing = 9
         style.firstLineHeadIndent = 12
         style.headIndent = 12
         return NSAttributedString(string: code + "\n", attributes: [
@@ -349,7 +480,36 @@ enum DocumentMarkdownPreviewRenderer {
     }
     
     
-    private static func transclusionBlock(docID: String, title: String, isDark: Bool) -> NSAttributedString {
+    private static func preformattedTreeBlock(_ rawBlock: String, background: NSColor) -> NSAttributedString {
+        let expandedTabs = rawBlock.replacingOccurrences(of: "\t", with: "    ")
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3.5
+        style.paragraphSpacing = 0
+        style.firstLineHeadIndent = 10
+        style.headIndent = 10
+        
+        let out = NSMutableAttributedString(string: expandedTabs, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+            .backgroundColor: background,
+            .paragraphStyle: style,
+        ])
+        let spacerStyle = NSMutableParagraphStyle()
+        spacerStyle.paragraphSpacing = 9
+        out.append(NSAttributedString(string: "\n", attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+            .paragraphStyle: spacerStyle,
+        ]))
+        return out
+    }
+    
+    
+    private static func transclusionBlock(
+        docID: String,
+        title: String,
+        accentColor: NSColor,
+        isDark: Bool
+    ) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.paragraphSpacingBefore = 4
         style.paragraphSpacing = 6
@@ -358,13 +518,11 @@ enum DocumentMarkdownPreviewRenderer {
         
         let encoded = docID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? docID
         let url = URL(string: "\(Self.transclusionURLScheme)://open/\(encoded)")
-        let bg = isDark
-            ? NSColor.controlAccentColor.withAlphaComponent(0.14)
-            : NSColor.controlAccentColor.withAlphaComponent(0.09)
+        let bg = accentColor.withAlphaComponent(isDark ? 0.16 : 0.10)
         
         var attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-            .foregroundColor: NSColor.controlAccentColor,
+            .foregroundColor: accentColor,
             .backgroundColor: bg,
             .paragraphStyle: style,
         ]
@@ -498,6 +656,8 @@ struct StructuredDocumentPreviewView: NSViewRepresentable {
     let text: String
     var syntax: String = "Markdown"
     var highlightTerms: [String] = []
+    var horizontalInset: CGFloat = 38
+    var verticalInset: CGFloat = 28
     var onActivateTransclusionDocID: ((String) -> Void)?
     
     @Environment(\.colorScheme) private var colorScheme
@@ -507,6 +667,7 @@ struct StructuredDocumentPreviewView: NSViewRepresentable {
         var lastSyntax: String?
         var lastIsDark: Bool?
         var lastHighlightKey: String?
+        var lastAccentRevision: Int?
         var onActivateTransclusionDocID: ((String) -> Void)?
         
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -553,7 +714,7 @@ struct StructuredDocumentPreviewView: NSViewRepresentable {
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
         textView.isAutomaticLinkDetectionEnabled = false
-        textView.textContainerInset = NSSize(width: 28, height: 22)
+        textView.textContainerInset = NSSize(width: self.horizontalInset, height: self.verticalInset)
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -562,7 +723,7 @@ struct StructuredDocumentPreviewView: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         textView.linkTextAttributes = [
-            .foregroundColor: NSColor.controlAccentColor,
+            .foregroundColor: StudioPaletteManager.shared.activeNSAccentColor,
             .cursor: NSCursor.pointingHand,
         ]
         textView.delegate = context.coordinator
@@ -577,23 +738,38 @@ struct StructuredDocumentPreviewView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onActivateTransclusionDocID = self.onActivateTransclusionDocID
         
+        let targetInset = NSSize(width: self.horizontalInset, height: self.verticalInset)
+        if textView.textContainerInset != targetInset {
+            textView.textContainerInset = targetInset
+        }
+        
+        let palette = StudioPaletteManager.shared
+        let accentRev = palette.revision
         let isDark = (self.colorScheme == .dark)
         let highlightKey = self.highlightTerms.joined(separator: "\u{1F}")
         guard coordinator.lastText != self.text
             || coordinator.lastSyntax != self.syntax
             || coordinator.lastIsDark != isDark
             || coordinator.lastHighlightKey != highlightKey
+            || coordinator.lastAccentRevision != accentRev
         else { return }
         
         coordinator.lastText = self.text
         coordinator.lastSyntax = self.syntax
         coordinator.lastIsDark = isDark
         coordinator.lastHighlightKey = highlightKey
+        coordinator.lastAccentRevision = accentRev
         
+        let accentNS = palette.activeNSAccentColor
+        textView.linkTextAttributes = [
+            .foregroundColor: accentNS,
+            .cursor: NSCursor.pointingHand,
+        ]
         let rendered = DocumentMarkdownPreviewRenderer.render(
             text: self.text,
             syntax: self.syntax,
             isDark: isDark,
+            accentColor: accentNS,
             highlightTerms: self.highlightTerms
         )
         textView.textStorage?.setAttributedString(rendered.attributed)
@@ -605,6 +781,78 @@ struct StructuredDocumentPreviewView: NSViewRepresentable {
         } else {
             scrollView.contentView.scroll(to: .zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+}
+
+
+// MARK: - Bounded Physical Paper Sheet Reading Stage (`maxWidth: 760pt`)
+
+/// Centers a document inside an elevated, bounded physical Paper Sheet (`maxWidth: 760pt`)
+/// floating over a recessed desk backdrop so ultrawide windows never smear prose across 1600pt voids.
+struct DocumentPaperSheetStageView: View {
+    
+    let text: String
+    let syntax: String
+    var highlightTerms: [String] = []
+    let tokens: StudioColorTokens
+    var onActivateTransclusionDocID: ((String) -> Void)?
+    
+    @Environment(\.colorScheme) private var colorScheme
+    
+    var body: some View {
+        let isDark = (self.colorScheme == .dark)
+        let deskBackdrop = isDark
+            ? Color(red: 0.082, green: 0.088, blue: 0.098)
+            : Color(red: 0.941, green: 0.945, blue: 0.953)
+        let paperSurface = isDark
+            ? Color(red: 0.129, green: 0.137, blue: 0.153)
+            : Color.white
+        
+        GeometryReader { geo in
+            let horizontalDeskMargin: CGFloat = geo.size.width > 860 ? 28 : (geo.size.width > 620 ? 18 : 10)
+            let verticalDeskMargin: CGFloat = geo.size.height > 520 ? 18 : 10
+            let innerHorizontalInset: CGFloat = geo.size.width > 680 ? 40 : 26
+            
+            ZStack {
+                deskBackdrop
+                
+                StructuredDocumentPreviewView(
+                    text: self.text,
+                    syntax: self.syntax,
+                    highlightTerms: self.highlightTerms,
+                    horizontalInset: innerHorizontalInset,
+                    verticalInset: 30,
+                    onActivateTransclusionDocID: self.onActivateTransclusionDocID
+                )
+                .frame(maxWidth: 760, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(paperSurface)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08),
+                            lineWidth: 0.65
+                        )
+                        .allowsHitTesting(false)
+                )
+                .shadow(
+                    color: Color.black.opacity(isDark ? 0.34 : 0.055),
+                    radius: 12,
+                    y: 4
+                )
+                .shadow(
+                    color: Color.black.opacity(isDark ? 0.20 : 0.03),
+                    radius: 2,
+                    y: 1
+                )
+                .padding(.horizontal, horizontalDeskMargin)
+                .padding(.vertical, verticalDeskMargin)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 }

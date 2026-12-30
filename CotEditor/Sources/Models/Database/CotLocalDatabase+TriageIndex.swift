@@ -280,7 +280,13 @@ extension CotLocalDatabase {
         var needsMetaRows: [(id: String, title: String, path: String?, syntax: String, group: String, content: String)] = []
         let checkSQL = forceProjectionBackfill
             ? "SELECT id, title, file_path, syntax, COALESCE(group_name, ''), content FROM documents;"
-            : "SELECT id, title, file_path, syntax, COALESCE(group_name, ''), content FROM documents WHERE (char_count = 0 AND LENGTH(content) > 0) OR (display_title = '' AND LENGTH(title) > 0);"
+            : """
+              SELECT id, title, file_path, syntax, COALESCE(group_name, ''), content
+              FROM documents
+              WHERE (char_count = 0 AND LENGTH(content) > 0)
+                 OR (display_title = '' AND LENGTH(title) > 0)
+                 OR (LENGTH(display_title) >= 4 AND SUBSTR(excerpt, 1, LENGTH(display_title)) = display_title);
+              """
         
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(self.db, checkSQL, -1, &stmt, nil) == SQLITE_OK {
@@ -593,6 +599,35 @@ extension CotLocalDatabase {
         }
         sqlite3_finalize(stmt)
         return body
+    }
+    
+    
+    /// Reads only the leading character slice (`SUBSTR(content, 1, maxChars)`) for lightweight Gallery paper thumbnails.
+    func fetchDocumentPreviewPrefix(id: String, filePath: String? = nil, maxChars: Int = 960) -> String? {
+        let cleanID = id.hasPrefix("doc:") ? String(id.dropFirst(4)) : id
+        let prefixedID = "doc:\(cleanID)"
+        let clamped = Int32(max(120, min(4_000, maxChars)))
+        let sql: String = if let filePath, !filePath.isEmpty {
+            "SELECT SUBSTR(content, 1, ?) FROM documents WHERE id = ? OR id = ? OR id = ? OR file_path = ? ORDER BY updated_at DESC LIMIT 1;"
+        } else {
+            "SELECT SUBSTR(content, 1, ?) FROM documents WHERE id = ? OR id = ? OR id = ? ORDER BY updated_at DESC LIMIT 1;"
+        }
+        var stmt: OpaquePointer?
+        var prefixText: String?
+        if sqlite3_prepare_v2(self.db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_int(stmt, 1, clamped)
+            sqlite3_bind_text(stmt, 2, id, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 3, cleanID, -1, self.transientDestructor)
+            sqlite3_bind_text(stmt, 4, prefixedID, -1, self.transientDestructor)
+            if let filePath, !filePath.isEmpty {
+                sqlite3_bind_text(stmt, 5, filePath, -1, self.transientDestructor)
+            }
+            if sqlite3_step(stmt) == SQLITE_ROW, let textC = sqlite3_column_text(stmt, 0) {
+                prefixText = String(cString: textC)
+            }
+        }
+        sqlite3_finalize(stmt)
+        return prefixText
     }
     
     
