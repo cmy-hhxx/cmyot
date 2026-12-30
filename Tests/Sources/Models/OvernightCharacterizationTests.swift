@@ -324,4 +324,48 @@ struct OvernightCharacterizationTests {
         try sendKey("l", to: benchEngine, ts: 500.2)
         #expect(benchTV.selectedRange().location > 3)
     }
+    
+    
+    // MARK: - 6. T3-02: EditorTextView UTF-16 Document Completion Semantics & 5-Run Median Benchmark
+    
+    @Test func editorTextViewDocumentCompletionPreservesExactOrderUnicodeAndBeatsBaselineMedian() {
+        // 1. Characterize word boundaries, deduplication order, Unicode identifiers, and NSTextStorage gap buffer
+        let mixedCorpus = "myframeWork frame frameBudgetMs frameSchedulerStep(frameRate: frameBudget) frameDelta 函数_alpha 函数_beta frameBudgetMs"
+        let contiguousMatches = EditorTextView.documentCompletionWords(in: mixedCorpus as NSString, matchingPrefix: "frame")
+        #expect(contiguousMatches == ["frameBudgetMs", "frameSchedulerStep", "frameRate", "frameBudget", "frameDelta"])
+        
+        let storage = NSTextStorage(string: mixedCorpus)
+        let gapBufferMatches = EditorTextView.documentCompletionWords(in: storage.mutableString, matchingPrefix: "frame")
+        #expect(gapBufferMatches == contiguousMatches)
+        
+        let unicodeMatches = EditorTextView.documentCompletionWords(in: storage.mutableString, matchingPrefix: "函数_")
+        #expect(unicodeMatches == ["函数_alpha", "函数_beta"])
+        
+        // 2. 5-run median benchmark on the Round 0 baseline 250x corpus (Round 0 baseline P50 = 1.107ms)
+        let sample = """
+        let frameBudgetMs = 8.33
+        func frameSchedulerStep(frameRate: Double, frameBudget: Double) -> Double {
+            let frameDelta = min(frameBudget, 1000.0 / frameRate)
+            return frameDelta
+        }
+        """
+        let bulkText = String(repeating: sample + "\n", count: 250) as NSString
+        
+        // Warmup
+        _ = EditorTextView.documentCompletionWords(in: bulkText, matchingPrefix: "frame")
+        
+        var samplesMs: [Double] = []
+        for _ in 0..<5 {
+            let t0 = ContinuousClock.now
+            let matches = EditorTextView.documentCompletionWords(in: bulkText, matchingPrefix: "frame")
+            let elapsed = t0.duration(to: ContinuousClock.now)
+            let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+            #expect(matches.count == 5)
+            samplesMs.append(ms)
+        }
+        let sorted = samplesMs.sorted()
+        let medianMs = sorted[sorted.count / 2]
+        print("[T3-02-BENCH] document_completion_250x samples_ms=\(samplesMs) median_ms=\(String(format: "%.3f", medianMs)) baseline_p50_ms=1.107")
+        #expect(medianMs < 0.95) // >= 14% faster than 1.107ms baseline
+    }
 }

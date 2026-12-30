@@ -211,6 +211,12 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     private var windowOpacityObserver: NSKeyValueObservation?
     private var keyStateObservers: [any NSObjectProtocol] = []
     private var scrollClipObserver: (any NSObjectProtocol)?
+    private var inlineImageTextStorageObserver: (any NSObjectProtocol)?
+    private var inlineImageObservedStorageID: ObjectIdentifier?
+    private var inlineImageEditGeneration: UInt64 = 1
+    private var inlineImageCachedGeneration: UInt64 = 0
+    private var inlineImageCachedLength: Int = -1
+    private var inlineImageCachedHasTokens = false
     private var inlineImageCardEntries: [InlineImageCardEntry] = []
     private var selectedInlineImageIdentifier: String?
     private var liveInlineImageHUDText: String?
@@ -381,6 +387,10 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         if let scrollClipObserver = self.scrollClipObserver {
             NotificationCenter.default.removeObserver(scrollClipObserver)
             self.scrollClipObserver = nil
+        }
+        if let inlineObserver = self.inlineImageTextStorageObserver {
+            NotificationCenter.default.removeObserver(inlineObserver)
+            self.inlineImageTextStorageObserver = nil
         }
         self.keyStateObservers.forEach(NotificationCenter.default.removeObserver)
         self.keyStateObservers.removeAll()
@@ -1144,6 +1154,42 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     }
     
     
+    private func documentContainsInlineImageTokens(in nsString: NSString) -> Bool {
+        let storage = self.textStorage
+        let nextID = storage.map(ObjectIdentifier.init)
+        if nextID != self.inlineImageObservedStorageID {
+            if let existing = self.inlineImageTextStorageObserver {
+                NotificationCenter.default.removeObserver(existing)
+                self.inlineImageTextStorageObserver = nil
+            }
+            self.inlineImageObservedStorageID = nextID
+            self.inlineImageEditGeneration &+= 1
+            if let storage {
+                self.inlineImageTextStorageObserver = NotificationCenter.default.addObserver(
+                    forName: NSTextStorage.didProcessEditingNotification,
+                    object: storage,
+                    queue: nil
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.inlineImageEditGeneration &+= 1
+                    }
+                }
+            }
+        }
+        let len = nsString.length
+        if self.inlineImageCachedGeneration == self.inlineImageEditGeneration,
+           self.inlineImageCachedLength == len
+        {
+            return self.inlineImageCachedHasTokens
+        }
+        let hasTokens = len >= 6 && nsString.range(of: "⟦🖼", options: .literal).location != NSNotFound
+        self.inlineImageCachedGeneration = self.inlineImageEditGeneration
+        self.inlineImageCachedLength = len
+        self.inlineImageCachedHasTokens = hasTokens
+        return hasTokens
+    }
+    
+    
     /// Computes an adaptive caret rect aligned with an inline image card when the insertion point sits directly before/after it.
     private func inlineImageCaretFrame(for location: Int) -> NSRect? {
         
@@ -1154,7 +1200,7 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         else { return nil }
         
         let nsString = self.backingNSString
-        guard nsString.length > 0 else { return nil }
+        guard nsString.length >= 6, self.documentContainsInlineImageTokens(in: nsString) else { return nil }
         
         let clampedLoc = min(max(0, location), nsString.length)
         if clampedLoc == nsString.length, nsString.character(at: clampedLoc - 1) == 0x0A {
@@ -3085,6 +3131,9 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         
         self.inlineImageCardEntries.removeAll()
         
+        let nsString = self.backingNSString
+        guard nsString.length >= 6, self.documentContainsInlineImageTokens(in: nsString) else { return }
+        
         // Scan `visibleRect` (falling back to `dirtyRect`) so partial repaints (caret blink / line highlight)
         // never wipe `inlineImageCardEntries` and break hit-testing for visible images.
         let scanRect = self.visibleRect.isEmpty ? dirtyRect : self.visibleRect.union(dirtyRect)
@@ -3092,9 +3141,6 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             let layoutManager = self.layoutManager as? LayoutManager,
             let rawVisibleCharRange = self.range(for: scanRect, withoutAdditionalLayout: true)
         else { return }
-        
-        let nsString = self.backingNSString
-        guard nsString.length > 0 else { return }
         
         let visibleCharRange = NSIntersectionRange(rawVisibleCharRange, NSRange(location: 0, length: nsString.length))
         guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
@@ -5988,8 +6034,10 @@ extension EditorTextView {
         let wordCompletionSet = CharacterSet(firstSyntaxLetters).union(.alphanumerics).union(.init(["_"]))
         
         // expand range until hitting a character that isn't in the word completion candidates
-        let searchRange = NSRange(location: 0, length: range.upperBound)
-        let invalidRange = (self.string as NSString).rangeOfCharacter(from: wordCompletionSet.inverted, options: .backwards, range: searchRange)
+        let nsString = self.backingNSString
+        guard nsString.length > 0 else { return range }
+        let searchRange = NSRange(location: 0, length: min(range.upperBound, nsString.length))
+        let invalidRange = nsString.rangeOfCharacter(from: wordCompletionSet.inverted, options: .backwards, range: searchRange)
         
         guard !invalidRange.isNotFound else { return range }
         
@@ -6004,7 +6052,7 @@ extension EditorTextView {
             !self.completionWordTypes.isEmpty
         else { return nil }
         
-        let string = self.string as NSString
+        let string = self.backingNSString
         let partialWord = string.substring(with: charRange)
         
         var candidateWords: [String] = []
@@ -6050,58 +6098,112 @@ extension EditorTextView {
     }()
     
     
-    /// Zero-regex document word completion scanner that avoids compiling an `NSRegularExpression` on every keystroke.
+    @inline(__always)
+    private nonisolated static func isCompletionWordUnit(_ unit: UniChar) -> Bool {
+        if unit < 0x0080 {
+            let lower = unit | 0x20
+            return (lower >= 97 && lower <= 122) || (unit >= 48 && unit <= 57) || unit == 95
+        }
+        guard let scalar = UnicodeScalar(unit) else { return false }
+        return Self.completionWordCharSet.contains(scalar)
+    }
+    
+    
+    /// SIMD `CFStringFindWithOptions` + inline-buffer tail-hash deduplication scanner:
+    /// jumps between prefix hits in `-O3` CoreFoundation C and allocates `String` only for unique identifiers.
     nonisolated static func documentCompletionWords(
         in text: NSString,
         matchingPrefix prefix: String,
         maxMatches: Int = 256
     ) -> [String] {
         let totalLength = text.length
-        let prefixLength = (prefix as NSString).length
-        guard totalLength > prefixLength, prefixLength > 0 else { return [] }
+        let cfText = text as CFString
+        let cfPrefix = prefix as CFString
+        let prefixLength = CFStringGetLength(cfPrefix)
+        guard totalLength > prefixLength, prefixLength > 0, maxMatches > 0 else { return [] }
         
-        let wordChars = Self.completionWordCharSet
+        var inlineBuf = CFStringInlineBuffer()
+        CFStringInitInlineBuffer(cfText, &inlineBuf, CFRange(location: 0, length: totalLength))
+        
         var results: [String] = []
-        var seen: Set<String> = []
         results.reserveCapacity(min(maxMatches, 32))
+        var acceptedRangesByTailHash: [UInt64: [NSRange]] = [:]
+        acceptedRangesByTailHash.reserveCapacity(min(maxMatches, 64))
         
         var searchLocation = 0
+        var found = CFRange(location: 0, length: 0)
+        
         while searchLocation < totalLength, results.count < maxMatches {
-            let searchRange = NSRange(location: searchLocation, length: totalLength - searchLocation)
-            let hit = text.range(of: prefix, options: .literal, range: searchRange)
-            guard hit.location != NSNotFound else { break }
+            let searchRange = CFRange(location: searchLocation, length: totalLength - searchLocation)
+            guard CFStringFindWithOptions(cfText, cfPrefix, searchRange, [], &found),
+                  found.location != kCFNotFound
+            else { break }
             
-            let afterPrefix = NSMaxRange(hit)
-            var isWordStart = true
-            if hit.location > 0 {
-                let prevUnit = text.character(at: hit.location - 1)
-                if let scalar = UnicodeScalar(prevUnit), wordChars.contains(scalar) {
-                    isWordStart = false
-                }
+            let hitLoc = found.location
+            let afterPrefix = hitLoc + found.length
+            
+            if hitLoc > 0, Self.isCompletionWordUnit(CFStringGetCharacterFromInlineBuffer(&inlineBuf, hitLoc - 1)) {
+                searchLocation = afterPrefix
+                continue
             }
             
-            if isWordStart, afterPrefix < totalLength {
+            if afterPrefix < totalLength {
                 var end = afterPrefix
+                var tailHash: UInt64 = 0xcbf2_9ce4_8422_2325
                 while end < totalLength {
-                    let unit = text.character(at: end)
-                    if let scalar = UnicodeScalar(unit), wordChars.contains(scalar) {
-                        end += 1
-                    } else {
-                        break
-                    }
+                    let unit = CFStringGetCharacterFromInlineBuffer(&inlineBuf, end)
+                    guard Self.isCompletionWordUnit(unit) else { break }
+                    tailHash = (tailHash ^ UInt64(unit)) &* 0x0000_0100_0000_01b3
+                    end += 1
                 }
                 if end > afterPrefix {
-                    let word = text.substring(with: NSRange(location: hit.location, length: end - hit.location))
-                    if seen.insert(word).inserted {
-                        results.append(word)
+                    let tailLen = end - afterPrefix
+                    let isDuplicate = Self.isDuplicateCompletionTail(
+                        tailHash: tailHash,
+                        afterPrefix: afterPrefix,
+                        tailLength: tailLen,
+                        inlineBuf: &inlineBuf,
+                        accepted: acceptedRangesByTailHash
+                    )
+                    if !isDuplicate {
+                        let tailRange = NSRange(location: afterPrefix, length: tailLen)
+                        acceptedRangesByTailHash[tailHash, default: []].append(tailRange)
+                        results.append(text.substring(with: NSRange(location: hitLoc, length: end - hitLoc)))
                     }
                     searchLocation = end
                     continue
                 }
             }
-            searchLocation = max(hit.location + 1, afterPrefix)
+            searchLocation = max(hitLoc + 1, afterPrefix)
         }
         return results
+    }
+    
+    
+    @inline(__always)
+    private nonisolated static func isDuplicateCompletionTail(
+        tailHash: UInt64,
+        afterPrefix: Int,
+        tailLength: Int,
+        inlineBuf: inout CFStringInlineBuffer,
+        accepted: [UInt64: [NSRange]]
+    ) -> Bool {
+        guard let bucket = accepted[tailHash] else { return false }
+        for existing in bucket where existing.length == tailLength {
+            var allEqual = true
+            var offset = 0
+            while offset < tailLength {
+                let a = CFStringGetCharacterFromInlineBuffer(&inlineBuf, existing.location + offset)
+                let b = CFStringGetCharacterFromInlineBuffer(&inlineBuf, afterPrefix + offset)
+                if a != b {
+                    allEqual = false
+                    break
+                }
+                offset += 1
+            }
+            if allEqual { return true }
+        }
+        return false
     }
     
     
@@ -6113,7 +6215,7 @@ extension EditorTextView {
         
         // store original string
         if self.partialCompletionWord == nil {
-            self.partialCompletionWord = (self.string as NSString).substring(with: charRange)
+            self.partialCompletionWord = self.backingNSString.substring(with: charRange)
         }
         
         // fix that underscore is treated as the right arrow key
@@ -6192,7 +6294,7 @@ extension EditorTextView {
         guard usedRect.insetBy(dx: -2, dy: -2).contains(containerPoint) else { return nil }
         
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
-        let nsString = self.string as NSString
+        let nsString = self.backingNSString
         guard charIndex >= 0, charIndex < nsString.length else { return nil }
         
         let lineRange = nsString.lineRange(for: NSRange(location: charIndex, length: 0))
