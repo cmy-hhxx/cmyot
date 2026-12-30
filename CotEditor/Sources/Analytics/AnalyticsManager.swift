@@ -430,6 +430,69 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     @ObservationIgnored private var cachedBusynessValue: BusynessMetrics?
     @ObservationIgnored private var cachedMoodKey: String = ""
     @ObservationIgnored private var cachedMoodValue: MoodMetrics?
+    @ObservationIgnored private var statsByDayCache: [String: DailyWritingStats] = [:]
+    @ObservationIgnored private var minStatsYearCache: Int = 9999
+    @ObservationIgnored private var remindersRevision: Int = 0
+    @ObservationIgnored private var cachedHistoricalWorkspaceKey: String = ""
+    @ObservationIgnored private var cachedHistoricalWorkspaceValue: HistoricalWorkspaceIndex?
+    @ObservationIgnored private var cachedHeatmapGridKey: String = ""
+    @ObservationIgnored private var cachedHeatmapGridSlots: [HeatmapGridSlot] = []
+    @ObservationIgnored private var cachedDetectedTodosKey: String = ""
+    @ObservationIgnored private var cachedDetectedTodosValue: [DetectedNoteTodo] = []
+    @ObservationIgnored private var cachedLocalDoneTodayKey: String = ""
+    @ObservationIgnored private var cachedLocalDoneTodayValue: [String] = []
+    
+    @ObservationIgnored private var activeDigestRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var activePersonalityRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var activeDoneTodayRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var activeActionPredictionRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var digestRefreshGeneration: UInt64 = 0
+    @ObservationIgnored private var personalityRefreshGeneration: UInt64 = 0
+    @ObservationIgnored private var doneTodayRefreshGeneration: UInt64 = 0
+    @ObservationIgnored private var actionPredictionRefreshGeneration: UInt64 = 0
+    
+    private struct HistoricalWorkspaceIndex {
+        let scoresByDay: [String: Int]
+        let minYear: Int
+    }
+    
+    private struct HeatmapGridSlot {
+        let key: String
+        let date: Date
+        let year: Int
+    }
+    
+    nonisolated(unsafe) private static let todoCheckboxPrefixRegex = try? NSRegularExpression(
+        pattern: #"^[-*•]\s*\[\s*\]\s*"#
+    )
+    nonisolated(unsafe) private static let todoKeywordPrefixRegex = try? NSRegularExpression(
+        pattern: #"^(TODO|todo|提醒|待办)[:：]?\s*"#
+    )
+    nonisolated(unsafe) private static let summaryBulletPrefixRegex = try? NSRegularExpression(
+        pattern: #"^\s*([-*•·▪︎‣]|(\d+[\.、\)）]))\s*"#
+    )
+    nonisolated(unsafe) static let actionBoilerplateRegex = try? NSRegularExpression(
+        pattern: #"(coteditor|editors?|cot|todos?|fixme|roadmap)"#
+    )
+    nonisolated(unsafe) static let actionNoiseTokenRegex = try? NSRegularExpression(
+        pattern: #"\b(test(?:ing)?|demo|sample|tmp|temp|asdf|qwer|zxcv|foo|bar|baz|xxx+|abc+|placeholder|untitled|draft)\b"#
+    )
+    nonisolated(unsafe) static let digitsRunRegex = try? NSRegularExpression(
+        pattern: #"[0-9]+"#
+    )
+    nonisolated(unsafe) static let whitespaceRunRegex = try? NSRegularExpression(
+        pattern: #"\s+"#
+    )
+    
+    nonisolated static func replaceRegex(
+        _ regex: NSRegularExpression?,
+        in text: String,
+        with replacement: String = ""
+    ) -> String {
+        guard let regex, !text.isEmpty else { return text }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
+    }
     
     private static let relativeTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -471,12 +534,198 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     }
     
     
+    func bumpRevisionForBenchmark() {
+        self.revision &+= 1
+    }
+    
+    
+    // MARK: Cooperative Refresh Task Cancellation
+    
+    var activeRefreshTaskCount: Int {
+        var count = 0
+        if self.activeDigestRefreshTask != nil { count += 1 }
+        if self.activePersonalityRefreshTask != nil { count += 1 }
+        if self.activeDoneTodayRefreshTask != nil { count += 1 }
+        if self.activeActionPredictionRefreshTask != nil { count += 1 }
+        return count
+    }
+    
+    
+    /// Cancels all in-flight asynchronous AI digest, personality, done-today, and action-prediction refresh tasks.
+    func cancelInFlightRefreshTasks() {
+        self.digestRefreshGeneration &+= 1
+        self.activeDigestRefreshTask?.cancel()
+        self.activeDigestRefreshTask = nil
+        
+        self.personalityRefreshGeneration &+= 1
+        self.activePersonalityRefreshTask?.cancel()
+        self.activePersonalityRefreshTask = nil
+        
+        self.doneTodayRefreshGeneration &+= 1
+        self.activeDoneTodayRefreshTask?.cancel()
+        self.activeDoneTodayRefreshTask = nil
+        
+        self.actionPredictionRefreshGeneration &+= 1
+        self.activeActionPredictionRefreshTask?.cancel()
+        self.activeActionPredictionRefreshTask = nil
+    }
+    
+    
+    @discardableResult
+    func replaceDigestRefreshTask(
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        self.activeDigestRefreshTask?.cancel()
+        self.digestRefreshGeneration &+= 1
+        let generation = self.digestRefreshGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.digestRefreshGeneration == generation {
+                    self.activeDigestRefreshTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        self.activeDigestRefreshTask = task
+        return task
+    }
+    
+    
+    @discardableResult
+    func replacePersonalityRefreshTask(
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        self.activePersonalityRefreshTask?.cancel()
+        self.personalityRefreshGeneration &+= 1
+        let generation = self.personalityRefreshGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.personalityRefreshGeneration == generation {
+                    self.activePersonalityRefreshTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        self.activePersonalityRefreshTask = task
+        return task
+    }
+    
+    
+    @discardableResult
+    func replaceDoneTodayRefreshTask(
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        self.activeDoneTodayRefreshTask?.cancel()
+        self.doneTodayRefreshGeneration &+= 1
+        let generation = self.doneTodayRefreshGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.doneTodayRefreshGeneration == generation {
+                    self.activeDoneTodayRefreshTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        self.activeDoneTodayRefreshTask = task
+        return task
+    }
+    
+    
+    @discardableResult
+    func replaceActionPredictionRefreshTask(
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        self.activeActionPredictionRefreshTask?.cancel()
+        self.actionPredictionRefreshGeneration &+= 1
+        let generation = self.actionPredictionRefreshGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.actionPredictionRefreshGeneration == generation {
+                    self.activeActionPredictionRefreshTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        self.activeActionPredictionRefreshTask = task
+        return task
+    }
+    
+    
+    @discardableResult
+    func scheduleDigestRefresh(force: Bool) -> Task<Void, Never> {
+        self.replaceDigestRefreshTask { [weak self] in
+            await self?.refreshDailyDigest(force: force)
+        }
+    }
+    
+    
+    @discardableResult
+    func schedulePersonalityRefresh(force: Bool) -> Task<Void, Never> {
+        self.replacePersonalityRefreshTask { [weak self] in
+            await self?.refreshPersonalityProfile(force: force)
+        }
+    }
+    
+    
+    @discardableResult
+    func scheduleDoneTodayRefresh(force: Bool = false) -> Task<Void, Never> {
+        self.replaceDoneTodayRefreshTask { [weak self] in
+            await self?.refreshDoneTodayCommentary(force: force)
+        }
+    }
+    
+    
+    @discardableResult
+    func scheduleActionPredictionsRefresh(force: Bool = false) -> Task<Void, Never> {
+        self.replaceActionPredictionRefreshTask { [weak self] in
+            await self?.refreshActionPredictions(force: force)
+        }
+    }
+    
+    
     // MARK: Date Helpers
+    
+    nonisolated static func formatDateKey(year: Int, month: Int, day: Int) -> String {
+        let y = max(0, min(9999, year))
+        let m = max(0, min(99, month))
+        let d = max(0, min(99, day))
+        let bytes: [UInt8] = [
+            UInt8(48 + (y / 1000) % 10),
+            UInt8(48 + (y / 100) % 10),
+            UInt8(48 + (y / 10) % 10),
+            UInt8(48 + y % 10),
+            45,
+            UInt8(48 + (m / 10) % 10),
+            UInt8(48 + m % 10),
+            45,
+            UInt8(48 + (d / 10) % 10),
+            UInt8(48 + d % 10),
+        ]
+        return String(decoding: bytes, as: UTF8.self)
+    }
+    
     
     static func dateKey(for date: Date = Date()) -> String {
         
         let comps = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+        return Self.formatDateKey(year: comps.year ?? 0, month: comps.month ?? 0, day: comps.day ?? 0)
+    }
+    
+    
+    private static func parseYearPrefix(_ dateKey: String) -> Int? {
+        var acc = 0
+        var digits = 0
+        for byte in dateKey.utf8 {
+            guard digits < 4 else { break }
+            guard byte >= 48 && byte <= 57 else { return nil }
+            acc = acc * 10 + Int(byte - 48)
+            digits += 1
+        }
+        return digits == 4 ? acc : nil
     }
     
     
@@ -620,17 +869,22 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         
         if let idx = self.recentDailyStats.firstIndex(where: { $0.dateKey == dateKey }) {
             apply(to: &self.recentDailyStats[idx])
+            self.statsByDayCache[dateKey] = self.recentDailyStats[idx]
         } else {
             var created = DailyWritingStats(dateKey: dateKey)
             apply(to: &created)
             let insertIdx = self.recentDailyStats.firstIndex(where: { $0.dateKey > dateKey }) ?? self.recentDailyStats.endIndex
             self.recentDailyStats.insert(created, at: insertIdx)
+            self.statsByDayCache[dateKey] = created
+        }
+        if let yearPrefix = Self.parseYearPrefix(dateKey), yearPrefix >= 2000 {
+            self.minStatsYearCache = min(self.minStatsYearCache, yearPrefix)
         }
         
         let todayKey = Self.dateKey(for: timestamp)
         if dateKey == todayKey {
             if self.storedTodayStats.dateKey != todayKey {
-                self.storedTodayStats = self.recentDailyStats.first(where: { $0.dateKey == todayKey }) ?? DailyWritingStats(dateKey: todayKey)
+                self.storedTodayStats = self.statsByDayCache[todayKey] ?? DailyWritingStats(dateKey: todayKey)
             } else {
                 apply(to: &self.storedTodayStats)
             }
@@ -684,7 +938,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
             let existingBuckets: [Int]? = if self.storedTodayStats.dateKey == targetDateKey {
                 self.storedTodayStats.hourlyTypedChars
             } else {
-                self.recentDailyStats.first(where: { $0.dateKey == targetDateKey })?.hourlyTypedChars
+                self.statsByDayCache[targetDateKey]?.hourlyTypedChars
             }
             guard let existingBuckets, existingBuckets.count == 24 else { return nil }
             var updated = existingBuckets
@@ -770,9 +1024,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         self.database.incrementDailyWritingStats(dateKey: key, documentsSaved: 1)
         self.applyInPlaceDailyStatsUpdate(dateKey: key, documentsSaved: 1, timestamp: date)
         if !Self.isRunningUnitTests {
-            Task { @MainActor [weak self] in
-                await self?.refreshPersonalityProfile(force: false)
-            }
+            self.schedulePersonalityRefresh(force: false)
         }
     }
     
@@ -849,12 +1101,26 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         
         let stats = self.database.fetchDailyWritingStats(sinceDateKey: "2000-01-01")
         self.recentDailyStats = stats
-        self.storedTodayStats = stats.first(where: { $0.dateKey == todayKey }) ?? DailyWritingStats(dateKey: todayKey)
+        var byDay: [String: DailyWritingStats] = [:]
+        byDay.reserveCapacity(stats.count + 2)
+        var minYear = 9999
+        for entry in stats {
+            if byDay[entry.dateKey] == nil {
+                byDay[entry.dateKey] = entry
+            }
+            if let yp = Self.parseYearPrefix(entry.dateKey), yp >= 2000, yp < minYear {
+                minYear = yp
+            }
+        }
+        self.statsByDayCache = byDay
+        self.minStatsYearCache = minYear
+        self.storedTodayStats = byDay[todayKey] ?? DailyWritingStats(dateKey: todayKey)
         
         self.recentAIEvents = self.database.fetchAIUsageEvents(sinceDateKey: aiSinceKey, limit: 5_000)
         self.todayDigest = self.database.fetchDailyAIDigest(forDateKey: todayKey)
             ?? self.database.fetchRecentDailyAIDigests(limit: 1).first
         self.reminders = self.database.fetchAllReminders()
+        self.remindersRevision &+= 1
         
         let rawPersonality = self.database.string(forKey: CotLocalDatabase.ConfigKey.userPersonalityProfileJSON)
         if !rawPersonality.isEmpty,
@@ -1306,23 +1572,66 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         
         let calendar = Calendar.current
         let currentYear = calendar.component(.year, from: referenceDate)
-        var minYear = currentYear - 1
-        
-        for stat in self.recentDailyStats {
-            if let yearPrefix = Int(stat.dateKey.prefix(4)), yearPrefix >= 2000 {
-                minYear = min(minYear, yearPrefix)
-            }
-        }
-        for doc in self.database.documents {
-            let year = calendar.component(.year, from: doc.updatedAt)
-            if year >= 2000 { minYear = min(minYear, year) }
-        }
-        for report in self.database.weeklyReports {
-            let year = calendar.component(.year, from: report.updatedAt)
-            if year >= 2000 { minYear = min(minYear, year) }
-        }
+        var minYear = min(currentYear - 1, self.minStatsYearCache)
+        let workspaceIndex = self.resolvedHistoricalWorkspaceIndex(calendar: calendar)
+        minYear = min(minYear, workspaceIndex.minYear)
         
         return Array(min(minYear, currentYear)...currentYear)
+    }
+    
+    
+    private func resolvedHistoricalWorkspaceIndex(calendar: Calendar) -> HistoricalWorkspaceIndex {
+        let latestReportStamp = self.database.weeklyReports.first?.updatedAt.timeIntervalSinceReferenceDate ?? 0
+        let cacheKey = "\(self.database.documentsRevision)|\(self.database.weeklyReports.count)|\(latestReportStamp)"
+        if cacheKey == self.cachedHistoricalWorkspaceKey, let cached = self.cachedHistoricalWorkspaceValue {
+            return cached
+        }
+        
+        var scoresByDay: [String: Int] = [:]
+        var minYear = 9999
+        for doc in self.database.documents {
+            let comps = calendar.dateComponents([.year, .month, .day], from: doc.updatedAt)
+            let year = comps.year ?? 0
+            if year >= 2000 && year < minYear { minYear = year }
+            let key = Self.formatDateKey(year: year, month: comps.month ?? 0, day: comps.day ?? 0)
+            scoresByDay[key, default: 0] += max(1, min(600, doc.content.utf16.count / 4))
+        }
+        for report in self.database.weeklyReports {
+            let comps = calendar.dateComponents([.year, .month, .day], from: report.updatedAt)
+            let year = comps.year ?? 0
+            if year >= 2000 && year < minYear { minYear = year }
+            let key = Self.formatDateKey(year: year, month: comps.month ?? 0, day: comps.day ?? 0)
+            scoresByDay[key, default: 0] += max(1, min(600, report.content.utf16.count / 4))
+        }
+        
+        let built = HistoricalWorkspaceIndex(scoresByDay: scoresByDay, minYear: minYear)
+        self.cachedHistoricalWorkspaceKey = cacheKey
+        self.cachedHistoricalWorkspaceValue = built
+        return built
+    }
+    
+    
+    private func resolvedHeatmapGridSlots(
+        gridStart: Date,
+        totalCells: Int,
+        calendar: Calendar
+    ) -> [HeatmapGridSlot] {
+        let gridKey = "\(gridStart.timeIntervalSinceReferenceDate)|\(totalCells)|\(calendar.timeZone.secondsFromGMT())"
+        if gridKey == self.cachedHeatmapGridKey, self.cachedHeatmapGridSlots.count == totalCells {
+            return self.cachedHeatmapGridSlots
+        }
+        var slots: [HeatmapGridSlot] = []
+        slots.reserveCapacity(totalCells)
+        for offset in 0..<totalCells {
+            let day = calendar.date(byAdding: .day, value: offset, to: gridStart) ?? gridStart
+            let comps = calendar.dateComponents([.year, .month, .day], from: day)
+            let year = comps.year ?? 0
+            let key = Self.formatDateKey(year: year, month: comps.month ?? 0, day: comps.day ?? 0)
+            slots.append(HeatmapGridSlot(key: key, date: day, year: year))
+        }
+        self.cachedHeatmapGridKey = gridKey
+        self.cachedHeatmapGridSlots = slots
+        return slots
     }
     
     
@@ -1334,18 +1643,9 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         calendar: Calendar
     ) -> [HeatmapDayCell] {
         
-        let statsByDay = self.writingStatsByDay
-        
-        // Backfill historical document / weekly-report modification activity for days before telemetry existed.
-        var historicalDocsByDay: [String: Int] = [:]
-        for doc in self.database.documents {
-            let key = Self.dateKey(for: doc.updatedAt)
-            historicalDocsByDay[key, default: 0] += max(1, min(600, doc.content.utf16.count / 4))
-        }
-        for report in self.database.weeklyReports {
-            let key = Self.dateKey(for: report.updatedAt)
-            historicalDocsByDay[key, default: 0] += max(1, min(600, report.content.utf16.count / 4))
-        }
+        let today = self.todayStats
+        let historicalDocsByDay = self.resolvedHistoricalWorkspaceIndex(calendar: calendar).scoresByDay
+        let slots = self.resolvedHeatmapGridSlots(gridStart: gridStart, totalCells: totalCells, calendar: calendar)
         
         struct RawDay {
             let key: String
@@ -1358,24 +1658,23 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         
         var rawScores: [RawDay] = []
         rawScores.reserveCapacity(totalCells)
+        var activeScores: [Int] = []
+        activeScores.reserveCapacity(totalCells)
         
-        for offset in 0..<totalCells {
-            let day = calendar.date(byAdding: .day, value: offset, to: gridStart) ?? gridStart
-            let key = Self.dateKey(for: day)
-            let isOutOfYear = targetYear.map { calendar.component(.year, from: day) != $0 } ?? false
-            let isFuture = !isOutOfYear && (day > todayStart)
-            let stat = isOutOfYear ? nil : statsByDay[key]
+        for slot in slots {
+            let isOutOfYear = targetYear.map { slot.year != $0 } ?? false
+            let isFuture = !isOutOfYear && (slot.date > todayStart)
+            let stat = isOutOfYear ? nil : self.writingStat(forDateKey: slot.key, today: today)
             let directScore = Self.heatmapActivityScore(stat)
-            let fallbackScore = (isOutOfYear || isFuture) ? 0 : (historicalDocsByDay[key] ?? 0)
+            let fallbackScore = (isOutOfYear || isFuture) ? 0 : (historicalDocsByDay[slot.key] ?? 0)
             let score = (isOutOfYear || isFuture) ? 0 : max(directScore, fallbackScore)
-            rawScores.append(RawDay(key: key, date: day, stat: stat, score: score, isFuture: isFuture, isOutOfYear: isOutOfYear))
+            if !isOutOfYear && !isFuture && score > 0 {
+                activeScores.append(score)
+            }
+            rawScores.append(RawDay(key: slot.key, date: slot.date, stat: stat, score: score, isFuture: isFuture, isOutOfYear: isOutOfYear))
         }
         
-        let activeScores = rawScores
-            .lazy
-            .filter { !$0.isOutOfYear && !$0.isFuture && $0.score > 0 }
-            .map(\.score)
-            .sorted()
+        activeScores.sort()
         let p92Index = activeScores.isEmpty ? 0 : min(activeScores.count - 1, Int(Double(activeScores.count - 1) * 0.92))
         let referencePeak = max(120, activeScores.isEmpty ? 120 : activeScores[p92Index])
         
@@ -1437,8 +1736,13 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     }
     
     
+    private func writingStat(forDateKey key: String, today: DailyWritingStats) -> DailyWritingStats? {
+        key == today.dateKey ? today : self.statsByDayCache[key]
+    }
+    
+    
     private var writingStatsByDay: [String: DailyWritingStats] {
-        var stats = Dictionary(self.recentDailyStats.lazy.map { ($0.dateKey, $0) }, uniquingKeysWith: { first, _ in first })
+        var stats = self.statsByDayCache
         let today = self.todayStats
         stats[today.dateKey] = today
         return stats
@@ -1457,12 +1761,12 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         let clampedDays = max(1, min(90, days))
         let calendar = Calendar.current
         let todayStart = calendar.startOfDay(for: referenceDate)
-        let byKey = self.writingStatsByDay
+        let today = self.todayStats
         
         return (0..<clampedDays).reversed().map { offset in
             let day = calendar.date(byAdding: .day, value: -offset, to: todayStart) ?? todayStart
             let key = Self.dateKey(for: day)
-            return byKey[key] ?? DailyWritingStats(dateKey: key, updatedAt: day)
+            return self.writingStat(forDateKey: key, today: today) ?? DailyWritingStats(dateKey: key, updatedAt: day)
         }
     }
     
@@ -1522,25 +1826,15 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         let calendar = Calendar.current
         let todayStart = calendar.startOfDay(for: referenceDate)
         guard let gridStart = Self.heatmapStart(weeks: 53, todayStart: todayStart, calendar: calendar) else { return 0 }
-        let statsByDay = self.writingStatsByDay
-        var historicalDays: Set<String>?
+        let today = self.todayStats
+        let historicalScores = self.resolvedHistoricalWorkspaceIndex(calendar: calendar).scoresByDay
         
         func isActive(_ day: Date) -> Bool {
             let key = Self.dateKey(for: day)
-            if Self.heatmapActivityScore(statsByDay[key]) > 0 { return true }
-            if historicalDays == nil {
-                // Every stored document or report contributes at least one point to its day.
-                var days = Set<String>()
-                let tomorrow = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? .distantFuture
-                for document in self.database.documents where document.updatedAt >= gridStart && document.updatedAt < tomorrow {
-                    days.insert(Self.dateKey(for: document.updatedAt))
-                }
-                for report in self.database.weeklyReports where report.updatedAt >= gridStart && report.updatedAt < tomorrow {
-                    days.insert(Self.dateKey(for: report.updatedAt))
-                }
-                historicalDays = days
+            if Self.heatmapActivityScore(self.writingStat(forDateKey: key, today: today)) > 0 {
+                return true
             }
-            return historicalDays?.contains(key) == true
+            return (historicalScores[key] ?? 0) > 0
         }
         
         var streak = 0
@@ -1611,7 +1905,23 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     
     private func aiEventsInWindow(days: Int, referenceDate: Date) -> [AIUsageEvent] {
         let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: referenceDate) ?? referenceDate
-        return self.recentAIEvents.filter { $0.timestamp >= cutoff }
+        let events = self.recentAIEvents
+        guard !events.isEmpty else { return [] }
+        // Fast path: `recentAIEvents` is maintained descending by `timestamp`; binary-search cutoff boundary.
+        if events.count <= 2 || (events.first!.timestamp >= events.last!.timestamp) {
+            var lo = 0
+            var hi = events.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if events[mid].timestamp >= cutoff {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            return Array(events.prefix(lo))
+        }
+        return events.filter { $0.timestamp >= cutoff }
     }
     
     
@@ -1754,6 +2064,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     private func reloadRemindersOnly() {
         
         self.reminders = self.database.fetchAllReminders()
+        self.remindersRevision &+= 1
         self.revision &+= 1
     }
     
@@ -1825,32 +2136,41 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     
     /// Scans today's edited documents for candidate action or tomorrow items that haven't been added as reminders yet.
     func detectedNoteTodos(limit: Int = 4) -> [DetectedNoteTodo] {
+        guard limit > 0 else { return [] }
+        let now = Date()
+        let calendar = Calendar.current
+        let todayStart = calendar.startOfDay(for: now)
+        let todayKey = Self.dateKey(for: todayStart)
+        let cacheKey = "\(todayKey)|\(limit)|\(self.database.documentsRevision)|\(self.remindersRevision)"
+        if cacheKey == self.cachedDetectedTodosKey {
+            return self.cachedDetectedTodosValue
+        }
         
-        let todayKey = Self.dateKey()
+        let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? .distantFuture
         let existingTitles = Set(self.reminders.map { $0.title.lowercased() })
         var results: [DetectedNoteTodo] = []
         var seen = Set<String>()
         
-        let candidateDocs = self.database.documents.filter {
-            !$0.id.hasPrefix("weekly:") && Self.dateKey(for: $0.updatedAt) == todayKey
-        }
-        
-        for record in candidateDocs {
-            let lines = record.content.components(separatedBy: .newlines)
-            for rawLine in lines {
+        for record in self.database.documents {
+            guard !record.id.hasPrefix("weekly:"),
+                  record.updatedAt >= todayStart && record.updatedAt < tomorrowStart
+            else { continue }
+            
+            var foundLimit = false
+            record.content.enumerateLines { rawLine, stop in
                 let line = rawLine.trimmingCharacters(in: .whitespaces)
-                guard line.count >= 4, line.count <= 90 else { continue }
+                guard line.count >= 4, line.count <= 90 else { return }
                 let lower = line.lowercased()
-                let isTodoMarker = line.hasPrefix("- [ ]") || line.hasPrefix("* [ ]") || lower.contains("todo") || line.contains("明天") || line.contains("提醒")
-                guard isTodoMarker else { continue }
+                let isTodoMarker = line.hasPrefix("- [ ]") || line.hasPrefix("* [ ]")
+                    || lower.contains("todo") || line.contains("明天") || line.contains("提醒")
+                guard isTodoMarker else { return }
                 
-                let clean = line
-                    .replacingOccurrences(of: #"^[-*•]\s*\[\s*\]\s*"#, with: "", options: .regularExpression)
-                    .replacingOccurrences(of: #"^(TODO|todo|提醒|待办)[:：]?\s*"#, with: "", options: .regularExpression)
+                let strippedBox = Self.replaceRegex(Self.todoCheckboxPrefixRegex, in: line)
+                let clean = Self.replaceRegex(Self.todoKeywordPrefixRegex, in: strippedBox)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard clean.count >= 3 else { continue }
+                guard clean.count >= 3 else { return }
                 let key = clean.lowercased()
-                guard !existingTitles.contains(key), seen.insert(key).inserted else { continue }
+                guard !existingTitles.contains(key), seen.insert(key).inserted else { return }
                 
                 results.append(DetectedNoteTodo(
                     text: clean,
@@ -1858,10 +2178,14 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
                     suggestedForTomorrow: line.contains("明天") || lower.contains("tomorrow")
                 ))
                 if results.count >= limit {
-                    return results
+                    foundLimit = true
+                    stop = true
                 }
             }
+            if foundLimit { break }
         }
+        self.cachedDetectedTodosKey = cacheKey
+        self.cachedDetectedTodosValue = results
         return results
     }
     
@@ -1992,6 +2316,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
                 disablesThinking: !AINextTokenPredictor.isPureReasoningModel(config.model)
             )
             let response = try await client.sendWithUsage(messages)
+            try Task.checkCancellation()
             let elapsed = start.duration(to: clock.now)
             let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
             
@@ -2021,6 +2346,8 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
                 self.database.saveDailyAIDigest(fallback)
                 self.reloadFromDatabase()
             }
+        } catch is CancellationError {
+            return
         } catch {
             if force {
                 self.digestErrorMessage = "AI 总结暂时失败：\(error.localizedDescription)"
@@ -2037,8 +2364,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
         guard !cleaned.isEmpty, maxPoints > 0 else { return [] }
         
         let stripBulletPrefix: (String) -> String = { line in
-            line
-                .replacingOccurrences(of: #"^\s*([-*•·▪︎‣]|(\d+[\.、\)）]))\s*"#, with: "", options: .regularExpression)
+            Self.replaceRegex(Self.summaryBulletPrefixRegex, in: line)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         
@@ -2240,9 +2566,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
     /// Returns a 24-element hourly activity array (`0...23`) for `dateKey`, falling back to document/AI timestamps.
     func hourlyWritingPulse(for dateKey: String) -> [Int] {
         
-        let stat: DailyWritingStats? = (dateKey == self.todayStats.dateKey)
-            ? self.todayStats
-            : self.recentDailyStats.first(where: { $0.dateKey == dateKey })
+        let stat: DailyWritingStats? = self.writingStat(forDateKey: dateKey, today: self.todayStats)
         
         if let hourly = stat?.hourlyTypedChars, hourly.count == 24, hourly.contains(where: { $0 > 0 }) {
             return hourly
@@ -2366,6 +2690,7 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
                 disablesThinking: !AINextTokenPredictor.isPureReasoningModel(config.model)
             )
             let response = try await client.sendWithUsage(messages)
+            try Task.checkCancellation()
             let elapsed = start.duration(to: clock.now)
             let latencyMs = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
             
@@ -2393,6 +2718,8 @@ nonisolated struct TouchedManuscriptItem: Identifiable, Sendable, Equatable {
                     self.personalityErrorMessage = "AI 返回格式未能解析，已保留本地初判。"
                 }
             }
+        } catch is CancellationError {
+            return
         } catch {
             if existing == nil || force {
                 self.saveLocalPersonalityFallback(fingerprint: corpus.fingerprint)
@@ -2964,19 +3291,18 @@ extension AnalyticsManager {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         
-        var stripped = trimmed.lowercased()
-            .replacingOccurrences(of: #"(coteditor|editors?|cot|todos?|fixme|roadmap)"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\b(test(?:ing)?|demo|sample|tmp|temp|asdf|qwer|zxcv|foo|bar|baz|xxx+|abc+|placeholder|untitled|draft)\b"#, with: "", options: .regularExpression)
+        var stripped = Self.replaceRegex(Self.actionBoilerplateRegex, in: trimmed.lowercased())
+        stripped = Self.replaceRegex(Self.actionNoiseTokenRegex, in: stripped)
             .replacingOccurrences(of: "测试", with: "")
             .replacingOccurrences(of: "优化", with: "")
             .replacingOccurrences(of: "待办", with: "")
             .replacingOccurrences(of: "清单", with: "")
             .replacingOccurrences(of: "事项", with: "")
-            .replacingOccurrences(of: #"[0-9]+"#, with: "", options: .regularExpression)
+        stripped = Self.replaceRegex(Self.digitsRunRegex, in: stripped)
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols))
         
         // Remove whitespace inside to measure genuine semantic characters
-        stripped = stripped.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        stripped = Self.replaceRegex(Self.whitespaceRunRegex, in: stripped)
         guard stripped.count >= 3 else { return false }
         
         // Reject repeated single-character spam like "aaa", "哈哈哈", "一一一"
@@ -3293,8 +3619,9 @@ extension AnalyticsManager {
     /// Builds witty, candid local commentary grounded in today's real writing metrics and touched work.
     private func buildLivelyLocalDoneTodayCommentary() -> [String] {
         let now = Date()
-        let hour = Calendar.current.component(.hour, from: now)
         let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: now)
+        let todayKey = Self.dateKey(for: now)
         let rawTodayStats = self.todayStats
         let effectiveStats: DailyWritingStats = {
             if hour < 6,
@@ -3302,7 +3629,7 @@ extension AnalyticsManager {
                let yesterday = calendar.date(byAdding: .day, value: -1, to: now)
             {
                 let yKey = Self.dateKey(for: yesterday)
-                if let yStats = self.recentDailyStats.first(where: { $0.dateKey == yKey }),
+                if let yStats = self.statsByDayCache[yKey],
                    (yStats.typedChars + yStats.aiCompletedChars + yStats.documentsSaved) > 0
                 {
                     return yStats
@@ -3311,13 +3638,18 @@ extension AnalyticsManager {
             return rawTodayStats
         }()
         let stats = effectiveStats
+        let digestKey = self.todayDigest?.sourceFingerprint ?? ""
+        let cacheKey = "\(todayKey)|\(hour)|\(self.database.documentsRevision)|\(stats.typedChars)|\(stats.aiCompletedChars)|\(stats.aiRequests)|\(stats.filesCreated)|\(stats.documentsSaved)|\(digestKey)"
+        if cacheKey == self.cachedLocalDoneTodayKey, !self.cachedLocalDoneTodayValue.isEmpty {
+            return self.cachedLocalDoneTodayValue
+        }
+        
         let totalChars = stats.typedChars + stats.aiCompletedChars
-        let todayDocs = self.database.documents
-            .filter {
-                !$0.id.hasPrefix("weekly:")
-                    && (calendar.isDateInToday($0.updatedAt) || (hour < 6 && now.timeIntervalSince($0.updatedAt) <= 24 * 3600))
-                    && Self.isMeaningfulDocumentContent($0.content)
-            }
+        let hasTodayDocs = self.database.documents.contains {
+            !$0.id.hasPrefix("weekly:")
+                && (calendar.isDateInToday($0.updatedAt) || (hour < 6 && now.timeIntervalSince($0.updatedAt) <= 24 * 3600))
+                && Self.isMeaningfulDocumentContent($0.content)
+        }
         
         var points: [String] = []
         
@@ -3348,7 +3680,7 @@ extension AnalyticsManager {
             points.append("一顿新建草稿，坑挖得比谁都欢，别光顾着爽，回头记得把坑填上。")
         } else if stats.documentsSaved >= 5 {
             points.append("疯狂狂按保存键，安全感拉满，稳得一批，绝不让电脑白嫖你半行心血。")
-        } else if !todayDocs.isEmpty {
+        } else if hasTodayDocs {
             points.append("盯着核心文稿来回打磨，没瞎切窗口乱逛，专注度拉满。")
         }
         
@@ -3362,7 +3694,7 @@ extension AnalyticsManager {
         if points.count < 3 {
             let knownTitles = self.database.documents.map(\.title) + self.database.weeklyReports.map(\.title)
             if let digest = self.todayDigest,
-               digest.dateKey == Self.dateKey(),
+               digest.dateKey == todayKey,
                digest.modelUsed != "本地摘要"
             {
                 for item in Self.structuredSummaryPoints(from: digest.summary, maxPoints: 3) {
@@ -3378,7 +3710,10 @@ extension AnalyticsManager {
             }
         }
         
-        return Array(points.prefix(4))
+        let resolved = Array(points.prefix(4))
+        self.cachedLocalDoneTodayKey = cacheKey
+        self.cachedLocalDoneTodayValue = resolved
+        return resolved
     }
     
     
@@ -3460,6 +3795,7 @@ extension AnalyticsManager {
                 AIMessage(role: .system, text: systemPrompt),
                 AIMessage(role: .user, text: userPrompt),
             ])
+            try Task.checkCancellation()
             let knownTitles = self.database.documents.map(\.title) + self.database.weeklyReports.map(\.title)
             let parsed = Self.parseDoneTodayCommentary(from: response.text, knownTitles: knownTitles)
             if !parsed.isEmpty {
@@ -3476,6 +3812,8 @@ extension AnalyticsManager {
                 self.revision &+= 1
                 return
             }
+        } catch is CancellationError {
+            return
         } catch {
             // Fall through to witty local commentary
         }
@@ -3731,6 +4069,7 @@ extension AnalyticsManager {
                 AIMessage(role: .system, text: systemPrompt),
                 AIMessage(role: .user, text: userPrompt),
             ])
+            try Task.checkCancellation()
             let parsed = Self.parseActionPredictions(from: response.text, documents: recentDocs)
             if !parsed.isEmpty {
                 self.persistActionPredictions(parsed, isAI: true, fingerprint: corpus.fingerprint)
@@ -3745,6 +4084,8 @@ extension AnalyticsManager {
                 )
                 return
             }
+        } catch is CancellationError {
+            return
         } catch {
             // Fall through cleanly to local document heuristic prediction
         }

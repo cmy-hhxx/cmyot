@@ -440,4 +440,169 @@ struct OvernightCharacterizationTests {
         #expect(docVC.activeBoardIntentTaskCount == 0)
         #expect(tab.boardState == nil)
     }
+    
+    
+    // MARK: - 8. T3-04: AnalyticsManager 365-Day Heatmap, Snapshot & Todo Scan Benchmark
+    
+    @Test func analyticsManager365DaySnapshotAndTodoScanPreserveExactMetricsAndBeatBaseline() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cot-analytics-bench-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let db = CotLocalDatabase(customURL: tempDir.appendingPathComponent("analytics_bench.sqlite3"))
+        db.createStructuredAssetTablesIfNeeded(skipStarterSeeds: true)
+        
+        let calendar = Calendar.current
+        let now = Date()
+        let todayStart = calendar.startOfDay(for: now)
+        
+        db.withTransaction {
+            for offset in 0..<365 {
+                let day = calendar.date(byAdding: .day, value: -offset, to: todayStart) ?? todayStart
+                let key = AnalyticsManager.dateKey(for: day)
+                if offset % 7 != 6 {
+                    db.incrementDailyWritingStats(
+                        dateKey: key,
+                        typedChars: 350 + (offset % 19) * 95,
+                        aiCompletedChars: 80 + (offset % 11) * 24,
+                        aiCompletionAccepts: 2 + (offset % 5),
+                        filesCreated: offset % 4 == 0 ? 1 : 0,
+                        documentsSaved: 1 + (offset % 6),
+                        aiRequests: 2 + (offset % 7),
+                        inputTokens: 900 + offset * 4,
+                        outputTokens: 280 + offset * 2,
+                        localHits: 1 + (offset % 4),
+                        hourBucket: (9 + offset) % 24
+                    )
+                }
+            }
+            for i in 0..<80 {
+                let isTodayDoc = (i < 12)
+                let body = """
+                # 架构演进记录 \(i)
+                今天围绕核心模块拆解与渲染帧率做了系统性压测，重点检查主线程是否存在同步阻塞或重复遍历。
+                - [ ] 核对子系统 \(i % 6) 的异步取消边界与状态隔离
+                TODO: 明天补齐通道 \(i % 5) 的多轮生命周期压力验证
+                补充观察：保持接口精简与纯函数可测性可以显著降低回归风险。
+                """
+                db.saveDocument(
+                    id: "bench-doc-\(i)",
+                    title: "架构演进记录-\(i)",
+                    filePath: nil,
+                    syntax: "Markdown",
+                    content: String(repeating: body + "\n", count: isTodayDoc ? 3 : 2),
+                    groupName: "Engineering"
+                )
+            }
+            for e in 0..<240 {
+                let ts = now.addingTimeInterval(-Double(e * 3_600))
+                db.insertAIUsageEvent(AIUsageEvent(
+                    dateKey: AnalyticsManager.dateKey(for: ts),
+                    timestamp: ts,
+                    feature: e % 3 == 0 ? "nextToken" : "summarize",
+                    model: e % 2 == 0 ? "deepseek-chat" : "gpt-4o-mini",
+                    provider: "Custom",
+                    inputTokens: 420 + (e % 50) * 10,
+                    outputTokens: 140 + (e % 30) * 6,
+                    latencyMs: 310 + (e % 90) * 4,
+                    success: true
+                ))
+            }
+        }
+        
+        let bulkAnchor = calendar.date(byAdding: .day, value: -180, to: todayStart) ?? todayStart
+        let benchmarkYear = calendar.component(.year, from: bulkAnchor)
+        
+        let manager = AnalyticsManager(database: db)
+        let initialSnapshot = DashboardSnapshot.build(analytics: manager, selectedYear: benchmarkYear, version: 0)
+        let initialTodos = manager.detectedNoteTodos(limit: 4)
+        #expect(initialSnapshot.yearlyHeatmap.activeDays >= 150)
+        #expect(initialSnapshot.currentStreak == 6)
+        #expect(initialSnapshot.days14.count == 14)
+        #expect(initialTodos.count == 4)
+        
+        // Warmup 1 iteration
+        _ = DashboardSnapshot.build(analytics: manager, selectedYear: benchmarkYear, version: 1)
+        _ = manager.detectedNoteTodos(limit: 4)
+        
+        // 5-run median over 20 revision-invalidated DashboardSnapshot + detectedNoteTodos cycles per sample
+        let clock = ContinuousClock()
+        var samplesMs: [Double] = []
+        for sampleIdx in 0..<5 {
+            let start = clock.now
+            for step in 0..<20 {
+                manager.bumpRevisionForBenchmark()
+                let snap = DashboardSnapshot.build(analytics: manager, selectedYear: benchmarkYear, version: sampleIdx * 20 + step)
+                let todos = manager.detectedNoteTodos(limit: 4)
+                #expect(snap.yearlyHeatmap.activeDays == initialSnapshot.yearlyHeatmap.activeDays)
+                #expect(snap.yearlyHeatmap.totalTypedChars == initialSnapshot.yearlyHeatmap.totalTypedChars)
+                #expect(todos.count == 4)
+            }
+            let elapsed = start.duration(to: clock.now)
+            let ms = Double(elapsed.components.seconds) * 1_000.0
+                + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+            samplesMs.append(ms)
+        }
+        let sorted = samplesMs.sorted()
+        let medianMs = sorted[sorted.count / 2]
+        let baselineMedianMs = 565.510
+        print("[T3-04-BENCH] analytics_20x_snapshot samples_ms=\(samplesMs) median_ms=\(String(format: "%.3f", medianMs)) baseline_ms=\(baselineMedianMs) activeDays=\(initialSnapshot.yearlyHeatmap.activeDays) streak=\(initialSnapshot.currentStreak) totalTyped=\(initialSnapshot.yearlyHeatmap.totalTypedChars)")
+        
+        // Exact functional invariants + >= 10% 5-run median improvement over 565.510ms baseline
+        #expect(initialSnapshot.currentStreak == 6)
+        #expect(medianMs <= baselineMedianMs * 0.90)
+        
+        // Cooperative cancellation verification across AnalyticsManager refresh handles
+        var committedRefreshOutputs: [String] = []
+        var staleDigestCancelled = false
+        var firstDigestStarted = false
+        
+        let staleDigestTask = manager.replaceDigestRefreshTask {
+            firstDigestStarted = true
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                try Task.checkCancellation()
+                committedRefreshOutputs.append("stale-digest")
+            } catch is CancellationError {
+                staleDigestCancelled = true
+            } catch {}
+        }
+        await Task.yield()
+        #expect(firstDigestStarted == true)
+        #expect(manager.activeRefreshTaskCount == 1)
+        
+        let freshDigestTask = manager.replaceDigestRefreshTask {
+            do {
+                try await Task.sleep(for: .milliseconds(15))
+                try Task.checkCancellation()
+                committedRefreshOutputs.append("fresh-digest")
+            } catch {}
+        }
+        await staleDigestTask.value
+        await freshDigestTask.value
+        #expect(staleDigestCancelled == true)
+        #expect(committedRefreshOutputs == ["fresh-digest"])
+        #expect(manager.activeRefreshTaskCount == 0)
+        
+        // Bulk cancelInFlightRefreshTasks cancels personality, doneToday, and actionPrediction tasks cleanly
+        var bulkCancelledCount = 0
+        let t1 = manager.replacePersonalityRefreshTask {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch is CancellationError { bulkCancelledCount += 1 } catch {}
+        }
+        let t2 = manager.replaceDoneTodayRefreshTask {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch is CancellationError { bulkCancelledCount += 1 } catch {}
+        }
+        let t3 = manager.replaceActionPredictionRefreshTask {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch is CancellationError { bulkCancelledCount += 1 } catch {}
+        }
+        await Task.yield()
+        #expect(manager.activeRefreshTaskCount == 3)
+        manager.cancelInFlightRefreshTasks()
+        #expect(manager.activeRefreshTaskCount == 0)
+        await t1.value
+        await t2.value
+        await t3.value
+        #expect(bulkCancelledCount == 3)
+    }
 }
