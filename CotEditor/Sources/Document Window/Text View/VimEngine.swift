@@ -124,9 +124,72 @@ final class VimEngine {
     private static let staleCountExpiration: TimeInterval = 3.0
     private static let maxNumericCount = 99_999
     
+    // Per-edit inline-image token presence cache so plain-text motions skip O(line) substring allocations.
+    private var observedTextStorageID: ObjectIdentifier?
+    private var textStorageEditObserver: (any NSObjectProtocol)?
+    private var textStorageEditGeneration: UInt64 = 1
+    private var cachedInlineImageGeneration: UInt64 = 0
+    private var cachedInlineImageLength: Int = -1
+    private var cachedDocumentHasInlineImageTokens: Bool = false
+    
     init(textView: NSTextView) {
         
         self.textView = textView
+        self.bindTextStorageEditObserverIfNeeded(textView.textStorage)
+    }
+    
+    
+    isolated deinit {
+        if let observer = self.textStorageEditObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+    
+    
+    private func bindTextStorageEditObserverIfNeeded(_ storage: NSTextStorage?) {
+        let nextID = storage.map(ObjectIdentifier.init)
+        guard nextID != self.observedTextStorageID else { return }
+        if let observer = self.textStorageEditObserver {
+            NotificationCenter.default.removeObserver(observer)
+            self.textStorageEditObserver = nil
+        }
+        self.observedTextStorageID = nextID
+        self.textStorageEditGeneration &+= 1
+        guard let storage else { return }
+        self.textStorageEditObserver = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: storage,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.textStorageEditGeneration &+= 1
+            }
+        }
+    }
+    
+    
+    @inline(__always)
+    private func backingNSString(of textView: NSTextView) -> NSString {
+        if let storage = textView.textStorage {
+            return storage.string as NSString
+        }
+        return textView.string as NSString
+    }
+    
+    
+    private func documentMayContainInlineImageTokens(in string: NSString) -> Bool {
+        self.bindTextStorageEditObserverIfNeeded(self.textView?.textStorage)
+        let len = string.length
+        if self.cachedInlineImageGeneration == self.textStorageEditGeneration,
+           self.cachedInlineImageLength == len
+        {
+            return self.cachedDocumentHasInlineImageTokens
+        }
+        let hasTokens = len >= 6 && string.range(of: "⟦🖼", options: .literal).location != NSNotFound
+        self.cachedInlineImageGeneration = self.textStorageEditGeneration
+        self.cachedInlineImageLength = len
+        self.cachedDocumentHasInlineImageTokens = hasTokens
+        return hasTokens
     }
     
     
@@ -1051,7 +1114,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         } else {
             count = self.resolveAcceleratedStep(for: motion)
         }
-        let string = textView.string as NSString
+        let string = self.backingNSString(of: textView)
         var location = self.currentCursorLocation()
         var isLargeJump = false
         var snapToDocumentEnd = false
@@ -2725,7 +2788,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func currentCursorLocation() -> Int {
         
         guard let textView else { return 0 }
-        let length = (textView.string as NSString).length
+        let length = self.backingNSString(of: textView).length
         if VimState.shared.mode == .visual {
             guard VimState.shared.visualOwnerID == ObjectIdentifier(textView), self.visualAnchor != nil else {
                 self.endVisual()
@@ -2782,7 +2845,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         isLargeJump: Bool = false,
         snapToDocumentEnd: Bool = false
     ) {
-        let length = (textView.string as NSString).length
+        let length = self.backingNSString(of: textView).length
         let clamped = max(0, min(location, length))
         let targetRange = NSRange(location: clamped, length: 0)
         
@@ -2993,7 +3056,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         guard let textView else { return }
         let oldLocation = textView.selectedRange().location
         let oldRect = (textView as? EditorTextView)?.vimCursorRect(at: oldLocation)
-        let length = (textView.string as NSString).length
+        let length = self.backingNSString(of: textView).length
         let clamped = max(0, min(location, length))
         let targetRange = NSRange(location: clamped, length: 0)
         
@@ -3040,7 +3103,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func lineRange(at location: Int) -> NSRange? {
         
         guard let textView else { return nil }
-        let string = textView.string as NSString
+        let string = self.backingNSString(of: textView)
         guard string.length > 0 else { return NSRange(location: 0, length: 0) }
         return string.lineRange(for: NSRange(location: min(max(0, location), string.length), length: 0))
     }
@@ -3075,16 +3138,23 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     
     private func inlineImageTokens(in range: NSRange, of string: NSString) -> [(range: NSRange, identifier: String)] {
         
-        guard range.length > 0, range.location >= 0, NSMaxRange(range) <= string.length else { return [] }
-        let slice = string.substring(with: range)
-        guard slice.contains("⟦🖼"), slice.contains("⟧") else { return [] }
+        guard self.documentMayContainInlineImageTokens(in: string),
+              range.length >= 6,
+              range.location >= 0,
+              NSMaxRange(range) <= string.length
+        else { return [] }
+        let hit = string.range(of: "⟦🖼", options: .literal, range: range)
+        guard hit.location != NSNotFound else { return [] }
         return PlainTextInlineImageStore.shared.findTokens(in: string, range: range)
     }
     
     
     private func inlineImageToken(containing location: Int, in string: NSString) -> (range: NSRange, identifier: String)? {
         
-        guard location >= 0, location < string.length else { return nil }
+        guard self.documentMayContainInlineImageTokens(in: string),
+              location >= 0,
+              location < string.length
+        else { return nil }
         let lineRange = string.lineRange(for: NSRange(location: location, length: 0))
         return self.inlineImageTokens(in: lineRange, of: string).first {
             NSLocationInRange(location, $0.range)
@@ -3095,6 +3165,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func normalizeLocationForNormalMode(_ location: Int, in string: NSString) -> Int {
         
         guard location >= 0, location < string.length else { return max(0, min(location, string.length)) }
+        guard self.documentMayContainInlineImageTokens(in: string) else { return location }
         if let token = self.inlineImageToken(containing: location, in: string) {
             return token.range.location
         }
@@ -3108,7 +3179,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func interactiveVerticalLocation(from location: Int, direction: Int) -> Int {
         
         guard let textView else { return location }
-        let string = textView.string as NSString
+        let string = self.backingNSString(of: textView)
         guard direction != 0, string.length > 0 else { return location }
         
         let currentLine = self.lineRange(at: location) ?? NSRange(location: 0, length: 0)
@@ -3122,7 +3193,9 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         {
             let windowStart = max(0, location - 4096)
             let windowEnd = min(string.length, location + 4096)
-            layoutManager.ensureLayout(forCharacterRange: NSRange(location: windowStart, length: windowEnd - windowStart))
+            if layoutManager.firstUnlaidCharacterIndex() < windowEnd {
+                layoutManager.ensureLayout(forCharacterRange: NSRange(location: windowStart, length: windowEnd - windowStart))
+            }
             
             let totalGlyphs = layoutManager.numberOfGlyphs
             if totalGlyphs > 0 {
@@ -3340,21 +3413,21 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func forwardWord(from location: Int, big: Bool) -> Int {
         
         guard let textView else { return location }
-        return Self.forwardWordLocation(in: textView.string as NSString, from: location, big: big, forOperator: false)
+        return Self.forwardWordLocation(in: self.backingNSString(of: textView), from: location, big: big, forOperator: false)
     }
     
     
     private func backwardWord(from location: Int, big: Bool) -> Int {
         
         guard let textView else { return location }
-        return Self.backwardWordLocation(in: textView.string as NSString, from: location, big: big)
+        return Self.backwardWordLocation(in: self.backingNSString(of: textView), from: location, big: big)
     }
     
     
     private func wordEnd(from location: Int, big: Bool) -> Int {
         
         guard let textView else { return location }
-        return Self.wordEndLocation(in: textView.string as NSString, from: location, big: big)
+        return Self.wordEndLocation(in: self.backingNSString(of: textView), from: location, big: big)
     }
     
     
@@ -3382,18 +3455,36 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     
     
     private static func isCJKCharacter(at index: Int, in string: NSString) -> Bool {
-        
-        let seq = string.rangeOfComposedCharacterSequence(at: index)
-        let sub = string.substring(with: seq)
-        guard let scalar = sub.unicodeScalars.first else { return false }
-        let v = scalar.value
-        return (0x4E00...0x9FFF).contains(v)
-            || (0x3400...0x4DBF).contains(v)
-            || (0x20000...0x2EBEF).contains(v)
-            || (0xF900...0xFAFF).contains(v)
-            || (0x3040...0x309F).contains(v)
-            || (0x30A0...0x30FF).contains(v)
-            || (0xAC00...0xD7AF).contains(v)
+        let u = string.character(at: index)
+        if u < 0x3040 { return false }
+        if (0x4E00...0x9FFF).contains(u)
+            || (0x3400...0x4DBF).contains(u)
+            || (0xF900...0xFAFF).contains(u)
+            || (0x3040...0x309F).contains(u)
+            || (0x30A0...0x30FF).contains(u)
+            || (0xAC00...0xD7AF).contains(u)
+        {
+            return true
+        }
+        if UTF16.isLeadSurrogate(u), index + 1 < string.length {
+            let low = string.character(at: index + 1)
+            if UTF16.isTrailSurrogate(low) {
+                let scalar = 0x10000 + ((UInt32(u - 0xD800) << 10) | UInt32(low - 0xDC00))
+                return (0x20000...0x2EBEF).contains(scalar)
+            }
+        }
+        return false
+    }
+    
+    
+    @inline(__always)
+    private static func fastComposedSequence(at idx: Int, unit: unichar, upper: Int, in string: NSString) -> NSRange {
+        if unit < 0x0080 {
+            if idx + 1 >= upper || string.character(at: idx + 1) < 0x0300 {
+                return NSRange(location: idx, length: 1)
+            }
+        }
+        return string.rangeOfComposedCharacterSequence(at: idx)
     }
     
     
@@ -3442,8 +3533,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         }
         
         while idx < upper {
-            let seq = string.rangeOfComposedCharacterSequence(at: idx)
             let ch = string.character(at: idx)
+            let seq = self.fastComposedSequence(at: idx, unit: ch, upper: upper, in: string)
             
             if ch == 10 || ch == 13 || self.isHorizontalWhitespace(ch) {
                 idx = NSMaxRange(seq)
@@ -3454,8 +3545,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
                 let start = idx
                 idx = NSMaxRange(seq)
                 while idx < upper {
-                    let nextSeq = string.rangeOfComposedCharacterSequence(at: idx)
                     let nextCh = string.character(at: idx)
+                    let nextSeq = self.fastComposedSequence(at: idx, unit: nextCh, upper: upper, in: string)
                     guard nextSeq.length == 1, self.isASCIIWordUnit(nextCh) else { break }
                     idx = NSMaxRange(nextSeq)
                 }
@@ -3467,7 +3558,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
                 let runStart = idx
                 idx = NSMaxRange(seq)
                 while idx < upper, self.isCJKCharacter(at: idx, in: string) {
-                    let nextSeq = string.rangeOfComposedCharacterSequence(at: idx)
+                    let nextCh = string.character(at: idx)
+                    let nextSeq = self.fastComposedSequence(at: idx, unit: nextCh, upper: upper, in: string)
                     idx = NSMaxRange(nextSeq)
                 }
                 let runRange = NSRange(location: runStart, length: idx - runStart)
@@ -3499,8 +3591,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
             let start = idx
             idx = NSMaxRange(seq)
             while idx < upper {
-                let nextSeq = string.rangeOfComposedCharacterSequence(at: idx)
                 let nextCh = string.character(at: idx)
+                let nextSeq = self.fastComposedSequence(at: idx, unit: nextCh, upper: upper, in: string)
                 if nextCh == 10 || nextCh == 13
                     || self.isHorizontalWhitespace(nextCh)
                     || self.isASCIIWordUnit(nextCh)

@@ -205,4 +205,123 @@ struct OvernightCharacterizationTests {
         let readOnlyMenu = textView.makeInlineImageContextMenu(for: "synthetic-img-id", tokenRange: NSRange(location: 0, length: 0))
         #expect(readOnlyMenu.items.count < editableMenu.items.count)
     }
+    
+    
+    // MARK: - 5. T3-01: VimEngine Inline-Image Token Semantics & 1,000-Motion 5-Run Median Benchmark
+    
+    @Test func vimEngine1000MotionsPreserveInlineImageTokenJumpsAndMeet5RunMedianBudget() throws {
+        // Part A: Characterize inline-image atomic token jump semantics when an inline image token IS present
+        let tokenSample = "head ⟦🖼img-01⟧ tail\nsecond line\n"
+        let tokenStorage = NSTextStorage(string: tokenSample)
+        let tokenScanner = LineEndingScanner(textStorage: tokenStorage, lineEnding: .lf)
+        let tokenTV = EditorTextView(
+            frame: NSRect(x: 0, y: 0, width: 520, height: 180),
+            textStorage: tokenStorage,
+            lineEndingScanner: tokenScanner
+        )
+        tokenTV.setSelectedRange(NSRange(location: 4, length: 0)) // space before token
+        let tokenEngine = VimEngine(textView: tokenTV)
+        let savedMode = VimState.shared.mode
+        defer { VimState.shared.mode = savedMode }
+        VimState.shared.mode = .normal
+        
+        func sendKey(_ chars: String, to engine: VimEngine, ts: TimeInterval) throws {
+            let ev = try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ts,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: 0
+            ))
+            _ = engine.handleKeyDown(ev)
+        }
+        
+        try sendKey("l", to: tokenEngine, ts: 10.0) // lands on leading '⟦' at index 5
+        #expect(tokenTV.selectedRange().location == 5)
+        try sendKey("l", to: tokenEngine, ts: 10.2) // jumps atomically past entire token to space after '⟧'
+        #expect(tokenTV.selectedRange().location > 6)
+        try sendKey("h", to: tokenEngine, ts: 10.4) // steps back onto leading '⟦' at index 5
+        #expect(tokenTV.selectedRange().location == 5)
+        
+        // Part B: 5-run median microbenchmark of 1,000 h/j/k/l/w/b motions on a plain-text code document
+        let lines = (0..<180).map { idx in
+            "func computeModuleTelemetry_\(idx)(input: [Double], scale: Double = 1.25) -> Double { return input.count > 0 ? scale * 2.0 : 0.0 }"
+        }
+        let plainDoc = lines.joined(separator: "\n")
+        let benchStorage = NSTextStorage(string: plainDoc)
+        let benchScanner = LineEndingScanner(textStorage: benchStorage, lineEnding: .lf)
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 680, height: 420))
+        let benchTV = EditorTextView(
+            frame: NSRect(x: 0, y: 0, width: 680, height: 420),
+            textStorage: benchStorage,
+            lineEndingScanner: benchScanner
+        )
+        benchTV.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        scrollView.documentView = benchTV
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        
+        let benchEngine = VimEngine(textView: benchTV)
+        let sequence = ["w", "w", "l", "l", "j", "w", "b", "h", "j", "k"] // 10 motions x 100 = 1,000 motions
+        let prebuiltEvents: [NSEvent] = try (0..<1000).map { step in
+            let key = sequence[step % sequence.count]
+            return try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 100.0 + Double(step) * 0.20,
+                windowNumber: 0,
+                context: nil,
+                characters: key,
+                charactersIgnoringModifiers: key,
+                isARepeat: false,
+                keyCode: 0
+            ))
+        }
+        
+        // Warmup 1 pass
+        benchTV.setSelectedRange(NSRange(location: 0, length: 0))
+        for ev in prebuiltEvents.prefix(100) { _ = benchEngine.handleKeyDown(ev) }
+        
+        var runSamplesMs: [Double] = []
+        var finalCursorLocation = 0
+        for _ in 0..<5 {
+            VimState.shared.mode = .normal
+            benchTV.setSelectedRange(NSRange(location: 0, length: 0))
+            let t0 = ContinuousClock.now
+            for ev in prebuiltEvents {
+                _ = benchEngine.handleKeyDown(ev)
+            }
+            let elapsed = t0.duration(to: ContinuousClock.now)
+            let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+            runSamplesMs.append(ms)
+            finalCursorLocation = benchTV.selectedRange().location
+        }
+        let sortedSamples = runSamplesMs.sorted()
+        let medianMs = sortedSamples[sortedSamples.count / 2]
+        print("[T3-01-BENCH] vim_1000_motions samples_ms=\(runSamplesMs) median_ms=\(String(format: "%.3f", medianMs)) final_loc=\(finalCursorLocation)")
+        #expect(finalCursorLocation == 7259)
+        #expect(medianMs < 56.5)
+        
+        // Part C: Verify per-edit cache invalidates immediately when an inline image token is inserted later
+        benchStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "A ⟦🖼dyn-02⟧ B ")
+        benchTV.setSelectedRange(NSRange(location: 1, length: 0))
+        try sendKey("l", to: benchEngine, ts: 500.0)
+        #expect(benchTV.selectedRange().location == 2)
+        try sendKey("l", to: benchEngine, ts: 500.2)
+        #expect(benchTV.selectedRange().location > 3)
+    }
 }
