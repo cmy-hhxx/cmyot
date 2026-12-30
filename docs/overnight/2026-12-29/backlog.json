@@ -209,7 +209,9 @@
     ],
     "hypothesis": "Cache per-edit inline-image token presence in VimEngine so normal-mode h/j/k/l/w/b motions skip repeated O(N) token scans on plain documents without inline images, cutting 1,000-motion microbenchmark median latency by >=10%.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "de3a37c29"
   },
   {
     "id": "T3-02",
