@@ -296,7 +296,9 @@
     ],
     "hypothesis": "Release NSHostingController root view in AnalyticsDashboardWindowController on window close and ensure TradingViewLightweightChartView dismantles WKWebView user scripts/loading cleanly; verify 10x open->close cycles leave zero host retention.",
     "verification_suite": "CenterLifecycleMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "205b1c81c"
   },
   {
     "id": "T4-02",
