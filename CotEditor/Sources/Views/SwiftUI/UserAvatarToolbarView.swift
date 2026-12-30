@@ -1373,99 +1373,8 @@ private struct ToolbarCapsuleTodoDropdownView: View {
                 }
             }
             
-            // Picking-up-order inspired luminous horizontal progress track
-            GeometryReader { geo in
-                let trackW = max(40, geo.size.width)
-                let fillW = max(14, trackW * elapsedRatio)
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(accentColor.opacity(self.colorScheme == .dark ? 0.20 : 0.14))
-                    
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor.opacity(0.65), accentColor],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: fillW)
-                    
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 8, height: 8)
-                        .shadow(color: accentColor.opacity(0.55), radius: 3)
-                        .offset(x: max(2, min(trackW - 10, fillW - 9)))
-                }
-            }
-            .frame(height: 10)
-            
-            // Bottom action row: Circular countdown ring + Task Title (left), tactile round action pills (right)
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .stroke(accentColor.opacity(0.22), lineWidth: 2)
-                    Circle()
-                        .trim(from: 0, to: ringRemaining)
-                        .stroke(accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                .frame(width: 18, height: 18)
-                
-                Text(item.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isCompleting ? .secondary : .primary)
-                    .strikethrough(isCompleting)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                
-                Spacer(minLength: 4)
-                
-                // Tactile circular action pills (Complete / +15m / Remove)
-                Button {
-                    self.completeItem(item)
-                } label: {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(isCompleting ? .white : accentColor)
-                        .frame(width: 26, height: 24)
-                        .background(
-                            Capsule().fill(isCompleting ? Color(red: 0.20, green: 0.72, blue: 0.45) : accentColor.opacity(0.18))
-                        )
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .help(AppLanguage.text("标记完成", en: "Complete"))
-                
-                if !isCompleting {
-                    Button {
-                        self.analytics.snoozeReminder(id: item.id, by: 15 * 60)
-                    } label: {
-                        Text("+15m")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6.5)
-                            .frame(height: 24)
-                            .background(self.subtleFill, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .help(AppLanguage.text("延后 15 分钟", en: "Snooze 15m"))
-                    
-                    Button {
-                        self.analytics.unpinReminder(id: item.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(self.subtleFill, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .help(AppLanguage.text("移除", en: "Remove"))
-                }
-            }
+            self.heroTodoProgressTrack(accentColor: accentColor, elapsedRatio: elapsedRatio)
+            self.heroTodoActionRow(item: item, accentColor: accentColor, ringRemaining: ringRemaining, isCompleting: isCompleting)
         }
         .padding(12)
         .background(
@@ -1485,6 +1394,103 @@ private struct ToolbarCapsuleTodoDropdownView: View {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .strokeBorder(accentColor.opacity(self.colorScheme == .dark ? 0.28 : 0.20), lineWidth: 0.8)
         )
+    }
+    
+    
+    private func heroTodoProgressTrack(accentColor: Color, elapsedRatio: CGFloat) -> some View {
+        GeometryReader { geo in
+            let trackW = max(40, geo.size.width)
+            let fillW = max(14, trackW * elapsedRatio)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(accentColor.opacity(self.colorScheme == .dark ? 0.20 : 0.14))
+                
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [accentColor.opacity(0.65), accentColor],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: fillW)
+                
+                Circle()
+                    .fill(.white)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: accentColor.opacity(0.55), radius: 3)
+                    .offset(x: max(2, min(trackW - 10, fillW - 9)))
+            }
+        }
+        .frame(height: 10)
+    }
+    
+    
+    private func heroTodoActionRow(item: UserReminder, accentColor: Color, ringRemaining: CGFloat, isCompleting: Bool) -> some View {
+        HStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .stroke(accentColor.opacity(0.22), lineWidth: 2)
+                Circle()
+                    .trim(from: 0, to: ringRemaining)
+                    .stroke(accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 18, height: 18)
+            
+            Text(item.title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isCompleting ? .secondary : .primary)
+                .strikethrough(isCompleting)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            
+            Spacer(minLength: 4)
+            
+            Button {
+                self.completeItem(item)
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(isCompleting ? .white : accentColor)
+                    .frame(width: 26, height: 24)
+                    .background(
+                        Capsule().fill(isCompleting ? Color(red: 0.20, green: 0.72, blue: 0.45) : accentColor.opacity(0.18))
+                    )
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .help(AppLanguage.text("标记完成", en: "Complete"))
+            
+            if !isCompleting {
+                Button {
+                    self.analytics.snoozeReminder(id: item.id, by: 15 * 60)
+                } label: {
+                    Text("+15m")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6.5)
+                        .frame(height: 24)
+                        .background(self.subtleFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(AppLanguage.text("延后 15 分钟", en: "Snooze 15m"))
+                
+                Button {
+                    self.analytics.unpinReminder(id: item.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(self.subtleFill, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(AppLanguage.text("移除", en: "Remove"))
+            }
+        }
     }
     
     
@@ -1762,95 +1768,13 @@ struct UserProfilePopoverView: View {
                         }
                     }
                 ) {
-                    Button {
-                        self.triggerAvatarFunTap()
-                    } label: {
-                        ZStack(alignment: .bottom) {
-                            Circle()
-                                .strokeBorder(ambient.accent.opacity(self.avatarPulseOpacity), lineWidth: 2)
-                                .frame(width: 78, height: 78)
-                                .scaleEffect(self.avatarPulseScale)
-                            
-                            UserAvatarCircleView(profile: active, size: 68, customImage: avatarImage)
-                                .background(
-                                    Circle()
-                                        .fill(Color(nsColor: .windowBackgroundColor))
-                                        .frame(width: 68, height: 68)
-                                )
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(
-                                            Color.white.opacity(self.isAvatarDropTargeted ? 0.90 : (self.isAvatarHovered ? 0.55 : 0.28)),
-                                            lineWidth: self.isAvatarDropTargeted ? 2.5 : 1.5
-                                        )
-                                )
-                                .scaleEffect(self.avatarSquish ? 0.85 : (self.isAvatarDropTargeted ? 1.08 : (self.isAvatarHovered ? 1.04 : 1.0)))
-                                .rotationEffect(.degrees(self.avatarSpinAngle))
-                                .shadow(
-                                    color: ambient.accent.opacity(0.36),
-                                    radius: 14,
-                                    y: 4
-                                )
-                            
-                            if self.isAvatarDropTargeted {
-                                Text(AppLanguage.text("松手换头像", en: "Drop Avatar"))
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2.5)
-                                    .background(Color.black.opacity(0.65), in: Capsule())
-                                    .offset(y: 6)
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .onHover { hovering in
-                        withAnimation(Self.spring) { self.isAvatarHovered = hovering }
-                    }
-                    .onDrop(of: [.image, .fileURL], isTargeted: self.$isAvatarDropTargeted) { providers in
-                        self.handleAvatarDrop(providers: providers)
-                    }
-                    .contextMenu {
-                        Button(AppLanguage.text("更换头像", en: "Change Avatar")) { self.pickAvatarForActiveUser() }
-                        if avatarImage != nil {
-                            Button(AppLanguage.text("恢复默认头像", en: "Reset Default Avatar")) {
-                                self.manager.updateProfile(id: active.id, avatarData: .some(nil))
-                            }
-                        }
-                        Divider()
-                        Button(AppLanguage.text("修改昵称", en: "Edit Name")) {
-                            withAnimation(Self.spring) {
-                                self.editingName = active.displayName
-                                self.isEditingName = true
-                            }
-                        }
-                    }
+                    self.interactiveAvatarButton(active: active, avatarImage: avatarImage, accent: ambient.accent)
                 }
                 
                 self.identityFooter(active: active, studioTokens: studioTokens)
                 
-                // Expandable AI Insight Bubble when tapping any orbiting danmaku pill
                 if self.isDanmakuEnabled, let tag = self.selectedTag {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(Self.toneColor(for: tag.tone))
-                            .frame(width: 6, height: 6)
-                        Text(tag.explanation.isEmpty ? (self.analytics.personalityProfile?.conceptSummary ?? tag.label) : tag.explanation)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(self.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .onTapGesture {
-                        withAnimation(Self.quick) { self.selectedTag = nil }
-                    }
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    self.selectedTagInsightBubble(tag)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1883,46 +1807,139 @@ struct UserProfilePopoverView: View {
                 )
             }
             
-            // Single quiet hairline divider separating Hero stage from Command Dock (zero nested boxes)
             Rectangle()
                 .fill(self.colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
                 .frame(height: 0.5)
             
-            // 2. Seamless 2-Tile Command Dock (数据看板 | 个人设置 / 通行证)
             self.commandDock(recent5: recent5, studioTokens: studioTokens)
             
-            // 3. Compact Horizontal Account Switcher Strip (if multiple local users exist)
             if self.manager.profiles.count > 1 {
-                Rectangle()
-                    .fill(self.colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
-                    .frame(height: 0.5)
-                
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(self.manager.profiles) { profile in
-                            self.profileSwitchPill(profile, isActive: profile.id == active.id, accent: studioTokens.accentText)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
+                self.multiAccountSwitcherStrip(active: active, accent: studioTokens.accentText)
             }
         }
         .frame(width: 348)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear {
-            self.editingName = self.manager.activeProfile.displayName
-            self.greeting = Self.nextRandomGreeting()
-            if self.isDanmakuEnabled {
-                Task {
-                    await self.analytics.refreshPersonalityProfile(force: false)
-                }
-            }
-        }
+        .onAppear(perform: self.handlePopoverAppear)
         .onChange(of: self.manager.activeProfile.id) { _, _ in
             self.editingName = self.manager.activeProfile.displayName
             self.isEditingName = false
             self.selectedTag = nil
+        }
+    }
+    
+    
+    private func handlePopoverAppear() {
+        self.editingName = self.manager.activeProfile.displayName
+        self.greeting = Self.nextRandomGreeting()
+        if self.isDanmakuEnabled {
+            Task {
+                await self.analytics.refreshPersonalityProfile(force: false)
+            }
+        }
+    }
+    
+    
+    private func interactiveAvatarButton(active: UserProfile, avatarImage: NSImage?, accent: Color) -> some View {
+        Button {
+            self.triggerAvatarFunTap()
+        } label: {
+            ZStack(alignment: .bottom) {
+                Circle()
+                    .strokeBorder(accent.opacity(self.avatarPulseOpacity), lineWidth: 2)
+                    .frame(width: 78, height: 78)
+                    .scaleEffect(self.avatarPulseScale)
+                
+                UserAvatarCircleView(profile: active, size: 68, customImage: avatarImage)
+                    .background(
+                        Circle()
+                            .fill(Color(nsColor: .windowBackgroundColor))
+                            .frame(width: 68, height: 68)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                Color.white.opacity(self.isAvatarDropTargeted ? 0.90 : (self.isAvatarHovered ? 0.55 : 0.28)),
+                                lineWidth: self.isAvatarDropTargeted ? 2.5 : 1.5
+                            )
+                    )
+                    .scaleEffect(self.avatarSquish ? 0.85 : (self.isAvatarDropTargeted ? 1.08 : (self.isAvatarHovered ? 1.04 : 1.0)))
+                    .rotationEffect(.degrees(self.avatarSpinAngle))
+                    .shadow(color: accent.opacity(0.36), radius: 14, y: 4)
+                
+                if self.isAvatarDropTargeted {
+                    Text(AppLanguage.text("松手换头像", en: "Drop Avatar"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Color.black.opacity(0.65), in: Capsule())
+                        .offset(y: 6)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .onHover { hovering in
+            withAnimation(Self.spring) { self.isAvatarHovered = hovering }
+        }
+        .onDrop(of: [.image, .fileURL], isTargeted: self.$isAvatarDropTargeted) { providers in
+            self.handleAvatarDrop(providers: providers)
+        }
+        .contextMenu {
+            Button(AppLanguage.text("更换头像", en: "Change Avatar")) { self.pickAvatarForActiveUser() }
+            if avatarImage != nil {
+                Button(AppLanguage.text("恢复默认头像", en: "Reset Default Avatar")) {
+                    self.manager.updateProfile(id: active.id, avatarData: .some(nil))
+                }
+            }
+            Divider()
+            Button(AppLanguage.text("修改昵称", en: "Edit Name")) {
+                withAnimation(Self.spring) {
+                    self.editingName = active.displayName
+                    self.isEditingName = true
+                }
+            }
+        }
+    }
+    
+    
+    private func selectedTagInsightBubble(_ tag: UserPersonalityTag) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(Self.toneColor(for: tag.tone))
+                .frame(width: 6, height: 6)
+            Text(tag.explanation.isEmpty ? (self.analytics.personalityProfile?.conceptSummary ?? tag.label) : tag.explanation)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(self.surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture {
+            withAnimation(Self.quick) { self.selectedTag = nil }
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+    }
+    
+    
+    @ViewBuilder
+    private func multiAccountSwitcherStrip(active: UserProfile, accent: Color) -> some View {
+        Rectangle()
+            .fill(self.colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+            .frame(height: 0.5)
+        
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(self.manager.profiles) { profile in
+                    self.profileSwitchPill(profile, isActive: profile.id == active.id, accent: accent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
     

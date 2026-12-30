@@ -1920,74 +1920,7 @@ private struct DashboardNewsColumnCard: View {
         let outerV: CGFloat = (self.compact || self.tightPadding) ? 10 : 12
         
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    self.onOpenWorkspace(nil)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("NEWS")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(self.palette.pine)
-                        
-                        Image(systemName: "chevron.right")
-                            .symbolRenderingMode(.hierarchical)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(self.palette.mutedInk)
-                    }
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                
-                Spacer(minLength: 4)
-                
-                if !self.compact {
-                    HStack(spacing: 2) {
-                        ForEach(NewsFeedCategory.allCases) { cat in
-                            let active = (self.newsService.selectedCategory == cat)
-                            Button {
-                                self.newsService.selectedCategory = cat
-                                self.newsService.prefetchCovers(for: cat, limit: 8)
-                                if self.newsService.feedItems(for: cat).isEmpty {
-                                    Task {
-                                        await self.newsService.refreshFeed(for: cat, visibleCount: 4, forceNetwork: true)
-                                    }
-                                }
-                            } label: {
-                                Text(cat == .xSocial ? "X" : cat.label)
-                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
-                                    .foregroundStyle(active ? self.palette.pine : self.palette.secondaryInk)
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 20)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(active ? self.palette.tokens.card : Color.clear)
-                                    )
-                                    .shadow(color: active ? Color.black.opacity(self.palette.tokens.isDark ? 0.20 : 0.06) : .clear, radius: 1, x: 0, y: 0.5)
-                                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .pointerStyle(.link)
-                        }
-                    }
-                    .padding(2)
-                    .background(self.palette.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                
-                DashboardRefreshIconButton(
-                    isRefreshing: self.newsService.isLoading,
-                    palette: self.palette
-                ) {
-                    let visibleSlots = self.compact ? 2 : 4
-                    Task {
-                        await self.newsService.refreshFeed(
-                            for: self.newsService.selectedCategory,
-                            visibleCount: visibleSlots,
-                            forceNetwork: true
-                        )
-                    }
-                }
-            }
-            .frame(height: 22)
+            self.newsColumnHeader
             
             GeometryReader { geo in
                 let gap: CGFloat = 8
@@ -1999,82 +1932,9 @@ private struct DashboardNewsColumnCard: View {
                 let activeItems = Array(items.prefix(count))
                 
                 if activeItems.isEmpty {
-                    if self.newsService.isLoading {
-                        VStack(spacing: gap) {
-                            ForEach(0..<rows, id: \.self) { _ in
-                                HStack(spacing: gap) {
-                                    ForEach(0..<cols, id: \.self) { _ in
-                                        RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous)
-                                            .fill(self.palette.inset)
-                                            .frame(width: cellW, height: cellH)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Button {
-                            Task {
-                                await self.newsService.refreshFeed(
-                                    for: self.newsService.selectedCategory,
-                                    visibleCount: count,
-                                    forceNetwork: true
-                                )
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 12, weight: .medium))
-                                Text(AppLanguage.text("刷新获取最新内容", en: "Refresh News"))
-                                    .font(.system(size: 12.5, weight: .medium))
-                            }
-                            .foregroundStyle(self.palette.secondaryInk)
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(self.palette.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(DashboardCardButtonStyle(pressedScale: 0.99))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                    self.emptyNewsPlaceholder(rows: rows, cols: cols, gap: gap, cellW: cellW, cellH: cellH, count: count)
                 } else {
-                    VStack(alignment: .leading, spacing: gap) {
-                        ForEach(0..<rows, id: \.self) { rowIdx in
-                            HStack(spacing: gap) {
-                                ForEach(0..<cols, id: \.self) { colIdx in
-                                    let slotIndex = rowIdx * cols + colIdx
-                                    if slotIndex < activeItems.count {
-                                        let item = activeItems[slotIndex]
-                                        NewsCompactGridCard(
-                                            item: item,
-                                            cover: self.newsService.cachedCoverImage(for: item),
-                                            isRead: self.newsService.isRead(item),
-                                            cardWidth: cellW,
-                                            cardHeight: cellH,
-                                            palette: self.palette,
-                                            onAppearLoadCover: {
-                                                self.newsService.requestCoverLoad(for: item)
-                                            }
-                                        ) {
-                                            self.onOpenWorkspace(item.id)
-                                        }
-                                    } else {
-                                        RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous)
-                                            .fill(self.palette.inset.opacity(0.55))
-                                            .frame(width: cellW, height: cellH)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .id("dash-news-\(self.newsService.selectedCategory.rawValue)-\(self.newsService.feedRefreshToken)")
-                    .transition(.opacity)
-                    .animation(DashMotion.resolve(DashMotion.quick), value: self.newsService.feedRefreshToken)
-                    .onAppear {
-                        self.newsService.prefetchCovers(for: self.newsService.selectedCategory, limit: count * 2)
-                    }
-                    .onChange(of: self.newsService.selectedCategory) { _, nextCat in
-                        self.newsService.prefetchCovers(for: nextCat, limit: count * 2)
-                    }
+                    self.populatedNewsGrid(activeItems: activeItems, rows: rows, cols: cols, gap: gap, cellW: cellW, cellH: cellH, count: count)
                 }
             }
             .clipped()
@@ -2089,6 +1949,162 @@ private struct DashboardNewsColumnCard: View {
             overPhoto: self.overPhoto,
             surfaceColor: self.palette.editorialSurface
         )
+    }
+    
+    
+    private var newsColumnHeader: some View {
+        HStack(spacing: 8) {
+            Button {
+                self.onOpenWorkspace(nil)
+            } label: {
+                HStack(spacing: 5) {
+                    Text("NEWS")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(self.palette.pine)
+                    
+                    Image(systemName: "chevron.right")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(self.palette.mutedInk)
+                }
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            
+            Spacer(minLength: 4)
+            
+            if !self.compact {
+                HStack(spacing: 2) {
+                    ForEach(NewsFeedCategory.allCases) { cat in
+                        let active = (self.newsService.selectedCategory == cat)
+                        Button {
+                            self.newsService.selectedCategory = cat
+                            self.newsService.prefetchCovers(for: cat, limit: 8)
+                            if self.newsService.feedItems(for: cat).isEmpty {
+                                Task {
+                                    await self.newsService.refreshFeed(for: cat, visibleCount: 4, forceNetwork: true)
+                                }
+                            }
+                        } label: {
+                            Text(cat == .xSocial ? "X" : cat.label)
+                                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? self.palette.pine : self.palette.secondaryInk)
+                                .padding(.horizontal, 8)
+                                .frame(height: 20)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(active ? self.palette.tokens.card : Color.clear)
+                                )
+                                .shadow(color: active ? Color.black.opacity(self.palette.tokens.isDark ? 0.20 : 0.06) : .clear, radius: 1, x: 0, y: 0.5)
+                                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .pointerStyle(.link)
+                    }
+                }
+                .padding(2)
+                .background(self.palette.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            
+            DashboardRefreshIconButton(
+                isRefreshing: self.newsService.isLoading,
+                palette: self.palette
+            ) {
+                let visibleSlots = self.compact ? 2 : 4
+                Task {
+                    await self.newsService.refreshFeed(
+                        for: self.newsService.selectedCategory,
+                        visibleCount: visibleSlots,
+                        forceNetwork: true
+                    )
+                }
+            }
+        }
+        .frame(height: 22)
+    }
+    
+    
+    @ViewBuilder
+    private func emptyNewsPlaceholder(rows: Int, cols: Int, gap: CGFloat, cellW: CGFloat, cellH: CGFloat, count: Int) -> some View {
+        if self.newsService.isLoading {
+            VStack(spacing: gap) {
+                ForEach(0..<rows, id: \.self) { _ in
+                    HStack(spacing: gap) {
+                        ForEach(0..<cols, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous)
+                                .fill(self.palette.inset)
+                                .frame(width: cellW, height: cellH)
+                        }
+                    }
+                }
+            }
+        } else {
+            Button {
+                Task {
+                    await self.newsService.refreshFeed(
+                        for: self.newsService.selectedCategory,
+                        visibleCount: count,
+                        forceNetwork: true
+                    )
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .medium))
+                    Text(AppLanguage.text("刷新获取最新内容", en: "Refresh News"))
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(self.palette.secondaryInk)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(self.palette.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(DashboardCardButtonStyle(pressedScale: 0.99))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+    
+    
+    private func populatedNewsGrid(activeItems: [AIHotNewsItem], rows: Int, cols: Int, gap: CGFloat, cellW: CGFloat, cellH: CGFloat, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: gap) {
+            ForEach(0..<rows, id: \.self) { rowIdx in
+                HStack(spacing: gap) {
+                    ForEach(0..<cols, id: \.self) { colIdx in
+                        let slotIndex = rowIdx * cols + colIdx
+                        if slotIndex < activeItems.count {
+                            let item = activeItems[slotIndex]
+                            NewsCompactGridCard(
+                                item: item,
+                                cover: self.newsService.cachedCoverImage(for: item),
+                                isRead: self.newsService.isRead(item),
+                                cardWidth: cellW,
+                                cardHeight: cellH,
+                                palette: self.palette,
+                                onAppearLoadCover: {
+                                    self.newsService.requestCoverLoad(for: item)
+                                }
+                            ) {
+                                self.onOpenWorkspace(item.id)
+                            }
+                        } else {
+                            RoundedRectangle(cornerRadius: DashboardCornerMetrics.newsMiniCardRadius, style: .continuous)
+                                .fill(self.palette.inset.opacity(0.55))
+                                .frame(width: cellW, height: cellH)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .id("dash-news-\(self.newsService.selectedCategory.rawValue)-\(self.newsService.feedRefreshToken)")
+        .transition(.opacity)
+        .animation(DashMotion.resolve(DashMotion.quick), value: self.newsService.feedRefreshToken)
+        .onAppear {
+            self.newsService.prefetchCovers(for: self.newsService.selectedCategory, limit: count * 2)
+        }
+        .onChange(of: self.newsService.selectedCategory) { _, nextCat in
+            self.newsService.prefetchCovers(for: nextCat, limit: count * 2)
+        }
     }
 }
 
@@ -5196,35 +5212,16 @@ private struct TelemetryWaveCanvas: View, Animatable {
             }
             
             // 1. Slim stacked daily impulse bars rising smoothly with wave reveal
-            let denom = Double(max(1, count - 1))
-            let barW: CGFloat = self.compact ? 4 : 5
-            for (idx, day) in self.days14.enumerated() {
-                let totalV = Double(day.typed + day.ai)
-                guard totalV > 0 else { continue }
-                let t = count > 1 ? Double(idx) / denom : 0.5
-                let barProgress = max(0.0, min(1.0, (progress * 1.25) - CGFloat(t) * 0.25))
-                guard barProgress > 0.01 else { continue }
-                let cx = padX + CGFloat(t) * plotW
-                let totalH = max(2, plotH * CGFloat(min(1.0, totalV / maxV)) * barProgress)
-                let aiH = totalH * CGFloat(Double(day.ai) / totalV)
-                let typedH = totalH - aiH
-                let isLinked = (self.activeLinkedDayID == day.id)
-                
-                if typedH > 0.5 {
-                    let rect = CGRect(x: cx - barW * 0.5, y: baseY - typedH, width: barW, height: typedH)
-                    context.fill(
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous).path(in: rect),
-                        with: .color(self.palette.accentFill.opacity(isLinked ? 0.42 : 0.16))
-                    )
-                }
-                if aiH > 0.5 {
-                    let rect = CGRect(x: cx - barW * 0.5, y: baseY - totalH, width: barW, height: max(1, aiH))
-                    context.fill(
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous).path(in: rect),
-                        with: .color(self.palette.emerald.opacity(isLinked ? 0.58 : 0.28))
-                    )
-                }
-            }
+            self.drawDailyImpulseBars(
+                in: &context,
+                count: count,
+                padX: padX,
+                plotW: plotW,
+                plotH: plotH,
+                baseY: baseY,
+                maxV: maxV,
+                progress: progress
+            )
             
             // Left-to-right progressive clip for splines & envelope
             let clipW = progress >= 0.999 ? size.width : (padX + plotW * progress + 4)
@@ -5291,35 +5288,108 @@ private struct TelemetryWaveCanvas: View, Animatable {
             }
             
             // 5. Knot dots + 2D Hover Crosshair
-            for (idx, day) in self.days14.enumerated() {
-                let t = count > 1 ? Double(idx) / denom : 0.5
-                guard CGFloat(t) <= progress + 0.04 else { continue }
-                let val = Double(day.typed + day.ai)
-                let p = pt(t: t, val: val)
-                let isLinked = (self.activeLinkedDayID == day.id)
-                let isPeak = (self.curve.peakIndex == idx)
-                let dotAlpha = min(1.0, max(0.0, Double((progress - CGFloat(t) + 0.08) / 0.14)))
+            self.drawKnotDotsAndCrosshair(
+                in: &context,
+                size: size,
+                count: count,
+                padX: padX,
+                padTop: padTop,
+                plotW: plotW,
+                plotH: plotH,
+                baseY: baseY,
+                maxV: maxV,
+                progress: progress
+            )
+        }
+    }
+    
+    
+    private func drawDailyImpulseBars(
+        in context: inout GraphicsContext,
+        count: Int,
+        padX: CGFloat,
+        plotW: CGFloat,
+        plotH: CGFloat,
+        baseY: CGFloat,
+        maxV: Double,
+        progress: CGFloat
+    ) {
+        let denom = Double(max(1, count - 1))
+        let barW: CGFloat = self.compact ? 4 : 5
+        for (idx, day) in self.days14.enumerated() {
+            let totalV = Double(day.typed + day.ai)
+            guard totalV > 0 else { continue }
+            let t = count > 1 ? Double(idx) / denom : 0.5
+            let barProgress = max(0.0, min(1.0, (progress * 1.25) - CGFloat(t) * 0.25))
+            guard barProgress > 0.01 else { continue }
+            let cx = padX + CGFloat(t) * plotW
+            let totalH = max(2, plotH * CGFloat(min(1.0, totalV / maxV)) * barProgress)
+            let aiH = totalH * CGFloat(Double(day.ai) / totalV)
+            let typedH = totalH - aiH
+            let isLinked = (self.activeLinkedDayID == day.id)
+            
+            if typedH > 0.5 {
+                let rect = CGRect(x: cx - barW * 0.5, y: baseY - typedH, width: barW, height: typedH)
+                context.fill(
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous).path(in: rect),
+                    with: .color(self.palette.accentFill.opacity(isLinked ? 0.42 : 0.16))
+                )
+            }
+            if aiH > 0.5 {
+                let rect = CGRect(x: cx - barW * 0.5, y: baseY - totalH, width: barW, height: max(1, aiH))
+                context.fill(
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous).path(in: rect),
+                    with: .color(self.palette.emerald.opacity(isLinked ? 0.58 : 0.28))
+                )
+            }
+        }
+    }
+    
+    
+    private func drawKnotDotsAndCrosshair(
+        in context: inout GraphicsContext,
+        size: CGSize,
+        count: Int,
+        padX: CGFloat,
+        padTop: CGFloat,
+        plotW: CGFloat,
+        plotH: CGFloat,
+        baseY: CGFloat,
+        maxV: Double,
+        progress: CGFloat
+    ) {
+        let denom = Double(max(1, count - 1))
+        for (idx, day) in self.days14.enumerated() {
+            let t = count > 1 ? Double(idx) / denom : 0.5
+            guard CGFloat(t) <= progress + 0.04 else { continue }
+            let val = Double(day.typed + day.ai)
+            let p = CGPoint(
+                x: padX + CGFloat(t) * plotW,
+                y: padTop + plotH * CGFloat(1.0 - min(1.0, max(0.0, val / maxV)))
+            )
+            let isLinked = (self.activeLinkedDayID == day.id)
+            let isPeak = (self.curve.peakIndex == idx)
+            let dotAlpha = min(1.0, max(0.0, Double((progress - CGFloat(t) + 0.08) / 0.14)))
+            
+            if isLinked {
+                var cross = Path()
+                cross.move(to: CGPoint(x: p.x, y: padTop))
+                cross.addLine(to: CGPoint(x: p.x, y: baseY))
+                cross.move(to: CGPoint(x: padX, y: p.y))
+                cross.addLine(to: CGPoint(x: size.width - padX, y: p.y))
+                context.stroke(cross, with: .color(self.palette.emerald.opacity(0.45)), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
                 
-                if isLinked {
-                    var cross = Path()
-                    cross.move(to: CGPoint(x: p.x, y: padTop))
-                    cross.addLine(to: CGPoint(x: p.x, y: baseY))
-                    cross.move(to: CGPoint(x: padX, y: p.y))
-                    cross.addLine(to: CGPoint(x: size.width - padX, y: p.y))
-                    context.stroke(cross, with: .color(self.palette.emerald.opacity(0.45)), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
-                    
-                    let halo = CGRect(x: p.x - 5.5, y: p.y - 5.5, width: 11, height: 11)
-                    context.fill(Circle().path(in: halo), with: .color(self.palette.emerald.opacity(0.24)))
-                    let dot = CGRect(x: p.x - 3.2, y: p.y - 3.2, width: 6.4, height: 6.4)
-                    context.fill(Circle().path(in: dot), with: .color(self.palette.emerald))
-                } else if isPeak {
-                    let ring = CGRect(x: p.x - 3.0, y: p.y - 3.0, width: 6.0, height: 6.0)
-                    context.fill(Circle().path(in: ring), with: .color(self.palette.card.opacity(dotAlpha)))
-                    context.stroke(Circle().path(in: ring), with: .color(self.palette.emerald.opacity(dotAlpha)), lineWidth: 1.5)
-                } else if val > 0 {
-                    let dot = CGRect(x: p.x - 1.6, y: p.y - 1.6, width: 3.2, height: 3.2)
-                    context.fill(Circle().path(in: dot), with: .color(self.palette.accentFill.opacity(0.80 * dotAlpha)))
-                }
+                let halo = CGRect(x: p.x - 5.5, y: p.y - 5.5, width: 11, height: 11)
+                context.fill(Circle().path(in: halo), with: .color(self.palette.emerald.opacity(0.24)))
+                let dot = CGRect(x: p.x - 3.2, y: p.y - 3.2, width: 6.4, height: 6.4)
+                context.fill(Circle().path(in: dot), with: .color(self.palette.emerald))
+            } else if isPeak {
+                let ring = CGRect(x: p.x - 3.0, y: p.y - 3.0, width: 6.0, height: 6.0)
+                context.fill(Circle().path(in: ring), with: .color(self.palette.card.opacity(dotAlpha)))
+                context.stroke(Circle().path(in: ring), with: .color(self.palette.emerald.opacity(dotAlpha)), lineWidth: 1.5)
+            } else if val > 0 {
+                let dot = CGRect(x: p.x - 1.6, y: p.y - 1.6, width: 3.2, height: 3.2)
+                context.fill(Circle().path(in: dot), with: .color(self.palette.accentFill.opacity(0.80 * dotAlpha)))
             }
         }
     }

@@ -3800,70 +3800,16 @@ struct ConstellationStarMapView<ClusterMenu: View, LeafMenu: View>: View {
                 self.zoomHUD(layout: layout, size: geo.size, tokens: tokens)
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { value in
-                        if self.dragStartPan == nil {
-                            self.dragStartPan = self.panOffset
-                        }
-                        if let base = self.dragStartPan {
-                            self.panOffset = CGSize(
-                                width: base.width + value.translation.width,
-                                height: base.height + value.translation.height
-                            )
-                        }
-                    }
-                    .onEnded { _ in
-                        self.dragStartPan = nil
-                    }
-            )
-            .simultaneousGesture(
-                MagnificationGesture()
-                    .onChanged { value in
-                        if self.pinchBaseZoom == nil {
-                            self.pinchBaseZoom = self.zoomScale
-                            self.pinchBasePan = self.panOffset
-                        }
-                        if let base = self.pinchBaseZoom, let basePan = self.pinchBasePan {
-                            let next = min(StarMapZoomMetrics.maxZoom, max(StarMapZoomMetrics.minZoom, base * value))
-                            self.panOffset = StarMapZoomMetrics.zoomAnchoredPan(oldPan: basePan, oldZoom: base, newZoom: next)
-                            self.zoomScale = next
-                        }
-                    }
-                    .onEnded { _ in
-                        self.pinchBaseZoom = nil
-                        self.pinchBasePan = nil
-                    }
-            )
+            .gesture(self.canvasDragPanGesture)
+            .simultaneousGesture(self.canvasPinchZoomGesture)
             .onAppear {
-                self.cachedLayout = layout
-                self.cachedLayoutStyle = self.layoutStyle
-                self.cachedClustersSnapshot = self.clusters
-                self.cachedClusterMap = maps.clusterMap
-                self.cachedLeafMap = maps.leafMap
-                if !self.hasAutoFitted && geo.size.width > 100 {
-                    self.hasAutoFitted = true
-                    self.fitViewport(bounds: layout.bounds, size: geo.size, animated: false)
-                }
-                self.reportSelectedLeafFrame(layout: layout, viewportCenter: viewportCenter)
+                self.handleStageAppear(layout: layout, maps: maps, size: geo.size, viewportCenter: viewportCenter)
             }
             .onChange(of: self.clusters) { _, nextClusters in
-                let nextMaps = Self.buildNodeMaps(for: nextClusters)
-                self.cachedLayout = Self.computeLayout(for: nextClusters, layoutStyle: self.layoutStyle)
-                self.cachedLayoutStyle = self.layoutStyle
-                self.cachedClustersSnapshot = nextClusters
-                self.cachedClusterMap = nextMaps.clusterMap
-                self.cachedLeafMap = nextMaps.leafMap
-                self.reportSelectedLeafFrame(layout: self.cachedLayout, viewportCenter: viewportCenter)
+                self.refreshCachedStageMaps(for: nextClusters, viewportCenter: viewportCenter)
             }
             .onChange(of: self.layoutStyle) { _, nextStyle in
-                let freshLayout = Self.computeLayout(for: self.clusters, layoutStyle: nextStyle)
-                self.cachedLayout = freshLayout
-                self.cachedLayoutStyle = nextStyle
-                if geo.size.width > 100 {
-                    self.fitViewport(bounds: freshLayout.bounds, size: geo.size, animated: true)
-                }
-                self.reportSelectedLeafFrame(layout: freshLayout, viewportCenter: viewportCenter)
+                self.applyStageStyleChange(nextStyle, size: geo.size, viewportCenter: viewportCenter)
             }
             .onChange(of: self.selectedLeafID) { _, _ in
                 self.reportSelectedLeafFrame(layout: layout, viewportCenter: viewportCenter)
@@ -3875,55 +3821,155 @@ struct ConstellationStarMapView<ClusterMenu: View, LeafMenu: View>: View {
                 self.reportSelectedLeafFrame(layout: layout, viewportCenter: viewportCenter)
             }
             .onChange(of: geo.size) { _, newSize in
-                if !self.hasAutoFitted && newSize.width > 100 {
-                    self.hasAutoFitted = true
-                    self.fitViewport(bounds: layout.bounds, size: newSize, animated: false)
-                }
-                let nextCenter = CGPoint(x: newSize.width * 0.5, y: newSize.height * 0.5 + 8)
-                self.reportSelectedLeafFrame(layout: layout, viewportCenter: nextCenter)
+                self.handleViewportResize(newSize, layout: layout)
             }
             .onChange(of: self.searchQuery) { _, _ in
                 self.fitViewport(bounds: layout.bounds, size: geo.size, animated: true)
             }
             .onChange(of: self.panRequestToken) { _, _ in
-                guard let selectedLeafID = self.selectedLeafID, geo.size.width > 100 else { return }
-                if let lPos = layout.leaves.first(where: { $0.id == selectedLeafID }) {
-                    let targetZoom: CGFloat = max(self.zoomScale, 1.0)
-                    withAnimation(Self.cameraSpring) {
-                        self.zoomScale = targetZoom
-                        self.panOffset = CGSize(
-                            width: -lPos.worldPoint.x * targetZoom * 0.72,
-                            height: -lPos.worldPoint.y * targetZoom * 0.72
-                        )
-                    }
-                }
+                self.centerOnSelectedLeaf(layout: layout, size: geo.size)
             }
             .onChange(of: self.fitRequestToken) { _, _ in
-                guard geo.size.width > 100 else { return }
-                let freshLayout = Self.computeLayout(for: self.clusters, layoutStyle: self.layoutStyle)
-                let freshMaps = Self.buildNodeMaps(for: self.clusters)
-                self.cachedLayout = freshLayout
-                self.cachedLayoutStyle = self.layoutStyle
-                self.cachedClustersSnapshot = self.clusters
-                self.cachedClusterMap = freshMaps.clusterMap
-                self.cachedLeafMap = freshMaps.leafMap
-                self.fitViewport(bounds: freshLayout.bounds, size: geo.size, animated: true)
+                self.refitStageViewport(size: geo.size)
             }
             .onChange(of: self.focusedClusterID) { _, nextCID in
-                guard geo.size.width > 100 else { return }
-                if let nextCID, let cPos = layout.clusters.first(where: { $0.id == nextCID }) {
-                    let targetZoom: CGFloat = max(self.zoomScale, 0.92)
-                    withAnimation(Self.cameraSpring) {
-                        self.zoomScale = targetZoom
-                        self.panOffset = CGSize(
-                            width: -cPos.worldPoint.x * targetZoom * 0.72,
-                            height: -cPos.worldPoint.y * targetZoom * 0.72
-                        )
-                    }
-                } else {
-                    self.fitViewport(bounds: layout.bounds, size: geo.size, animated: true)
+                self.focusClusterOrFit(nextCID, layout: layout, size: geo.size)
+            }
+        }
+    }
+    
+    
+    private func refreshCachedStageMaps(for nextClusters: [StarMapClusterNode], viewportCenter: CGPoint) {
+        let nextMaps = Self.buildNodeMaps(for: nextClusters)
+        self.cachedLayout = Self.computeLayout(for: nextClusters, layoutStyle: self.layoutStyle)
+        self.cachedLayoutStyle = self.layoutStyle
+        self.cachedClustersSnapshot = nextClusters
+        self.cachedClusterMap = nextMaps.clusterMap
+        self.cachedLeafMap = nextMaps.leafMap
+        self.reportSelectedLeafFrame(layout: self.cachedLayout, viewportCenter: viewportCenter)
+    }
+    
+    
+    private func applyStageStyleChange(_ nextStyle: StarMapLayoutStyle, size: CGSize, viewportCenter: CGPoint) {
+        let freshLayout = Self.computeLayout(for: self.clusters, layoutStyle: nextStyle)
+        self.cachedLayout = freshLayout
+        self.cachedLayoutStyle = nextStyle
+        if size.width > 100 {
+            self.fitViewport(bounds: freshLayout.bounds, size: size, animated: true)
+        }
+        self.reportSelectedLeafFrame(layout: freshLayout, viewportCenter: viewportCenter)
+    }
+    
+    
+    private func handleViewportResize(_ newSize: CGSize, layout: StarMapLayoutEngine.LayoutResult) {
+        if !self.hasAutoFitted && newSize.width > 100 {
+            self.hasAutoFitted = true
+            self.fitViewport(bounds: layout.bounds, size: newSize, animated: false)
+        }
+        let nextCenter = CGPoint(x: newSize.width * 0.5, y: newSize.height * 0.5 + 8)
+        self.reportSelectedLeafFrame(layout: layout, viewportCenter: nextCenter)
+    }
+    
+    
+    private var canvasDragPanGesture: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                if self.dragStartPan == nil {
+                    self.dragStartPan = self.panOffset
+                }
+                if let base = self.dragStartPan {
+                    self.panOffset = CGSize(
+                        width: base.width + value.translation.width,
+                        height: base.height + value.translation.height
+                    )
                 }
             }
+            .onEnded { _ in
+                self.dragStartPan = nil
+            }
+    }
+    
+    
+    private var canvasPinchZoomGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                if self.pinchBaseZoom == nil {
+                    self.pinchBaseZoom = self.zoomScale
+                    self.pinchBasePan = self.panOffset
+                }
+                if let base = self.pinchBaseZoom, let basePan = self.pinchBasePan {
+                    let next = min(StarMapZoomMetrics.maxZoom, max(StarMapZoomMetrics.minZoom, base * value))
+                    self.panOffset = StarMapZoomMetrics.zoomAnchoredPan(oldPan: basePan, oldZoom: base, newZoom: next)
+                    self.zoomScale = next
+                }
+            }
+            .onEnded { _ in
+                self.pinchBaseZoom = nil
+                self.pinchBasePan = nil
+            }
+    }
+    
+    
+    private func handleStageAppear(
+        layout: StarMapLayoutEngine.LayoutResult,
+        maps: (clusterMap: [String: StarMapClusterNode], leafMap: [String: StarMapLeafNode]),
+        size: CGSize,
+        viewportCenter: CGPoint
+    ) {
+        self.cachedLayout = layout
+        self.cachedLayoutStyle = self.layoutStyle
+        self.cachedClustersSnapshot = self.clusters
+        self.cachedClusterMap = maps.clusterMap
+        self.cachedLeafMap = maps.leafMap
+        if !self.hasAutoFitted && size.width > 100 {
+            self.hasAutoFitted = true
+            self.fitViewport(bounds: layout.bounds, size: size, animated: false)
+        }
+        self.reportSelectedLeafFrame(layout: layout, viewportCenter: viewportCenter)
+    }
+    
+    
+    private func centerOnSelectedLeaf(layout: StarMapLayoutEngine.LayoutResult, size: CGSize) {
+        guard let selectedLeafID = self.selectedLeafID, size.width > 100,
+              let lPos = layout.leaves.first(where: { $0.id == selectedLeafID })
+        else { return }
+        let targetZoom: CGFloat = max(self.zoomScale, 1.0)
+        withAnimation(Self.cameraSpring) {
+            self.zoomScale = targetZoom
+            self.panOffset = CGSize(
+                width: -lPos.worldPoint.x * targetZoom * 0.72,
+                height: -lPos.worldPoint.y * targetZoom * 0.72
+            )
+        }
+    }
+    
+    
+    private func refitStageViewport(size: CGSize) {
+        guard size.width > 100 else { return }
+        let freshLayout = Self.computeLayout(for: self.clusters, layoutStyle: self.layoutStyle)
+        let freshMaps = Self.buildNodeMaps(for: self.clusters)
+        self.cachedLayout = freshLayout
+        self.cachedLayoutStyle = self.layoutStyle
+        self.cachedClustersSnapshot = self.clusters
+        self.cachedClusterMap = freshMaps.clusterMap
+        self.cachedLeafMap = freshMaps.leafMap
+        self.fitViewport(bounds: freshLayout.bounds, size: size, animated: true)
+    }
+    
+    
+    private func focusClusterOrFit(_ nextCID: String?, layout: StarMapLayoutEngine.LayoutResult, size: CGSize) {
+        guard size.width > 100 else { return }
+        if let nextCID, let cPos = layout.clusters.first(where: { $0.id == nextCID }) {
+            let targetZoom: CGFloat = max(self.zoomScale, 0.92)
+            withAnimation(Self.cameraSpring) {
+                self.zoomScale = targetZoom
+                self.panOffset = CGSize(
+                    width: -cPos.worldPoint.x * targetZoom * 0.72,
+                    height: -cPos.worldPoint.y * targetZoom * 0.72
+                )
+            }
+        } else {
+            self.fitViewport(bounds: layout.bounds, size: size, animated: true)
         }
     }
     

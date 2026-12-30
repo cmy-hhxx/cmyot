@@ -1305,35 +1305,8 @@ struct ButlerCommandHubView: View {
         _ = self.database.documentsRevision
         
         let (payloadMessages, isActiveSessionStreaming) = self.buildMessagePayloads()
-        
-        let sessions = self.butler.sessions.map {
-            BeautifulAgentSessionPayload(
-                id: $0.id,
-                title: $0.title,
-                isPinned: $0.isPinned,
-                messageCount: $0.messageCount,
-                updatedAt: $0.updatedAt.timeIntervalSince1970 * 1000,
-                workspaceID: $0.workspaceID,
-                workspacePath: $0.workspacePath,
-                workspaceName: $0.workspaceName,
-                sortOrder: $0.sortOrder,
-                botID: $0.botID,
-                unreadCount: $0.unreadCount,
-                lastMessagePreview: $0.lastMessagePreview
-            )
-        }
-        
-        let workspaces = self.butler.availableWorkspaces().map {
-            BeautifulAgentWorkspacePayload(
-                id: $0.id,
-                path: $0.path,
-                name: $0.name,
-                folderPath: $0.folderPath,
-                subtitle: $0.subtitle,
-                isFolderBacked: $0.isFolderBacked,
-                isOpenInEditor: $0.isOpenInEditor
-            )
-        }
+        let sessions = self.buildSessionPayloads()
+        let workspaces = self.buildWorkspacePayloads()
         
         let availableDocuments = self.cachedDocumentCandidates
         let availableBots = self.buildBotMentionCandidates()
@@ -1345,36 +1318,14 @@ struct ButlerCommandHubView: View {
         let isDark = self.resolvedIsDark
         let surfaces = self.resolvedThemeSurfaces(isDark: isDark)
         let homeNeedsYou = self.butler.pendingNeedsYouPayloads()
-        let homeHistory: [BeautifulAgentHomeHistoryItem] = ProactiveDailyJournalService.shared.todayTips
-            .prefix(12)
-            .map {
-                BeautifulAgentHomeHistoryItem(
-                    id: $0.id,
-                    category: $0.category,
-                    headline: $0.headline,
-                    createdAtMs: Int($0.createdAt.timeIntervalSince1970 * 1000)
-                )
-            }
+        let homeHistory = self.buildHomeHistoryPayloads()
         let _ = self.proactiveEngine.revision
         let _ = self.meetingRoom.revision
         let _ = self.stickerStore.revision
         let _ = self.botStore.customBotsRevision
         let _ = self.botStore.avatarRevision
         let _ = self.automationService.revision
-        let homeAutomations: [BeautifulAgentHomeAutomationPayload] = self.automationService.automations
-            .prefix(12)
-            .map {
-                BeautifulAgentHomeAutomationPayload(
-                    id: $0.id,
-                    botID: $0.botID,
-                    botName: self.botStore.unifiedBot(id: $0.botID)?.name ?? $0.botID,
-                    title: $0.title,
-                    when: BotAutomationPlanner.triggerLabel(for: $0),
-                    isPaused: $0.isPaused,
-                    runCount: $0.runCount,
-                    lastRunAtMs: $0.lastRunAt.map { Int($0.timeIntervalSince1970 * 1000) }
-                )
-            }
+        let homeAutomations = self.buildHomeAutomationPayloads()
         let homeStats = cotHomeStatsPayload(
             needsYou: homeNeedsYou.count,
             inProgress: self.proactiveEngine.workers.filter { $0.status == "running" }.count,
@@ -1387,29 +1338,8 @@ struct ButlerCommandHubView: View {
         let workers = self.proactiveEngine.workers
         let meetingBots = self.meetingRoom.participantRoster(botStore: self.botStore)
         let meetingSessions = cotMeetingSessionPayloads(self.meetingRoom.sessions, previews: self.cachedMeetingPreviews)
-        let refreshedMeetingMessages: [MeetingRoomMessage] = self.meetingRoom.messages.map { msg in
-            guard msg.role == "bot", let bid = msg.botID, !bid.isEmpty else { return msg }
-            var copy = msg
-            if let liveName = self.botStore.unifiedBot(id: bid)?.name, !liveName.isEmpty {
-                copy.botName = liveName
-            }
-            copy.botAvatarURL = CotMediaSchemeHandler.botAvatarURLString(botID: bid, revision: avatarRev)
-            return copy
-        }
-        let stickerCatalog: [BeautifulAgentStickerPayload] = self.stickerStore.stickers.map { stk in
-            BeautifulAgentStickerPayload(
-                id: stk.id,
-                url: CotMediaSchemeHandler.stickerURLString(id: stk.id),
-                category: stk.category,
-                ocrText: stk.ocrText,
-                meaning: stk.meaning,
-                moods: stk.moods,
-                tags: stk.tags,
-                isFavorite: stk.isFavorite,
-                isAnimated: stk.isAnimated,
-                useCount: stk.useCount
-            )
-        }
+        let refreshedMeetingMessages = self.buildRefreshedMeetingMessages(avatarRev: avatarRev)
+        let stickerCatalog = self.buildStickerCatalogPayloads()
         
         let contacts = self.buildIMContacts(avatarDataURL: avatarDataURL, availableBots: availableBots)
         let activeBotID = self.butler.activeSession?.botID ?? AIBotID.butler.rawValue
@@ -1488,6 +1418,104 @@ struct ButlerCommandHubView: View {
             botActivities: botActivities,
             boardTimeline: boardTimeline
         )
+    }
+    
+    
+    private func buildSessionPayloads() -> [BeautifulAgentSessionPayload] {
+        self.butler.sessions.map {
+            BeautifulAgentSessionPayload(
+                id: $0.id,
+                title: $0.title,
+                isPinned: $0.isPinned,
+                messageCount: $0.messageCount,
+                updatedAt: $0.updatedAt.timeIntervalSince1970 * 1000,
+                workspaceID: $0.workspaceID,
+                workspacePath: $0.workspacePath,
+                workspaceName: $0.workspaceName,
+                sortOrder: $0.sortOrder,
+                botID: $0.botID,
+                unreadCount: $0.unreadCount,
+                lastMessagePreview: $0.lastMessagePreview
+            )
+        }
+    }
+    
+    
+    private func buildWorkspacePayloads() -> [BeautifulAgentWorkspacePayload] {
+        self.butler.availableWorkspaces().map {
+            BeautifulAgentWorkspacePayload(
+                id: $0.id,
+                path: $0.path,
+                name: $0.name,
+                folderPath: $0.folderPath,
+                subtitle: $0.subtitle,
+                isFolderBacked: $0.isFolderBacked,
+                isOpenInEditor: $0.isOpenInEditor
+            )
+        }
+    }
+    
+    
+    private func buildHomeHistoryPayloads() -> [BeautifulAgentHomeHistoryItem] {
+        ProactiveDailyJournalService.shared.todayTips
+            .prefix(12)
+            .map {
+                BeautifulAgentHomeHistoryItem(
+                    id: $0.id,
+                    category: $0.category,
+                    headline: $0.headline,
+                    createdAtMs: Int($0.createdAt.timeIntervalSince1970 * 1000)
+                )
+            }
+    }
+    
+    
+    private func buildHomeAutomationPayloads() -> [BeautifulAgentHomeAutomationPayload] {
+        self.automationService.automations
+            .prefix(12)
+            .map {
+                BeautifulAgentHomeAutomationPayload(
+                    id: $0.id,
+                    botID: $0.botID,
+                    botName: self.botStore.unifiedBot(id: $0.botID)?.name ?? $0.botID,
+                    title: $0.title,
+                    when: BotAutomationPlanner.triggerLabel(for: $0),
+                    isPaused: $0.isPaused,
+                    runCount: $0.runCount,
+                    lastRunAtMs: $0.lastRunAt.map { Int($0.timeIntervalSince1970 * 1000) }
+                )
+            }
+    }
+    
+    
+    private func buildRefreshedMeetingMessages(avatarRev: Int) -> [MeetingRoomMessage] {
+        self.meetingRoom.messages.map { msg in
+            guard msg.role == "bot", let bid = msg.botID, !bid.isEmpty else { return msg }
+            var copy = msg
+            if let liveName = self.botStore.unifiedBot(id: bid)?.name, !liveName.isEmpty {
+                copy.botName = liveName
+            }
+            copy.botAvatarURL = CotMediaSchemeHandler.botAvatarURLString(botID: bid, revision: avatarRev)
+            return copy
+        }
+    }
+    
+    
+    private func buildStickerCatalogPayloads() -> [BeautifulAgentStickerPayload] {
+        self.stickerStore.stickers.map { stk in
+            BeautifulAgentStickerPayload(
+                id: stk.id,
+                url: CotMediaSchemeHandler.stickerURLString(id: stk.id),
+                category: stk.category,
+                ocrText: stk.ocrText,
+                meaning: stk.meaning,
+                moods: stk.moods,
+                tags: stk.tags,
+                isFavorite: stk.isFavorite,
+                isAnimated: stk.isAnimated,
+                useCount: stk.useCount
+            )
+        }
     }
     
     
@@ -2043,6 +2071,62 @@ struct ButlerCommandHubView: View {
             self.botStore.updateConfig(cfg, for: .butler)
             _ = try? PiKernelManager.shared.syncWorkspace()
         }
+        self.installWorkspaceAndSessionCallbacks(into: &cb)
+        cb.onInsertToEditor = { text in
+            CotAgentCoordinator.shared.insertTextIntoActiveEditor(text)
+        }
+        cb.onOpenNewDocument = { text in
+            let firstLine = text.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#* >\t ")) }
+                .first { !$0.isEmpty } ?? AppLanguage.text("总管笔记", en: "Butler Note")
+            CotAgentCoordinator.shared.openNewMarkdownDocument(
+                title: String(firstLine.prefix(24)),
+                content: text,
+                splitRight: true
+            )
+        }
+        cb.onOpenSettings = { target in
+            if !self.isDockedPane {
+                self.onDismiss()
+            }
+            if target == "ai" {
+                (NSApp.delegate as? AppDelegate)?.showAIPreferences(nil)
+            } else {
+                (NSApp.delegate as? AppDelegate)?.openBotSettings(selecting: .butler)
+            }
+        }
+        cb.onTogglePinPanel = {
+            self.isPinnedPanel.wrappedValue.toggle()
+            self.webController.syncState(self.buildHostState(), force: true)
+        }
+        cb.onDockToPane = {
+            self.onDockToPane?()
+        }
+        cb.onDismissPanel = {
+            self.onDismiss()
+        }
+        cb.onDismissProactiveCard = { id in
+            self.proactiveEngine.dismissCard(id: id)
+        }
+        cb.onOpenWorkerAction = { board, query in
+            let splitRight = !self.isDockedPane
+            Task {
+                _ = await CotAgentCoordinator.shared.execute([
+                    CotAgentAction(type: "open_board", board: board, query: query, splitRight: splitRight),
+                ])
+            }
+        }
+        cb.onDismissWorker = { id in
+            self.proactiveEngine.dismissWorker(id: id)
+        }
+        self.installMeetingRoomCallbacks(into: &cb)
+        self.installStickerAndBotCallbacks(into: &cb)
+        self.installDirectChatAndBriefingCallbacks(into: &cb)
+        return cb
+    }
+    
+    
+    private func installWorkspaceAndSessionCallbacks(into cb: inout BeautifulAgentWebActionCallbacks) {
         cb.onNewSession = {
             self.meetingRoom.setActive(false)
             self.butler.startNewSession(workspaceID: self.butler.activeWorkspaceID, workspacePath: self.butler.activeWorkspacePath)
@@ -2110,55 +2194,10 @@ struct ButlerCommandHubView: View {
         cb.onMoveSession = { sessionID, targetWSID, orderedIDs, isPinned in
             self.butler.moveSession(sessionID, toWorkspaceID: targetWSID, orderedSessionIDs: orderedIDs, isPinned: isPinned)
         }
-        cb.onInsertToEditor = { text in
-            CotAgentCoordinator.shared.insertTextIntoActiveEditor(text)
-        }
-        cb.onOpenNewDocument = { text in
-            let firstLine = text.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#* >\t ")) }
-                .first { !$0.isEmpty } ?? AppLanguage.text("总管笔记", en: "Butler Note")
-            CotAgentCoordinator.shared.openNewMarkdownDocument(
-                title: String(firstLine.prefix(24)),
-                content: text,
-                splitRight: true
-            )
-        }
-        cb.onOpenSettings = { target in
-            if !self.isDockedPane {
-                self.onDismiss()
-            }
-            if target == "ai" {
-                (NSApp.delegate as? AppDelegate)?.showAIPreferences(nil)
-            } else {
-                (NSApp.delegate as? AppDelegate)?.openBotSettings(selecting: .butler)
-            }
-        }
-        cb.onTogglePinPanel = {
-            self.isPinnedPanel.wrappedValue.toggle()
-            self.webController.syncState(self.buildHostState(), force: true)
-        }
-        cb.onDockToPane = {
-            self.onDockToPane?()
-        }
-        cb.onDismissPanel = {
-            self.onDismiss()
-        }
-        cb.onDismissProactiveCard = { id in
-            self.proactiveEngine.dismissCard(id: id)
-        }
-        cb.onOpenWorkerAction = { board, query in
-            let splitRight = !self.isDockedPane
-            Task {
-                _ = await CotAgentCoordinator.shared.execute([
-                    CotAgentAction(type: "open_board", board: board, query: query, splitRight: splitRight),
-                ])
-            }
-        }
-        cb.onDismissWorker = { id in
-            self.proactiveEngine.dismissWorker(id: id)
-        }
-        self.installMeetingRoomCallbacks(into: &cb)
-        self.installStickerAndBotCallbacks(into: &cb)
+    }
+    
+    
+    private func installDirectChatAndBriefingCallbacks(into cb: inout BeautifulAgentWebActionCallbacks) {
         cb.onOpenDirectChat = { botID in
             self.meetingRoom.setActive(false)
             _ = self.butler.openDirectChat(botID: botID)
@@ -2209,7 +2248,6 @@ struct ButlerCommandHubView: View {
                 self.webController.syncState(self.buildHostState(), force: true)
             }
         }
-        return cb
     }
 
 
