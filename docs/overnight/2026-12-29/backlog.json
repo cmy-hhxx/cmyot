@@ -105,7 +105,9 @@
     ],
     "hypothesis": "Extend Characterization Tests for VimEngine normal/visual/motion and EditorTextView selection/inline-image menus, then decompose the final 7 >140-line functions so formal-verify.py --all --strict reaches 0 errors and 0 warnings.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "f32565eba"
   },
   {
     "id": "T2-01",
