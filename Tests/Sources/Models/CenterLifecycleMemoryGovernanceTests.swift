@@ -599,4 +599,256 @@ struct CenterLifecycleMemoryGovernanceTests {
             #expect(kbModel.tree.isEmpty)
         }
     }
+    
+    
+    // MARK: - T4-06: 5-Center Marathon (8x5 Cycles) Footprint Residual & Zero-Idle-Wakeup Governance
+    
+    private final class WeakLifecycleRef {
+        weak var object: AnyObject?
+        let label: String
+        
+        init(_ object: AnyObject, label: String) {
+            self.object = object
+            self.label = label
+        }
+    }
+    
+    
+    @MainActor
+    private static func runSingleFiveCenterCycle(
+        cycleLabel: String,
+        window: NSWindow,
+        contentVC: ContentViewController,
+        butlerHostWindow: NSWindow,
+        butlerButton: ToolbarButlerBotButtonView,
+        settingsController: SidebarSettingsWindowController,
+        webHostWindow: NSWindow
+    ) -> [WeakLifecycleRef] {
+        var refs: [WeakLifecycleRef] = []
+        
+        // 1. Document Center + Weekly Report Center in-window stages
+        autoreleasepool {
+            contentVC.showInWindowCenter(.documents)
+            contentVC.view.layoutSubtreeIfNeeded()
+            Self.drainMainRunLoop(cycles: 2)
+            if let host = contentVC.view.subviews.first(where: { String(describing: type(of: $0)).contains("NSHostingView") }) {
+                refs.append(WeakLifecycleRef(host, label: "\(cycleLabel):DocumentCenterHost"))
+            }
+            contentVC.hideInWindowCenter()
+            contentVC.view.layoutSubtreeIfNeeded()
+            
+            contentVC.showInWindowCenter(.weeklyReports)
+            contentVC.view.layoutSubtreeIfNeeded()
+            Self.drainMainRunLoop(cycles: 2)
+            if let host = contentVC.view.subviews.first(where: { String(describing: type(of: $0)).contains("NSHostingView") }) {
+                refs.append(WeakLifecycleRef(host, label: "\(cycleLabel):WeeklyReportHost"))
+            }
+            contentVC.hideInWindowCenter()
+            contentVC.view.layoutSubtreeIfNeeded()
+        }
+        
+        // 2. Analytics Dashboard stage
+        autoreleasepool {
+            contentVC.showInWindowCenter(.dashboard)
+            contentVC.view.layoutSubtreeIfNeeded()
+            Self.drainMainRunLoop(cycles: 2)
+            if let host = contentVC.view.subviews.first(where: { String(describing: type(of: $0)).contains("NSHostingView") }) {
+                refs.append(WeakLifecycleRef(host, label: "\(cycleLabel):AnalyticsDashboardHost"))
+            }
+            AnalyticsDashboardWindowController.shared.closeInWindow(preferredWindow: window)
+            contentVC.view.layoutSubtreeIfNeeded()
+        }
+        
+        // 3. Butler Floating NSPanel + WKWebView
+        autoreleasepool {
+            butlerButton.presentFloatingPanelForLifecycleTest()
+            Self.drainMainRunLoop(cycles: 2)
+            if let panel = butlerHostWindow.childWindows?.first {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                Self.drainMainRunLoop(cycles: 1)
+                refs.append(WeakLifecycleRef(panel, label: "\(cycleLabel):ButlerFloatingPanel"))
+                if let root = panel.contentView,
+                   let webView = Self.findFirstDescendant(of: WKWebView.self, in: root) {
+                    refs.append(WeakLifecycleRef(webView, label: "\(cycleLabel):ButlerWebView"))
+                }
+            }
+            butlerButton.destroyFloatingPanelForLifecycleTest()
+        }
+        
+        // 4. Sidebar Settings Window (.profile -> .models -> .keyBindings -> .pass Metal MTKView)
+        if let settingsWindow = settingsController.window {
+            autoreleasepool {
+                settingsController.showWindow(nil)
+                if let hostVC = settingsWindow.contentViewController {
+                    refs.append(WeakLifecycleRef(hostVC, label: "\(cycleLabel):SettingsHostVC"))
+                }
+                for pane in [SidebarSettingsItem.profile, .models, .keyBindings, .pass] {
+                    settingsController.settingsState.selectedItem = pane
+                    settingsWindow.contentViewController?.view.layoutSubtreeIfNeeded()
+                    Self.drainMainRunLoop(cycles: 1)
+                    if pane == .pass,
+                       let root = settingsWindow.contentViewController?.view,
+                       let mtk = Self.findFirstDescendant(of: MTKView.self, in: root) {
+                        refs.append(WeakLifecycleRef(mtk, label: "\(cycleLabel):CotPassMTKView"))
+                    }
+                }
+                settingsController.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: settingsWindow))
+                settingsWindow.orderOut(nil)
+            }
+        }
+        
+        // 5. Standalone BeautifulAgent WebUI + callback closure sentinel
+        autoreleasepool {
+            let controller = BeautifulAgentWebController()
+            let sentinel = ClosureCaptureSentinel()
+            refs.append(WeakLifecycleRef(controller, label: "\(cycleLabel):WebUIController"))
+            refs.append(WeakLifecycleRef(sentinel, label: "\(cycleLabel):WebUICallbackSentinel"))
+            
+            var callbacks = BeautifulAgentWebActionCallbacks()
+            callbacks.onSend = { [sentinel] _, _ in _ = sentinel }
+            controller.registerAsButlerPanel()
+            
+            let payload = BeautifulAgentHostStatePayload(
+                mode: "butler", isDark: true, locale: "zh", botName: "曜", botNickname: "总管",
+                botAvatarDataURL: nil, piAvailable: false, piStatusLabel: nil, sessions: [],
+                activeSessionID: "m-\(cycleLabel)",
+                messages: [BeautifulAgentMessagePayload(id: "msg", role: "assistant", text: String(repeating: "Marathon ", count: 64))],
+                isStreaming: false, streamingStatusLabel: nil, errorMessage: nil, placeholder: "输入问题",
+                availableModels: [], selectedModelID: "deepseek-chat", selectedModelTitle: "DeepSeek",
+                suggestions: [], contextSources: [], slashCommands: []
+            )
+            let rep = BeautifulAgentWebView(state: payload, controller: controller, callbacks: callbacks, cornerRadius: 12)
+            let coord = rep.makeCoordinator()
+            let host = NSHostingController(rootView: rep)
+            webHostWindow.contentViewController = host
+            host.view.layoutSubtreeIfNeeded()
+            Self.drainMainRunLoop(cycles: 2)
+            if let webView = Self.findFirstDescendant(of: WKWebView.self, in: host.view) {
+                refs.append(WeakLifecycleRef(webView, label: "\(cycleLabel):StandaloneWebUIWebView"))
+                BeautifulAgentWebView.dismantleNSView(webView, coordinator: coord)
+            }
+            webHostWindow.contentViewController = NSViewController()
+        }
+        
+        MemoryPressureCoordinator.shared.purgeAll()
+        Self.drainMainRunLoop(cycles: 4)
+        return refs
+    }
+    
+    
+    @MainActor
+    @Test func fiveCenterMarathonOpenClosePurgeBoundsFootprintAndZeroIdleWakeups() {
+        BeautifulAgentWebController.resetButlerTabRouting()
+        
+        let doc = Document()
+        doc.textStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "# Marathon Memory Governance\nContent body.")
+        let wc = DocumentWindowController(document: doc)
+        wc.window?.isReleasedWhenClosed = false
+        defer { wc.close() }
+        
+        guard let window = wc.window,
+              let contentVC = wc.workspaceContentViewController
+        else {
+            Issue.record("DocumentWindowController must provide window and workspaceContentViewController")
+            return
+        }
+        contentVC.loadViewIfNeeded()
+        window.setContentSize(NSSize(width: 1180, height: 780))
+        contentVC.view.layoutSubtreeIfNeeded()
+        
+        let butlerHostWindow = NSWindow(
+            contentRect: NSRect(x: 60, y: 60, width: 900, height: 620),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        butlerHostWindow.isReleasedWhenClosed = false
+        defer { butlerHostWindow.close() }
+        let butlerBar = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 620))
+        butlerHostWindow.contentView = butlerBar
+        let butlerButton = ToolbarButlerBotButtonView(frame: NSRect(x: 760, y: 580, width: 88, height: 28))
+        butlerBar.addSubview(butlerButton)
+        butlerBar.layoutSubtreeIfNeeded()
+        
+        let settingsController = SidebarSettingsWindowController()
+        defer { settingsController.close() }
+        
+        let webHostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 400),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        webHostWindow.isReleasedWhenClosed = false
+        defer { webHostWindow.close() }
+        
+        // Warm-up cycle primes singleton Metal shaders, WebKit process pool, and SQLite statement caches
+        let warmupRefs = Self.runSingleFiveCenterCycle(
+            cycleLabel: "warmup",
+            window: window,
+            contentVC: contentVC,
+            butlerHostWindow: butlerHostWindow,
+            butlerButton: butlerButton,
+            settingsController: settingsController,
+            webHostWindow: webHostWindow
+        )
+        Self.drainMainRunLoop(cycles: 6)
+        #expect(warmupRefs.count >= 8)
+        #expect(warmupRefs.allSatisfy { $0.object == nil })
+        
+        let warmFootprintBytes = Self.currentPhysFootprintBytes()
+        var marathonRefs: [WeakLifecycleRef] = []
+        
+        for cycle in 0..<8 {
+            let cycleRefs = Self.runSingleFiveCenterCycle(
+                cycleLabel: "cycle-\(cycle)",
+                window: window,
+                contentVC: contentVC,
+                butlerHostWindow: butlerHostWindow,
+                butlerButton: butlerButton,
+                settingsController: settingsController,
+                webHostWindow: webHostWindow
+            )
+            #expect(cycleRefs.count >= 8, "Cycle \(cycle): All 5 centers and WebUI/Metal views must mount")
+            marathonRefs.append(contentsOf: cycleRefs)
+            
+            #expect(contentVC.activeCenter == nil)
+            #expect(AnalyticsManager.shared.activeRefreshTaskCount == 0)
+            #expect(butlerButton.hasAllocatedFloatingPanel == false)
+            #expect(butlerButton.hasActiveMonitors == false)
+            #expect(BeautifulAgentWebController.registeredButlerPanelCount == 0)
+            #expect(settingsController.isSwiftUIContentMounted == false)
+        }
+        
+        MemoryPressureCoordinator.shared.purgeAll()
+        Self.drainMainRunLoop(cycles: 6)
+        
+        let leakedLabels = marathonRefs.filter { $0.object != nil }.map(\.label)
+        #expect(leakedLabels.isEmpty, "Marathon leaked objects: \(leakedLabels)")
+        
+        let finalFootprintBytes = Self.currentPhysFootprintBytes()
+        let warmMB = Double(warmFootprintBytes) / (1024.0 * 1024.0)
+        let finalMB = Double(finalFootprintBytes) / (1024.0 * 1024.0)
+        let deltaMB = Double(Int64(finalFootprintBytes) - Int64(warmFootprintBytes)) / (1024.0 * 1024.0)
+        print(String(
+            format: "[T4-06-BENCH] marathon_8x5_centers tracked=%d leaked=%d warm_mb=%.2f final_mb=%.2f delta_mb=%+.2f",
+            marathonRefs.count, leakedLabels.count, warmMB, finalMB, deltaMB
+        ))
+        #expect(deltaMB < 48.0, "Post-purge phys_footprint delta (\(String(format: "%.2f", deltaMB)) MB) must remain bounded (< 48 MB)")
+        
+        // Enforce resting idle zero-timer wakeup invariants after marathon teardown
+        let now = Date()
+        #expect(IdleRenderPolicy.todoRefreshInterval(for: [], now: now) == nil)
+        #expect(IdleRenderPolicy.shouldAnimateOrb(
+            state: .idle, isSettled: true, isHovering: false,
+            reduceMotion: false, explicitlyPaused: false, isAppActive: true, isWindowVisible: true
+        ) == false)
+        #expect(IdleRenderPolicy.shouldAnimateAmbientStage(
+            hasContent: true, isInteracting: false, isSettled: true,
+            reduceMotion: false, isAppActive: true, isWindowVisible: true
+        ) == false)
+        var pausedEntries = GatedPeriodicTimelineSchedule(from: now, by: 0.5, paused: true).entries(from: now, mode: .normal)
+        #expect(pausedEntries.next() != nil)
+        #expect(pausedEntries.next() == nil)
+    }
 }
