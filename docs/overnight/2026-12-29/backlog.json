@@ -311,7 +311,9 @@
     ],
     "hypothesis": "Ensure DocumentCenter and WeeklyReportWindowController release hosting hierarchies, NSEvent local monitors, and cancel active search/refresh tasks on close across 10x open->close cycles with zero dangling monitors.",
     "verification_suite": "CenterLifecycleMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "db1a649cd"
   },
   {
     "id": "T4-03",
