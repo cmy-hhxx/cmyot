@@ -988,11 +988,21 @@ nonisolated enum DocumentCenterAgentOrganizer {
     }
     
     private var appliedSearchText = ""
+    @ObservationIgnored private var parsedAppliedSearchTerms: [String] = []
+    @ObservationIgnored private var activeSearchTask: Task<Bool, Never>?
+    @ObservationIgnored private var searchGeneration: UInt64 = 0
+    
+    var hasActiveSearchTask: Bool {
+        self.activeSearchTask != nil
+    }
+    
     var searchText: String {
         get { self.appliedSearchText }
         set {
+            self.cancelPendingSearch()
             if newValue != self.appliedSearchText {
                 self.appliedSearchText = newValue
+                self.parsedAppliedSearchTerms = StarMapSearchEngine.parseTerms(newValue)
                 self.runSynchronousFTSSearch(for: newValue)
             }
         }
@@ -1528,7 +1538,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
     
     func buildStarMapClusters(tokens: StudioColorTokens) -> [StarMapClusterNode] {
         let paletteHexes = ["#2563EB", "#7C3AED", "#0D9488", "#D97706", "#059669", "#4F46E5", "#E11D48"]
-        let isSearching = !StarMapSearchEngine.parseTerms(self.searchText).isEmpty
+        let isSearching = !self.parsedAppliedSearchTerms.isEmpty
         let now = Date()
         
         if self.showingTrash || self.sidebarFilter == .trash {
@@ -1659,25 +1669,84 @@ nonisolated enum DocumentCenterAgentOrganizer {
     
     // MARK: SQLite FTS5 Search, Faceted Filtering & Lazy Single-Document Body Loading
     
+    /// Cancels any in-flight scheduled search pass cooperatively so stale multi-keystroke searches never overwrite fresh results.
+    func cancelPendingSearch() {
+        self.searchGeneration &+= 1
+        self.activeSearchTask?.cancel()
+        self.activeSearchTask = nil
+    }
+    
+    
+    /// Schedules a cooperatively cancellable search pass (with optional debounce), superseding any prior pending search.
+    @discardableResult
+    func scheduleSearch(_ query: String, debounce: Duration = .zero) -> Task<Bool, Never> {
+        self.activeSearchTask?.cancel()
+        self.searchGeneration &+= 1
+        let generation = self.searchGeneration
+        let task = Task { @MainActor [weak self] () -> Bool in
+            defer {
+                if let self, self.searchGeneration == generation {
+                    self.activeSearchTask = nil
+                }
+            }
+            do {
+                if debounce > .zero {
+                    try await Task.sleep(for: debounce)
+                }
+                try Task.checkCancellation()
+                guard let self, self.searchGeneration == generation else { return false }
+                return await self.applySearch(query)
+            } catch {
+                return false
+            }
+        }
+        self.activeSearchTask = task
+        return task
+    }
+    
+    
     func applySearch(_ query: String) async -> Bool {
-        guard !Task.isCancelled else { return false }
-        if query == self.appliedSearchText { return true }
-        self.appliedSearchText = query
-        self.runSynchronousFTSSearch(for: query)
-        return true
+        do {
+            try Task.checkCancellation()
+            if query == self.appliedSearchText { return true }
+            let terms = StarMapSearchEngine.parseTerms(query)
+            guard !terms.isEmpty else {
+                try Task.checkCancellation()
+                self.appliedSearchText = query
+                self.parsedAppliedSearchTerms = []
+                self.ftsHitsByID = [:]
+                self.recomputeDisplayedItems()
+                return true
+            }
+            let canonicalHits = self.computeCanonicalFTSSearchHits(for: query)
+            try Task.checkCancellation()
+            self.appliedSearchText = query
+            self.parsedAppliedSearchTerms = terms
+            self.ftsHitsByID = canonicalHits
+            self.recomputeDisplayedItems()
+            return true
+        } catch {
+            return false
+        }
     }
     
     
     private func runSynchronousFTSSearch(for rawQuery: String) {
-        let terms = StarMapSearchEngine.parseTerms(rawQuery)
+        let terms = self.parsedAppliedSearchTerms
         guard !terms.isEmpty else {
             self.ftsHitsByID = [:]
             self.recomputeDisplayedItems()
             return
         }
-        
+        self.ftsHitsByID = self.computeCanonicalFTSSearchHits(for: rawQuery)
+        self.recomputeDisplayedItems()
+    }
+    
+    
+    private func computeCanonicalFTSSearchHits(for rawQuery: String) -> [String: DocumentFTSSearchHit] {
         let rawDBHits = CotLocalDatabase.shared.searchDocumentsFTS(query: rawQuery, limit: 800)
         var canonicalHits: [String: DocumentFTSSearchHit] = [:]
+        canonicalHits.reserveCapacity(rawDBHits.count)
         for (docID, hit) in rawDBHits {
             let filePath = self.projectionsByRecordID[docID]?.filePath
             let canonical = Self.canonicalKey(filePath: filePath, rawID: docID)
@@ -1692,6 +1761,8 @@ nonisolated enum DocumentCenterAgentOrganizer {
                 )
             }
         }
+        
+        guard !self.liveDocsByID.isEmpty else { return canonicalHits }
         
         // Merge live unsaved dirty buffers through ConstellationStarMapModule.searchCorpus
         let liveCorpus = self.liveDocsByID.map { canonID, liveDoc in
@@ -1713,9 +1784,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
                 snippet: eval.snippet ?? canonicalHits[canonID]?.snippet
             )
         }
-        
-        self.ftsHitsByID = canonicalHits
-        self.recomputeDisplayedItems()
+        return canonicalHits
     }
     
     
@@ -1777,7 +1846,9 @@ nonisolated enum DocumentCenterAgentOrganizer {
         self.originFacet = .all
         self.selectedTopicFacet = nil
         if !self.appliedSearchText.isEmpty {
+            self.cancelPendingSearch()
             self.appliedSearchText = ""
+            self.parsedAppliedSearchTerms = []
             self.ftsHitsByID = [:]
         }
         self.statusFacet = hit.isArchived ? .archived : .active
@@ -1917,7 +1988,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
     private func recomputeDisplayedItems() {
         self.displayRevision &+= 1
         let now = Date()
-        let isSearching = !StarMapSearchEngine.parseTerms(self.appliedSearchText).isEmpty
+        let isSearching = !self.parsedAppliedSearchTerms.isEmpty
         
         // 1. Base Status Pool (searching from active scopes also surfaces Cold Archive matches)
         let statusPool: [ManagedDocumentItem] = switch self.statusFacet {

@@ -33,6 +33,27 @@ enum ConstellationStarMapModule {
         let category: String
         let metadata: String
         let content: String
+        fileprivate let isDiacriticFree: Bool
+
+        nonisolated init(
+            id: String,
+            title: String,
+            category: String,
+            metadata: String,
+            content: String
+        ) {
+            self.id = id
+            self.title = title
+            self.category = category
+            self.metadata = metadata
+            self.content = content
+            self.isDiacriticFree = StarMapSearchEngine.areFieldsDiacriticFree(
+                title: title,
+                category: category,
+                metadata: metadata,
+                content: content
+            )
+        }
     }
 
     struct SearchCorpusResult: Sendable, Equatable {
@@ -84,19 +105,20 @@ enum ConstellationStarMapModule {
         _ items: [SearchableCorpusItem],
         query: String
     ) -> SearchCorpusResult {
-        let terms = StarMapSearchEngine.parseTerms(query)
-        guard !terms.isEmpty else {
+        let preparedTerms = StarMapSearchEngine.prepareTerms(fromRawQuery: query)
+        guard !preparedTerms.isEmpty else {
             return SearchCorpusResult(hits: [], evaluationsByID: [:])
         }
         var hits: [StarMapSearchHit] = []
         var evaluations: [String: StarMapSearchEngine.MatchEvaluation] = [:]
         for item in items {
-            let evaluation = StarMapSearchEngine.evaluate(
-                queryTerms: terms,
+            let evaluation = StarMapSearchEngine.evaluatePrepared(
+                terms: preparedTerms,
                 title: item.title,
                 category: item.category,
                 secondaryMeta: item.metadata,
-                content: item.content
+                content: item.content,
+                documentIsDiacriticFree: item.isDiacriticFree
             )
             guard evaluation.isMatch else { continue }
             evaluations[item.id] = evaluation
@@ -633,15 +655,44 @@ nonisolated struct StarMapSearchHit: Identifiable, Equatable, Sendable {
 
 nonisolated enum StarMapSearchEngine {
 
+    struct PreparedTerm: @unchecked Sendable {
+        let raw: String
+        let cfTerm: CFString
+        let utf16Length: CFIndex
+        let isDiacriticFree: Bool
+        let hasASCIILetter: Bool
+    }
+
     struct SearchDocument: Sendable {
         let title: String
         let category: String
         let metadata: String
         let content: String
+        fileprivate let isDiacriticFree: Bool
+
+        init(title: String, category: String, metadata: String, content: String) {
+            self.title = title
+            self.category = category
+            self.metadata = metadata
+            self.content = content
+            self.isDiacriticFree = StarMapSearchEngine.areFieldsDiacriticFree(
+                title: title,
+                category: category,
+                metadata: metadata,
+                content: content
+            )
+        }
 
         func evaluate(terms: [String]) -> MatchEvaluation {
-            StarMapSearchEngine.evaluate(queryTerms: terms, title: self.title, category: self.category,
-                                         secondaryMeta: self.metadata, content: self.content)
+            let prepared = StarMapSearchEngine.prepareTerms(fromParsedTerms: terms)
+            return StarMapSearchEngine.evaluatePrepared(
+                terms: prepared,
+                title: self.title,
+                category: self.category,
+                secondaryMeta: self.metadata,
+                content: self.content,
+                documentIsDiacriticFree: self.isDiacriticFree
+            )
         }
     }
     
@@ -653,13 +704,102 @@ nonisolated enum StarMapSearchEngine {
         let matchedTerms: [String]
     }
 
+    nonisolated(unsafe) private static let diacriticSensitiveCharSet: CFCharacterSet = {
+        var safe = CharacterSet()
+        safe.insert(charactersIn: Unicode.Scalar(0x0000)!...Unicode.Scalar(0x007F)!)
+        safe.insert(charactersIn: Unicode.Scalar(0x2010)!...Unicode.Scalar(0x2027)!)
+        safe.insert(charactersIn: Unicode.Scalar(0x3000)!...Unicode.Scalar(0x303F)!)
+        safe.insert(charactersIn: Unicode.Scalar(0x4E00)!...Unicode.Scalar(0x9FFF)!)
+        safe.insert(charactersIn: Unicode.Scalar(0xFF01)!...Unicode.Scalar(0xFF20)!)
+        safe.insert(charactersIn: Unicode.Scalar(0xFF3B)!...Unicode.Scalar(0xFF40)!)
+        safe.insert(charactersIn: Unicode.Scalar(0xFF5B)!...Unicode.Scalar(0xFF65)!)
+        return safe.inverted as CFCharacterSet
+    }()
+
+    nonisolated(unsafe) private static let asciiLettersCharSet: CFCharacterSet = {
+        var letters = CharacterSet()
+        letters.insert(charactersIn: "A"..."Z")
+        letters.insert(charactersIn: "a"..."z")
+        return letters as CFCharacterSet
+    }()
+
+
+    fileprivate static func isStringDiacriticFree(_ text: String) -> Bool {
+        guard !text.isEmpty else { return true }
+        let cf = text as CFString
+        let len = CFStringGetLength(cf)
+        guard len > 0 else { return true }
+        return !CFStringFindCharacterFromSet(
+            cf,
+            Self.diacriticSensitiveCharSet,
+            CFRange(location: 0, length: len),
+            [],
+            nil
+        )
+    }
+
+
+    fileprivate static func areFieldsDiacriticFree(
+        title: String,
+        category: String,
+        metadata: String,
+        content: String
+    ) -> Bool {
+        Self.isStringDiacriticFree(title)
+            && Self.isStringDiacriticFree(category)
+            && Self.isStringDiacriticFree(metadata)
+            && Self.isStringDiacriticFree(content)
+    }
+
+
+    static func prepareTerms(fromRawQuery rawQuery: String) -> [PreparedTerm] {
+        Self.prepareTerms(fromParsedTerms: Self.parseTerms(rawQuery))
+    }
+
+
+    static func prepareTerms(fromParsedTerms terms: [String]) -> [PreparedTerm] {
+        terms.map { term in
+            let cf = term as CFString
+            let len = CFStringGetLength(cf)
+            let diacriticFree = !CFStringFindCharacterFromSet(
+                cf,
+                Self.diacriticSensitiveCharSet,
+                CFRange(location: 0, length: len),
+                [],
+                nil
+            )
+            let hasASCII = CFStringFindCharacterFromSet(
+                cf,
+                Self.asciiLettersCharSet,
+                CFRange(location: 0, length: len),
+                [],
+                nil
+            )
+            return PreparedTerm(
+                raw: term,
+                cfTerm: cf,
+                utf16Length: len,
+                isDiacriticFree: diacriticFree,
+                hasASCIILetter: hasASCII
+            )
+        }
+    }
+
 
     @concurrent static func evaluateCorpus(_ documents: [SearchDocument], terms: [String]) async -> [MatchEvaluation]? {
+        let prepared = Self.prepareTerms(fromParsedTerms: terms)
         var evaluations: [MatchEvaluation] = []
         evaluations.reserveCapacity(documents.count)
         for document in documents {
             guard !Task.isCancelled else { return nil }
-            evaluations.append(document.evaluate(terms: terms))
+            evaluations.append(Self.evaluatePrepared(
+                terms: prepared,
+                title: document.title,
+                category: document.category,
+                secondaryMeta: document.metadata,
+                content: document.content,
+                documentIsDiacriticFree: document.isDiacriticFree
+            ))
         }
         return evaluations
     }
@@ -688,53 +828,139 @@ nonisolated enum StarMapSearchEngine {
         guard !queryTerms.isEmpty else {
             return MatchEvaluation(isMatch: true, score: 0, totalHits: 0, snippet: nil, matchedTerms: [])
         }
-        
+        let prepared = Self.prepareTerms(fromParsedTerms: queryTerms)
+        let docDiacriticFree = Self.areFieldsDiacriticFree(
+            title: title,
+            category: category,
+            metadata: secondaryMeta,
+            content: content
+        )
+        return Self.evaluatePrepared(
+            terms: prepared,
+            title: title,
+            category: category,
+            secondaryMeta: secondaryMeta,
+            content: content,
+            documentIsDiacriticFree: docDiacriticFree
+        )
+    }
+
+
+    fileprivate static func evaluatePrepared(
+        terms: [PreparedTerm],
+        title: String,
+        category: String,
+        secondaryMeta: String,
+        content: String,
+        documentIsDiacriticFree: Bool
+    ) -> MatchEvaluation {
+        guard !terms.isEmpty else {
+            return MatchEvaluation(isMatch: true, score: 0, totalHits: 0, snippet: nil, matchedTerms: [])
+        }
+
+        let cfTitle = title as CFString
+        let cfCategory = category as CFString
+        let cfMeta = secondaryMeta as CFString
+        let cfContent = content as CFString
+        let titleLen = CFStringGetLength(cfTitle)
+        let categoryLen = CFStringGetLength(cfCategory)
+        let metaLen = CFStringGetLength(cfMeta)
+        let contentLen = CFStringGetLength(cfContent)
+
+        struct FirstPassHit {
+            let term: PreparedTerm
+            let flags: CFStringCompareFlags
+            let titleCount: Int
+            let categoryCount: Int
+            let metaCount: Int
+            let firstContentHit: CFRange?
+        }
+
+        var firstPass: [FirstPassHit] = []
+        firstPass.reserveCapacity(terms.count)
+
+        // Phase 1: Fail-fast presence & metadata counts (finds only the 1st content hit per term before counting 2..50)
+        for term in terms {
+            let flags: CFStringCompareFlags = (documentIsDiacriticFree && term.isDiacriticFree)
+                ? (term.hasASCIILetter ? [.compareCaseInsensitive] : [])
+                : [.compareCaseInsensitive, .compareDiacriticInsensitive]
+
+            let titleCount = Self.countCFOccurrences(of: term.cfTerm, in: cfTitle, length: titleLen, flags: flags, cap: 8)
+            let categoryCount = Self.countCFOccurrences(of: term.cfTerm, in: cfCategory, length: categoryLen, flags: flags, cap: 4)
+            let metaCount = Self.countCFOccurrences(of: term.cfTerm, in: cfMeta, length: metaLen, flags: flags, cap: 4)
+            let firstContent = Self.findFirstCFOccurrence(of: term.cfTerm, in: cfContent, length: contentLen, flags: flags)
+
+            if titleCount == 0 && categoryCount == 0 && metaCount == 0 && firstContent == nil {
+                return MatchEvaluation(isMatch: false, score: 0, totalHits: 0, snippet: nil, matchedTerms: [])
+            }
+            firstPass.append(FirstPassHit(
+                term: term,
+                flags: flags,
+                titleCount: titleCount,
+                categoryCount: categoryCount,
+                metaCount: metaCount,
+                firstContentHit: firstContent
+            ))
+        }
+
+        // Phase 2: All terms matched — complete capped content counts, score, and snippet extraction
         var score = 0
         var totalHits = 0
         var matched: [String] = []
-        var firstContentRange: Range<String.Index>?
-        
+        matched.reserveCapacity(firstPass.count)
+        var earliestCFRange: CFRange?
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        for term in queryTerms {
-            let titleCount = Self.countOccurrences(of: term, in: title, cap: 8)
-            let categoryCount = Self.countOccurrences(of: term, in: category, cap: 4)
-            let metaCount = Self.countOccurrences(of: term, in: secondaryMeta, cap: 4)
-            let contentResult = Self.countAndFirstRange(of: term, in: content, cap: 50)
-            
-            let termHits = titleCount + categoryCount + metaCount + contentResult.count
-            guard termHits > 0 else {
-                return MatchEvaluation(isMatch: false, score: 0, totalHits: 0, snippet: nil, matchedTerms: [])
-            }
-            
-            matched.append(term)
-            totalHits += termHits
-            
-            if trimmedTitle.compare(term, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame {
-                score += 180
-            } else if titleCount > 0 {
-                score += 110 + min(3, titleCount) * 20
-            }
-            if categoryCount > 0 {
-                score += 45
-            }
-            if metaCount > 0 {
-                score += 25
-            }
-            score += min(40, contentResult.count) * 12
-            
-            if let foundRange = contentResult.firstRange {
-                if let existing = firstContentRange {
-                    if foundRange.lowerBound < existing.lowerBound {
-                        firstContentRange = foundRange
+
+        for hit in firstPass {
+            let contentCount: Int
+            if let first = hit.firstContentHit {
+                let nextLoc = first.location + max(1, first.length)
+                contentCount = 1 + Self.countCFOccurrences(
+                    of: hit.term.cfTerm,
+                    in: cfContent,
+                    start: nextLoc,
+                    length: contentLen,
+                    flags: hit.flags,
+                    cap: 49
+                )
+                if let existing = earliestCFRange {
+                    if first.location < existing.location {
+                        earliestCFRange = first
                     }
                 } else {
-                    firstContentRange = foundRange
+                    earliestCFRange = first
+                }
+            } else {
+                contentCount = 0
+            }
+
+            let termHits = hit.titleCount + hit.categoryCount + hit.metaCount + contentCount
+            matched.append(hit.term.raw)
+            totalHits += termHits
+
+            if hit.titleCount > 0 {
+                if trimmedTitle.compare(hit.term.raw, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame {
+                    score += 180
+                } else {
+                    score += 110 + min(3, hit.titleCount) * 20
                 }
             }
+            if hit.categoryCount > 0 {
+                score += 45
+            }
+            if hit.metaCount > 0 {
+                score += 25
+            }
+            score += min(40, contentCount) * 12
         }
-        
-        let snippet = firstContentRange.flatMap { Self.extractSnippet(in: content, anchorRange: $0) }
+
+        let snippet: String? = if let best = earliestCFRange,
+                                  let swiftRange = Range(NSRange(location: best.location, length: best.length), in: content)
+        {
+            Self.extractSnippet(in: content, anchorRange: swiftRange)
+        } else {
+            nil
+        }
         return MatchEvaluation(
             isMatch: true,
             score: score,
@@ -743,47 +969,47 @@ nonisolated enum StarMapSearchEngine {
             matchedTerms: matched
         )
     }
-    
-    
-    private static func countOccurrences(of term: String, in text: String, cap: Int) -> Int {
-        guard !text.isEmpty else { return 0 }
+
+
+    private static func findFirstCFOccurrence(
+        of term: CFString,
+        in text: CFString,
+        length: CFIndex,
+        flags: CFStringCompareFlags
+    ) -> CFRange? {
+        guard length > 0 else { return nil }
+        var found = CFRange(location: 0, length: 0)
+        guard CFStringFindWithOptions(text, term, CFRange(location: 0, length: length), flags, &found) else {
+            return nil
+        }
+        return found
+    }
+
+
+    private static func countCFOccurrences(
+        of term: CFString,
+        in text: CFString,
+        start: CFIndex = 0,
+        length: CFIndex,
+        flags: CFStringCompareFlags,
+        cap: Int
+    ) -> Int {
+        guard length > start, cap > 0 else { return 0 }
         var count = 0
-        var start = text.startIndex
-        while start < text.endIndex && count < cap {
-            guard let range = text.range(
-                of: term,
-                options: [.caseInsensitive, .diacriticInsensitive],
-                range: start..<text.endIndex
+        var cursor = start
+        var found = CFRange(location: 0, length: 0)
+        while cursor < length && count < cap {
+            guard CFStringFindWithOptions(
+                text,
+                term,
+                CFRange(location: cursor, length: length - cursor),
+                flags,
+                &found
             ) else { break }
             count += 1
-            start = range.upperBound
+            cursor = found.location + max(1, found.length)
         }
         return count
-    }
-    
-    
-    private static func countAndFirstRange(
-        of term: String,
-        in text: String,
-        cap: Int
-    ) -> (count: Int, firstRange: Range<String.Index>?) {
-        guard !text.isEmpty else { return (0, nil) }
-        var count = 0
-        var first: Range<String.Index>?
-        var start = text.startIndex
-        while start < text.endIndex && count < cap {
-            guard let range = text.range(
-                of: term,
-                options: [.caseInsensitive, .diacriticInsensitive],
-                range: start..<text.endIndex
-            ) else { break }
-            if first == nil {
-                first = range
-            }
-            count += 1
-            start = range.upperBound
-        }
-        return (count, first)
     }
     
     
@@ -793,14 +1019,34 @@ nonisolated enum StarMapSearchEngine {
     ) -> String? {
         let lowerBound = content.index(anchorRange.lowerBound, offsetBy: -26, limitedBy: content.startIndex) ?? content.startIndex
         let upperBound = content.index(anchorRange.upperBound, offsetBy: 48, limitedBy: content.endIndex) ?? content.endIndex
-        let rawSlice = String(content[lowerBound..<upperBound])
-        let collapsed = rawSlice
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let collapsed = Self.collapseWhitespace(content[lowerBound..<upperBound])
         guard !collapsed.isEmpty else { return nil }
         let prefix = lowerBound > content.startIndex ? "..." : ""
         let suffix = upperBound < content.endIndex ? "..." : ""
         return "\(prefix)\(collapsed)\(suffix)"
+    }
+
+
+    private static func collapseWhitespace(_ raw: Substring) -> String {
+        var result = String()
+        result.reserveCapacity(raw.utf8.count)
+        var pendingSpace = false
+        var hasEmittedChar = false
+        for ch in raw {
+            if ch.isWhitespace {
+                if hasEmittedChar {
+                    pendingSpace = true
+                }
+            } else {
+                if pendingSpace {
+                    result.append(" ")
+                    pendingSpace = false
+                }
+                result.append(ch)
+                hasEmittedChar = true
+            }
+        }
+        return result
     }
 }
 

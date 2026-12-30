@@ -605,4 +605,92 @@ struct OvernightCharacterizationTests {
         await t3.value
         #expect(bulkCancelledCount == 3)
     }
+    
+    
+    // MARK: - 9. T3-05: 300-Document Multi-Keyword Corpus Search & Cooperative Search Cancellation
+    
+    @Test func documentCenter300DocCorpusSearchPreservesExactRankingSnippetsAndBeatsBaseline() async throws {
+        let corpus300: [ConstellationStarMapModule.SearchableCorpusItem] = (0..<300).map { idx in
+            let matchesAll = (idx % 3 == 0)
+            let isTitleMatch = (idx == 12 || idx == 96)
+            let padding = String(
+                repeating: "这是一段真实工程笔记，记录主线程帧预算、SQLite 索引投影以及视图树状态拆解细节。\n",
+                count: 24
+            )
+            let matchParagraph = matchesAll
+                ? "核心结论：在 星图拓扑 画布中将 panOffset 高频手势下沉到叶子节点，并配合 异步取消 句柄消除陈旧搜索重算（节点 #\(idx)）。\n"
+                : "常规记录：本节仅讨论 星图拓扑 的基础布局间距与视觉克制原则（节点 #\(idx)）。\n"
+            return ConstellationStarMapModule.SearchableCorpusItem(
+                id: String(format: "doc-%03d", idx),
+                title: isTitleMatch ? "星图拓扑 panOffset 异步取消 方案 \(idx)" : "工程架构笔记 \(idx)",
+                category: idx % 2 == 0 ? "架构设计" : "性能优化",
+                metadata: "notes/arch_\(idx).md",
+                content: padding + matchParagraph + padding
+            )
+        }
+        
+        let query = "星图拓扑 panOffset 异步取消"
+        let initialResult = ConstellationStarMapModule.searchCorpus(corpus300, query: query)
+        #expect(initialResult.hits.count == 100)
+        #expect(initialResult.hits.first?.id == "doc-012")
+        #expect(initialResult.hits.first?.snippet?.contains("星图拓扑") == true)
+        #expect(initialResult.hits.allSatisfy { !($0.snippet ?? "").contains("\n") })
+        
+        // Warmup 1 pass
+        _ = ConstellationStarMapModule.searchCorpus(corpus300, query: query)
+        
+        // 5-run median across 10 x 300-doc multi-keyword searches (3,000 full-text evaluations per sample)
+        let clock = ContinuousClock()
+        var samplesMs: [Double] = []
+        for _ in 0..<5 {
+            let start = clock.now
+            for _ in 0..<10 {
+                let res = ConstellationStarMapModule.searchCorpus(corpus300, query: query)
+                #expect(res.hits.count == 100)
+                #expect(res.hits.first?.id == "doc-012")
+            }
+            let elapsed = start.duration(to: clock.now)
+            let ms = Double(elapsed.components.seconds) * 1_000.0
+                + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+            samplesMs.append(ms)
+        }
+        let sorted = samplesMs.sorted()
+        let medianMs = sorted[sorted.count / 2]
+        let baselineMedianMs = 2_842.435
+        print("[T3-05-BENCH] search_300docs_10x samples_ms=\(samplesMs) median_ms=\(String(format: "%.3f", medianMs)) baseline_ms=\(baselineMedianMs) topHit=\(initialResult.hits.first?.id ?? "") topScore=\(initialResult.hits.first?.score ?? 0)")
+        
+        // Exact ranking, score, diacritic-fallback parity, and >= 10% 5-run median improvement over 2,842.435ms baseline
+        #expect(initialResult.hits.first?.score == 426)
+        #expect(medianMs <= baselineMedianMs * 0.90)
+        
+        let accentedEval = StarMapSearchEngine.evaluate(
+            queryTerms: StarMapSearchEngine.parseTerms("cafe naive"),
+            title: "Café Architecture",
+            category: "Notes",
+            secondaryMeta: "",
+            content: "Handling naïve diacritics seamlessly."
+        )
+        #expect(accentedEval.isMatch == true)
+        #expect(accentedEval.totalHits == 2)
+        
+        // Verify DocumentCenterState rapid multi-keystroke search cancels stale queries cooperatively
+        let docState = DocumentCenterState()
+        let staleSearch1 = docState.scheduleSearch("stale_keystroke_1", debounce: .milliseconds(220))
+        await Task.yield()
+        #expect(docState.hasActiveSearchTask == true)
+        let staleSearch2 = docState.scheduleSearch("stale_keystroke_2", debounce: .milliseconds(220))
+        let freshSearch = docState.scheduleSearch("final_committed_query", debounce: .milliseconds(15))
+        
+        #expect(await staleSearch1.value == false)
+        #expect(await staleSearch2.value == false)
+        #expect(await freshSearch.value == true)
+        #expect(docState.searchText == "final_committed_query")
+        #expect(docState.hasActiveSearchTask == false)
+        
+        let cancelledBeforeCommit = docState.scheduleSearch("never_commits", debounce: .milliseconds(220))
+        docState.cancelPendingSearch()
+        #expect(await cancelledBeforeCommit.value == false)
+        #expect(docState.searchText == "final_committed_query")
+        #expect(docState.hasActiveSearchTask == false)
+    }
 }
