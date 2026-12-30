@@ -518,119 +518,10 @@ final class BrandLinePassEngine {
     /// positioned cleanly on the right-hand side of the Pass card.
     static func buildAvatarContourField(from avatarImage: NSImage) -> [Float] {
         let size = Self.gridSize
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: size,
-            pixelsHigh: size,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
+        guard let rep = Self.rasterizeCircularAvatarPortrait(from: avatarImage, size: size) else {
             return Array(repeating: 0, count: size * size)
         }
-        rep.size = NSSize(width: size, height: size)
-        
-        // Right-hand portrait region centered at (0.72, 0.48), circularly clipped for clean silhouette framing
-        let radius = CGFloat(size) * 0.27
-        let cx = CGFloat(size) * 0.72
-        let cy = CGFloat(size) * 0.52
-        let circleRect = NSRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)
-        
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        NSColor.clear.setFill()
-        NSRect(x: 0, y: 0, width: size, height: size).fill()
-        
-        NSBezierPath(ovalIn: circleRect).addClip()
-        let src = avatarImage.size
-        let aspectScale = max(circleRect.width / max(1, src.width), circleRect.height / max(1, src.height))
-        let drawW = src.width * aspectScale
-        let drawH = src.height * aspectScale
-        let drawRect = NSRect(
-            x: circleRect.midX - drawW * 0.5,
-            y: circleRect.midY - drawH * 0.5,
-            width: drawW,
-            height: drawH
-        )
-        avatarImage.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-        NSGraphicsContext.restoreGraphicsState()
-        
-        var lumaGrid = [Float](repeating: 0, count: size * size)
-        var alphaGrid = [Float](repeating: 0, count: size * size)
-        var minLuma: Float = 1
-        var maxLuma: Float = 0
-        
-        if let bitmapData = rep.bitmapData,
-           rep.bitsPerPixel == 32,
-           !rep.bitmapFormat.contains(.floatingPointSamples),
-           !rep.bitmapFormat.contains(.sixteenBitBigEndian),
-           !rep.bitmapFormat.contains(.sixteenBitLittleEndian)
-        {
-            let bpr = rep.bytesPerRow
-            let isAlphaFirst = rep.bitmapFormat.contains(.alphaFirst)
-            let isNonPremul = rep.bitmapFormat.contains(.alphaNonpremultiplied)
-            for y in 0..<size {
-                let rowBase = y * bpr
-                let row = size - 1 - y
-                let gridRowBase = row * size
-                for x in 0..<size {
-                    let px = rowBase + x * 4
-                    let rRaw: UInt8
-                    let gRaw: UInt8
-                    let bRaw: UInt8
-                    let aRaw: UInt8
-                    if isAlphaFirst {
-                        aRaw = bitmapData[px]
-                        rRaw = bitmapData[px + 1]
-                        gRaw = bitmapData[px + 2]
-                        bRaw = bitmapData[px + 3]
-                    } else {
-                        rRaw = bitmapData[px]
-                        gRaw = bitmapData[px + 1]
-                        bRaw = bitmapData[px + 2]
-                        aRaw = bitmapData[px + 3]
-                    }
-                    let a = Float(aRaw) / 255.0
-                    var r = Float(rRaw) / 255.0
-                    var g = Float(gRaw) / 255.0
-                    var b = Float(bRaw) / 255.0
-                    if !isNonPremul, a > 0.001 {
-                        let invA = min(1.0 / a, 255.0)
-                        r = min(1.0, r * invA)
-                        g = min(1.0, g * invA)
-                        b = min(1.0, b * invA)
-                    }
-                    let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                    lumaGrid[gridRowBase + x] = l
-                    alphaGrid[gridRowBase + x] = a
-                    if a > 0.3 {
-                        minLuma = min(minLuma, l)
-                        maxLuma = max(maxLuma, l)
-                    }
-                }
-            }
-        } else {
-            for y in 0..<size {
-                for x in 0..<size {
-                    let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear
-                    let a = Float(c.alphaComponent)
-                    let l = Float(0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent)
-                    let row = size - 1 - y
-                    lumaGrid[row * size + x] = l
-                    alphaGrid[row * size + x] = a
-                    if a > 0.3 {
-                        minLuma = min(minLuma, l)
-                        maxLuma = max(maxLuma, l)
-                    }
-                }
-            }
-        }
-        
+        let (lumaGrid, alphaGrid, minLuma, maxLuma) = Self.extractAvatarLumaAndAlphaGrids(from: rep, size: size)
         let lumaSpan = max(0.15, maxLuma - minLuma)
         
         // Sobel gradient magnitude on luma + alpha to extract crisp silhouette & internal facial/hair contours
@@ -679,6 +570,116 @@ final class BrandLinePassEngine {
             }
         }
         return field
+    }
+    
+    
+    private static func rasterizeCircularAvatarPortrait(from avatarImage: NSImage, size: Int) -> NSBitmapImageRep? {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: size,
+            pixelsHigh: size,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: size, height: size)
+        
+        let radius = CGFloat(size) * 0.27
+        let cx = CGFloat(size) * 0.72
+        let cy = CGFloat(size) * 0.52
+        let circleRect = NSRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)
+        
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        NSColor.clear.setFill()
+        NSRect(x: 0, y: 0, width: size, height: size).fill()
+        
+        NSBezierPath(ovalIn: circleRect).addClip()
+        let src = avatarImage.size
+        let aspectScale = max(circleRect.width / max(1, src.width), circleRect.height / max(1, src.height))
+        let drawW = src.width * aspectScale
+        let drawH = src.height * aspectScale
+        let drawRect = NSRect(
+            x: circleRect.midX - drawW * 0.5,
+            y: circleRect.midY - drawH * 0.5,
+            width: drawW,
+            height: drawH
+        )
+        avatarImage.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+    
+    
+    private static func extractAvatarLumaAndAlphaGrids(
+        from rep: NSBitmapImageRep,
+        size: Int
+    ) -> (lumaGrid: [Float], alphaGrid: [Float], minLuma: Float, maxLuma: Float) {
+        var lumaGrid = [Float](repeating: 0, count: size * size)
+        var alphaGrid = [Float](repeating: 0, count: size * size)
+        var minLuma: Float = 1
+        var maxLuma: Float = 0
+        
+        if let bitmapData = rep.bitmapData,
+           rep.bitsPerPixel == 32,
+           !rep.bitmapFormat.contains(.floatingPointSamples),
+           !rep.bitmapFormat.contains(.sixteenBitBigEndian),
+           !rep.bitmapFormat.contains(.sixteenBitLittleEndian)
+        {
+            let bpr = rep.bytesPerRow
+            let isAlphaFirst = rep.bitmapFormat.contains(.alphaFirst)
+            let isNonPremul = rep.bitmapFormat.contains(.alphaNonpremultiplied)
+            for y in 0..<size {
+                let rowBase = y * bpr
+                let row = size - 1 - y
+                let gridRowBase = row * size
+                for x in 0..<size {
+                    let px = rowBase + x * 4
+                    let rRaw = isAlphaFirst ? bitmapData[px + 1] : bitmapData[px]
+                    let gRaw = isAlphaFirst ? bitmapData[px + 2] : bitmapData[px + 1]
+                    let bRaw = isAlphaFirst ? bitmapData[px + 3] : bitmapData[px + 2]
+                    let aRaw = isAlphaFirst ? bitmapData[px] : bitmapData[px + 3]
+                    let a = Float(aRaw) / 255.0
+                    var r = Float(rRaw) / 255.0
+                    var g = Float(gRaw) / 255.0
+                    var b = Float(bRaw) / 255.0
+                    if !isNonPremul, a > 0.001 {
+                        let invA = min(1.0 / a, 255.0)
+                        r = min(1.0, r * invA)
+                        g = min(1.0, g * invA)
+                        b = min(1.0, b * invA)
+                    }
+                    let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    lumaGrid[gridRowBase + x] = l
+                    alphaGrid[gridRowBase + x] = a
+                    if a > 0.3 {
+                        minLuma = min(minLuma, l)
+                        maxLuma = max(maxLuma, l)
+                    }
+                }
+            }
+        } else {
+            for y in 0..<size {
+                for x in 0..<size {
+                    let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) ?? .clear
+                    let a = Float(c.alphaComponent)
+                    let l = Float(0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent)
+                    let row = size - 1 - y
+                    lumaGrid[row * size + x] = l
+                    alphaGrid[row * size + x] = a
+                    if a > 0.3 {
+                        minLuma = min(minLuma, l)
+                        maxLuma = max(maxLuma, l)
+                    }
+                }
+            }
+        }
+        return (lumaGrid, alphaGrid, minLuma, maxLuma)
     }
     
     
@@ -2314,29 +2315,7 @@ struct CotPassCardView: View {
                     .padding(.bottom, self.ultraCompact ? 8 : 12)
                 
                 // Footer: 3 clean full-width metadata cells (no ellipsis)
-                HStack(alignment: .bottom, spacing: 12) {
-                    self.prismFieldCell(
-                        label: self.statusLabelTitle,
-                        value: self.statusText,
-                        showStatusDot: true
-                    )
-                    
-                    Spacer(minLength: 8)
-                    
-                    self.prismFieldCell(
-                        label: "JOINED",
-                        value: self.joinedText,
-                        showStatusDot: false
-                    )
-                    
-                    Spacer(minLength: 8)
-                    
-                    self.prismFieldCell(
-                        label: "ACCESS",
-                        value: self.accessText,
-                        showStatusDot: false
-                    )
-                }
+                self.footerMetadataRow
             }
             .padding(.horizontal, padH)
             .padding(.vertical, padV)
@@ -2364,6 +2343,33 @@ struct CotPassCardView: View {
             radius: self.isHovered ? 22 : 14,
             y: self.isHovered ? 10 : 6
         )
+    }
+    
+    
+    private var footerMetadataRow: some View {
+        HStack(alignment: .bottom, spacing: 12) {
+            self.prismFieldCell(
+                label: self.statusLabelTitle,
+                value: self.statusText,
+                showStatusDot: true
+            )
+            
+            Spacer(minLength: 8)
+            
+            self.prismFieldCell(
+                label: "JOINED",
+                value: self.joinedText,
+                showStatusDot: false
+            )
+            
+            Spacer(minLength: 8)
+            
+            self.prismFieldCell(
+                label: "ACCESS",
+                value: self.accessText,
+                showStatusDot: false
+            )
+        }
     }
     
     

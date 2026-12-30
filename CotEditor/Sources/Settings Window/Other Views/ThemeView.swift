@@ -161,6 +161,73 @@ private struct ThemeListView: View {
     
     var body: some View {
         
+        self.themeListContent
+            .dropDestination(for: TransferableTheme.self) { items, _ in
+                self.handleDroppedThemes(items)
+            }
+            .contextMenu(forSelectionType: String.self) { selections in
+                if let selection = selections.first {
+                    self.menu(for: selection, isContext: true)
+                }
+            }
+            .onReceive(self.manager.$settingNames) { self.settingNames = $0 }
+            .fileImporter(isPresented: $isImporterPresented, allowedContentTypes: [.cotTheme], allowsMultipleSelection: true) { result in
+                self.handleFileImportResult(result)
+            }
+            .fileDialogConfirmationLabel(String(localized: "Action.import.label", defaultValue: "Import"))
+            .confirmationDialog(String(localized: "ImportDuplicationError.description",
+                                       defaultValue: "“\(self.importingError?.name ?? String(localized: .unknown))” already exists. Do you want to replace it?",
+                                       comment: "%@ is a name of a setting. Refer to the same expression by Apple."),
+                                isPresented: $isImportConfirmationPresented, presenting: self.importingError) { item in
+                Button(String(localized: "Action.replace.label", defaultValue: "Replace")) {
+                    self.importingError = nil
+                    do {
+                        try item.item.withSecurityScopedAccess {
+                            try self.manager.importSetting(item.item, name: item.name, type: item.type, overwrite: true)
+                        }
+                    } catch {
+                        self.error = error
+                    }
+                }
+                Button(.cancel, role: .cancel) {
+                    self.importingError = nil
+                }
+            } message: { error in
+                Text(error.recoverySuggestion)
+            }
+            // place fileExporter after `fileDialogConfirmationLabel(_:)` for the import action to use the default label for the export.
+            .fileExporter(isPresented: $isExporterPresented, item: self.exportingItem, contentTypes: [.cotTheme], defaultFilename: self.exportingItem?.name) { result in
+                if case .failure(let error) = result {
+                    self.error = error
+                }
+            }
+            .confirmationDialog(String(localized: "DeletionConfirmation.title",
+                                       defaultValue: "Are you sure you want to delete “\(self.deletingItem ?? String(localized: .unknown))”?"),
+                                isPresented: $isDeleteConfirmationPresented, presenting: self.deletingItem)
+            { name in
+                Button(String(localized: "Action.delete.label", defaultValue: "Delete"), role: .destructive) {
+                    self.deletingItem = nil
+                    do {
+                        try self.manager.removeSetting(name: name)
+                    } catch {
+                        self.error = error
+                        return
+                    }
+                    UserDefaults.standard.restore(key: .theme)
+                }
+                Button(.cancel, role: .cancel) {
+                    self.deletingItem = nil
+                }
+            } message: { _ in
+                Text(String(localized: "DeletionConfirmation.message",
+                            defaultValue: "This action cannot be undone."))
+            }
+            .alert(error: $error)
+    }
+    
+    
+    private var themeListContent: some View {
+        
         List(selection: $selection) {
             Section(String(localized: "Theme", table: "ThemeEditor")) {
                 ForEach(self.settingNames, id: \.self) { name in
@@ -210,107 +277,53 @@ private struct ThemeListView: View {
                     }
             }
         }
-        .dropDestination(for: TransferableTheme.self) { items, _ in
-            var succeed = false
-            for item in items {
-                guard let url = item.url else { continue }
-                do {
-                    try self.manager.importSetting(.url(url), name: item.name, type: .cotTheme, overwrite: false)
-                    succeed = true
-                } catch let error as ImportDuplicationError {
-                    self.importingError = error
-                    self.isImportConfirmationPresented = true
-                } catch {
-                    self.error = error
-                }
-            }
-            return succeed
-        }
-        .contextMenu(forSelectionType: String.self) { selections in
-            if let selection = selections.first {
-                self.menu(for: selection, isContext: true)
+    }
+    
+    
+    private func handleDroppedThemes(_ items: [TransferableTheme]) -> Bool {
+        var succeed = false
+        for item in items {
+            guard let url = item.url else { continue }
+            do {
+                try self.manager.importSetting(.url(url), name: item.name, type: .cotTheme, overwrite: false)
+                succeed = true
+            } catch let error as ImportDuplicationError {
+                self.importingError = error
+                self.isImportConfirmationPresented = true
+            } catch {
+                self.error = error
             }
         }
-        .onReceive(self.manager.$settingNames) { self.settingNames = $0 }
-        .fileImporter(isPresented: $isImporterPresented, allowedContentTypes: [.cotTheme], allowsMultipleSelection: true) { result in
-            switch result {
-                case .success(let urls):
-                    for url in urls {
-                        let accessing = url.startAccessingSecurityScopedResource()
-                        defer {
-                            if accessing { url.stopAccessingSecurityScopedResource() }
-                        }
-                        
-                        let name = url.deletingPathExtension().lastPathComponent
-                        do {
-                            let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
-                            try self.manager.importSetting(.url(url), name: name, type: type, overwrite: false)
-                        } catch let error as ImportDuplicationError {
-                            self.importingError = error
-                            self.isImportConfirmationPresented = true
-                            return
-                        } catch {
-                            self.error = error
-                            return
-                        }
-                        self.selection = name
+        return succeed
+    }
+    
+    
+    private func handleFileImportResult(_ result: Result<[URL], any Error>) {
+        switch result {
+            case .success(let urls):
+                for url in urls {
+                    let accessing = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if accessing { url.stopAccessingSecurityScopedResource() }
                     }
-                case .failure(let error):
-                    self.error = error
-            }
-        }
-        .fileDialogConfirmationLabel(String(localized: "Action.import.label", defaultValue: "Import"))
-        .confirmationDialog(String(localized: "ImportDuplicationError.description",
-                                   defaultValue: "“\(self.importingError?.name ?? String(localized: .unknown))” already exists. Do you want to replace it?",
-                                   comment: "%@ is a name of a setting. Refer to the same expression by Apple."),
-                            isPresented: $isImportConfirmationPresented, presenting: self.importingError) { item in
-            Button(String(localized: "Action.replace.label", defaultValue: "Replace")) {
-                self.importingError = nil
-                do {
-                    try item.item.withSecurityScopedAccess {
-                        try self.manager.importSetting(item.item, name: item.name, type: item.type, overwrite: true)
+                    
+                    let name = url.deletingPathExtension().lastPathComponent
+                    do {
+                        let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
+                        try self.manager.importSetting(.url(url), name: name, type: type, overwrite: false)
+                    } catch let error as ImportDuplicationError {
+                        self.importingError = error
+                        self.isImportConfirmationPresented = true
+                        return
+                    } catch {
+                        self.error = error
+                        return
                     }
-                } catch {
-                    self.error = error
+                    self.selection = name
                 }
-            }
-            Button(.cancel, role: .cancel) {
-                self.importingError = nil
-            }
-        } message: { error in
-            Text(error.recoverySuggestion)
+            case .failure(let error):
+                self.error = error
         }
-        // place fileExporter after `fileDialogConfirmationLabel(_:)` for the import action to use the default label for the export.
-        .fileExporter(isPresented: $isExporterPresented, item: self.exportingItem, contentTypes: [.cotTheme], defaultFilename: self.exportingItem?.name) { result in
-            switch result {
-                case .success:
-                    break
-                case .failure(let error):
-                    self.error = error
-            }
-        }
-        .confirmationDialog(String(localized: "DeletionConfirmation.title",
-                                   defaultValue: "Are you sure you want to delete “\(self.deletingItem ?? String(localized: .unknown))”?"),
-                            isPresented: $isDeleteConfirmationPresented, presenting: self.deletingItem)
-        { name in
-            Button(String(localized: "Action.delete.label", defaultValue: "Delete"), role: .destructive) {
-                self.deletingItem = nil
-                do {
-                    try self.manager.removeSetting(name: name)
-                } catch {
-                    self.error = error
-                    return
-                }
-                UserDefaults.standard.restore(key: .theme)
-            }
-            Button(.cancel, role: .cancel) {
-                self.deletingItem = nil
-            }
-        } message: { _ in
-            Text(String(localized: "DeletionConfirmation.message",
-                        defaultValue: "This action cannot be undone."))
-        }
-        .alert(error: $error)
     }
     
     

@@ -227,95 +227,17 @@ private struct KeyBindingCommandRowView: View {
                 self.model.toggleRecording(self.row.item)
             }
             
-            // Fixed-width trailing utility slot so hovering NEVER shifts the shortcut recorder pill
-            HStack(spacing: 4) {
-                Button {
-                    self.model.stopRecording()
-                    self.model.updateShortcut(defaultShortcut, for: self.row.item)
-                } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Color.primary.opacity(0.07), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .opacity(showReset ? 1 : 0)
-                .allowsHitTesting(showReset)
-                .help(AppLanguage.text("恢复此项默认", en: "Reset Shortcut"))
-                
-                Button {
-                    self.model.stopRecording()
-                    self.model.updateShortcut(nil, for: self.row.item)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary.opacity(0.85))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .opacity(showClear ? 1 : 0)
-                .allowsHitTesting(showClear)
-                .help(AppLanguage.text("清除快捷键", en: "Clear Shortcut"))
-            }
-            .frame(width: 52, alignment: .trailing)
+            self.trailingUtilityButtons(
+                defaultShortcut: defaultShortcut,
+                showReset: showReset,
+                showClear: showClear
+            )
             
-            // Generous, single-click Shortcut Recorder Pill with unmistakable active recording state
-            Button {
-                self.model.toggleRecording(self.row.item)
-            } label: {
-                HStack(spacing: 4) {
-                    if isRecording {
-                        Circle()
-                            .fill(self.accent)
-                            .frame(width: 6, height: 6)
-                        Text(AppLanguage.text("按下快捷键", en: "Type keys"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(self.accent)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if let symbol = currentShortcut?.symbol, !symbol.isEmpty {
-                        Text(symbol)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(isModified ? self.accent : .primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text(AppLanguage.text("点击设置", en: "Set Shortcut"))
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(self.isHovered ? 0.90 : 0.60))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(minWidth: 122, minHeight: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(
-                            isRecording
-                                ? self.accent.opacity(self.colorScheme == .dark ? 0.22 : 0.13)
-                                : (isModified
-                                    ? self.accent.opacity(self.colorScheme == .dark ? 0.15 : 0.09)
-                                    : Color.primary.opacity(self.colorScheme == .dark ? 0.08 : 0.05))
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(
-                            isRecording
-                                ? self.accent
-                                : (isModified
-                                    ? self.accent.opacity(0.55)
-                                    : Color.primary.opacity(self.isHovered ? 0.24 : (self.colorScheme == .dark ? 0.14 : 0.10))),
-                            lineWidth: isRecording ? 1.5 : (isModified ? 1.0 : 0.75)
-                        )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
+            self.shortcutRecorderPill(
+                currentShortcut: currentShortcut,
+                isModified: isModified,
+                isRecording: isRecording
+            )
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
@@ -331,6 +253,108 @@ private struct KeyBindingCommandRowView: View {
                 self.isHovered = inside
             }
         }
+    }
+    
+    
+    private func trailingUtilityButtons(
+        defaultShortcut: Shortcut?,
+        showReset: Bool,
+        showClear: Bool
+    ) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                self.model.stopRecording()
+                self.model.updateShortcut(defaultShortcut, for: self.row.item)
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .opacity(showReset ? 1 : 0)
+            .allowsHitTesting(showReset)
+            .help(AppLanguage.text("恢复此项默认", en: "Reset Shortcut"))
+            
+            Button {
+                self.model.stopRecording()
+                self.model.updateShortcut(nil, for: self.row.item)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .opacity(showClear ? 1 : 0)
+            .allowsHitTesting(showClear)
+            .help(AppLanguage.text("清除快捷键", en: "Clear Shortcut"))
+        }
+        .frame(width: 52, alignment: .trailing)
+    }
+    
+    
+    private func shortcutRecorderPill(
+        currentShortcut: Shortcut?,
+        isModified: Bool,
+        isRecording: Bool
+    ) -> some View {
+        Button {
+            self.model.toggleRecording(self.row.item)
+        } label: {
+            HStack(spacing: 4) {
+                if isRecording {
+                    Circle()
+                        .fill(self.accent)
+                        .frame(width: 6, height: 6)
+                    Text(AppLanguage.text("按下快捷键", en: "Type keys"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(self.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let symbol = currentShortcut?.symbol, !symbol.isEmpty {
+                    Text(symbol)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isModified ? self.accent : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(AppLanguage.text("点击设置", en: "Set Shortcut"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(.secondary.opacity(self.isHovered ? 0.90 : 0.60))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 122, minHeight: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isRecording
+                            ? self.accent.opacity(self.colorScheme == .dark ? 0.22 : 0.13)
+                            : (isModified
+                                ? self.accent.opacity(self.colorScheme == .dark ? 0.15 : 0.09)
+                                : Color.primary.opacity(self.colorScheme == .dark ? 0.08 : 0.05))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isRecording
+                            ? self.accent
+                            : (isModified
+                                ? self.accent.opacity(0.55)
+                                : Color.primary.opacity(self.isHovered ? 0.24 : (self.colorScheme == .dark ? 0.14 : 0.10))),
+                        lineWidth: isRecording ? 1.5 : (isModified ? 1.0 : 0.75)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
     }
 }
 

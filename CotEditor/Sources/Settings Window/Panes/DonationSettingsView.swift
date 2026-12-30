@@ -148,25 +148,7 @@ struct DonationSettingsView: View {
                 .opacity((self.storeKitError == nil) ? 1 : 0.5)
                 .overlay(alignment: .top) {
                     if let error = self.storeKitError {
-                        VStack {
-                            let description = switch error {
-                                case .networkError:
-                                    String(localized: "An internet connection is required to donate.", table: "DonationSettings",
-                                           comment: "error message")
-                                default:
-                                    error.localizedDescription
-                            }
-                            Text("Donation is currently not available.", tableName: "DonationSettings")
-                            Text(description)
-                                .foregroundStyle(.secondary)
-                                .textScale(.secondary)
-                        }
-                        .accessibilityElement(children: .contain)
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 12)
-                        .background(.background.shadow(.drop(radius: 3, y: 1.5)),
-                                    in: .rect(cornerRadius: 8))
-                        .offset(y: 40)
+                        self.storeKitErrorBanner(for: error)
                     }
                 }
                 .storeProductsTask(for: Donation.Product.allCases.map(\.id)) { taskState in
@@ -182,23 +164,7 @@ struct DonationSettingsView: View {
                 .alert(error: $error)
                 
             } else {
-                VStack(alignment: .center) {
-                    Image(.bagCoffee)
-                        .font(.system(size: 64, weight: .light))
-                        .foregroundStyle(.tertiary)
-                        .padding(.vertical, 6)
-                    Text("The In-App donation feature is available only in CotEditor distributed in the App Store.", tableName: "DonationSettings")
-                        .foregroundStyle(.secondary)
-                    
-                    if let url = URL(string: "itms-apps://apps.apple.com/app/id1024640650") {
-                        Link(String(localized: "Open in App Store", table: "DonationSettings"), destination: url)
-                    }
-                    if let url = URL(string: "https://github.com/sponsors/1024jp/") {
-                        Link(String(localized: "Open GitHub Sponsors", table: "DonationSettings", comment: "\"GitHub Sponsors\" is the name of a service by GitHub. Check the official localization."), destination: url)
-                    }
-                }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity, alignment: .center)
+                self.appStoreUnavailablePlaceholder
             }
             
             HStack {
@@ -208,6 +174,50 @@ struct DonationSettingsView: View {
         }
         .scenePadding()
         .frame(width: 620)
+    }
+    
+    
+    private func storeKitErrorBanner(for error: StoreKitError) -> some View {
+        VStack {
+            let description = switch error {
+                case .networkError:
+                    String(localized: "An internet connection is required to donate.", table: "DonationSettings",
+                           comment: "error message")
+                default:
+                    error.localizedDescription
+            }
+            Text("Donation is currently not available.", tableName: "DonationSettings")
+            Text(description)
+                .foregroundStyle(.secondary)
+                .textScale(.secondary)
+        }
+        .accessibilityElement(children: .contain)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .background(.background.shadow(.drop(radius: 3, y: 1.5)),
+                    in: .rect(cornerRadius: 8))
+        .offset(y: 40)
+    }
+    
+    
+    private var appStoreUnavailablePlaceholder: some View {
+        VStack(alignment: .center) {
+            Image(.bagCoffee)
+                .font(.system(size: 64, weight: .light))
+                .foregroundStyle(.tertiary)
+                .padding(.vertical, 6)
+            Text("The In-App donation feature is available only in CotEditor distributed in the App Store.", tableName: "DonationSettings")
+                .foregroundStyle(.secondary)
+            
+            if let url = URL(string: "itms-apps://apps.apple.com/app/id1024640650") {
+                Link(String(localized: "Open in App Store", table: "DonationSettings"), destination: url)
+            }
+            if let url = URL(string: "https://github.com/sponsors/1024jp/") {
+                Link(String(localized: "Open GitHub Sponsors", table: "DonationSettings", comment: "\"GitHub Sponsors\" is the name of a service by GitHub. Check the official localization."), destination: url)
+            }
+        }
+        .buttonStyle(.bordered)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
     
     
