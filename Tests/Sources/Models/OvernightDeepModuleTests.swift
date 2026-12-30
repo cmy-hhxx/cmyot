@@ -160,4 +160,106 @@ struct OvernightDeepModuleTests {
         #expect(rootInvalidatedCount.withLock { $0 } == 0)
         #expect(leafInvalidatedCount.withLock { $0 } == 1)
     }
+    
+    
+    // MARK: - T2-03: ConstellationStarMapModule Deep Seam & 120Hz Pan/Zoom Observation Isolation
+    
+    @Test func constellationStarMapModuleSolvesLayoutSearchAndIsolates120HzPanObservation() {
+        // 1. Entry Point 1: Pure deterministic O(N) bidirectional tree & orbital layout
+        let clusters: [StarMapClusterNode] = (0..<3).map { cIdx in
+            let leaves: [StarMapLeafNode] = (0..<4).map { lIdx in
+                StarMapLeafNode(
+                    id: "leaf-\(cIdx)-\(lIdx)",
+                    clusterID: "cluster-\(cIdx)",
+                    title: "架构演进笔记 \(cIdx)-\(lIdx)",
+                    metaLine: "1.2k 字 · 今天",
+                    statusBadge: lIdx == 0 ? "置顶" : nil,
+                    dotColor: .accentColor,
+                    weight: 1.0,
+                    isHighlighted: false
+                )
+            }
+            return StarMapClusterNode(
+                id: "cluster-\(cIdx)",
+                title: "专题 \(cIdx)",
+                countText: "\(leaves.count)",
+                accent: .accentColor,
+                isCollapsed: cIdx == 2,
+                leaves: leaves,
+                timelineLabel: "2026-12"
+            )
+        }
+        
+        let timelineLayout = ConstellationStarMapModule.computeLayout(clusters: clusters, style: .timeline)
+        #expect(timelineLayout.clusters.count == 3)
+        #expect(timelineLayout.leaves.count == 8) // cluster-2 is collapsed
+        #expect(timelineLayout.usesTimelineSpine)
+        
+        let orbitalLayout = ConstellationStarMapModule.computeLayout(clusters: clusters, style: .orbital)
+        #expect(orbitalLayout.usesOrbitalLayout)
+        #expect(orbitalLayout.leaves.count == 8)
+        
+        // 2. Entry Point 2: Multi-keyword ranked corpus search & snippet extraction
+        let corpus: [ConstellationStarMapModule.SearchableCorpusItem] = [
+            .init(id: "doc:1", title: "SwiftUI Deep Module 指南", category: "架构", metadata: "/docs/deep.md", content: "通过极窄接口隔离 120Hz panOffset 与观察半径。"),
+            .init(id: "doc:2", title: "日常随笔", category: "草稿", metadata: "/docs/note.md", content: "今天天气不错。"),
+            .init(id: "doc:3", title: "星图布局笔记", category: "架构", metadata: "/docs/starmap.md", content: "Deep Module 让 panOffset 只触发局部 Canvas 重绘。"),
+        ]
+        let searchResult = ConstellationStarMapModule.searchCorpus(corpus, query: "Deep panOffset")
+        #expect(searchResult.hits.count == 2)
+        #expect(searchResult.hits.first?.id == "doc:1") // title hit boosts doc:1 above doc:3
+        #expect(searchResult.evaluationsByID["doc:2"] == nil)
+        
+        // 3. Entry Point 3 & SE-0395 120Hz Pan Observation Isolation:
+        // Mutating camera.panOffset 120 times does NOT invalidate quantizedZoomPercent HUD observers!
+        let camera = StarMapCameraState()
+        let zoomHUDInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = camera.quantizedZoomPercent
+        } onChange: {
+            zoomHUDInvalidations.withLock { $0 += 1 }
+        }
+        
+        let canvasStageInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = camera.panOffset
+        } onChange: {
+            canvasStageInvalidations.withLock { $0 += 1 }
+        }
+        
+        for frame in 1...120 {
+            camera.panOffset = CGSize(width: CGFloat(frame) * 1.5, height: CGFloat(frame) * -0.75)
+        }
+        #expect(zoomHUDInvalidations.withLock { $0 } == 0)
+        #expect(canvasStageInvalidations.withLock { $0 } == 1)
+        
+        // Mount stage via Entry Point 3 to verify clean view hierarchy layout
+        let stage = ConstellationStarMapModule.makeStage(
+            hubTitle: "知识星图",
+            hubSubtitle: "8 篇文档",
+            clusters: clusters,
+            selectedLeafID: "leaf-0-0",
+            focusedClusterID: nil,
+            searchQuery: "",
+            onSelectLeaf: { _ in },
+            onDoubleClickLeaf: { _ in },
+            onToggleCluster: { _ in },
+            clusterContextMenu: { _ in EmptyView() },
+            leafContextMenu: { _ in EmptyView() }
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingController(rootView: stage)
+        host.sizingOptions = []
+        window.contentViewController = host
+        window.setContentSize(NSSize(width: 960, height: 640))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect((window.contentView?.bounds.width ?? 0) == 960)
+    }
 }
