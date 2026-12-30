@@ -56,7 +56,9 @@
     ],
     "hypothesis": "Decompose all 8 >140-line functions across AI coordinator, WebUI bridge message router, news stage, chart bridge script, podcast loader, close sheet, and find field into single-purpose helpers, reducing static warnings from 28 to 20.",
     "verification_suite": "OvernightEvaluationOracleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "24b5d6517"
   },
   {
     "id": "T1-04",
