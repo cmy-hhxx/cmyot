@@ -180,7 +180,9 @@
     ],
     "hypothesis": "Extract AvatarColorAndDanmakuModule & ToolbarTodoCapsuleModule (nonisolated AvatarColorExtractor, AvatarDanmakuLaneScheduler, QuickTodoDDL + isolated leaf views behind <=3 entry points) from 2,910-line UserAvatarToolbarView.swift so todo deadline ticks never re-evaluate avatar popover views.",
     "verification_suite": "OvernightDeepModuleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "0c69e2c1d"
   },
   {
     "id": "T2-06",
