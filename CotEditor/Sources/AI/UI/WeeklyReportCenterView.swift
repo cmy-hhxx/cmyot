@@ -29,25 +29,24 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Controls the dedicated 周报中心 (Weekly Report Center) window.
-@MainActor final class WeeklyReportWindowController: NSWindowController {
+@MainActor final class WeeklyReportWindowController: NSWindowController, NSWindowDelegate {
     
     static let shared = WeeklyReportWindowController()
+    static let defaultContentSize = NSSize(width: 980, height: 660)
     
     enum InitialMode: Sendable {
         case history
         case generator
     }
     
-    private let state = WeeklyReportCenterState()
+    let state = WeeklyReportCenterState()
+    private(set) var hasMountedSwiftUIContent = false
     
-    private init() {
-        
-        let rootView = WeeklyReportCenterView(state: self.state)
-        let hostingController = NSHostingController(rootView: rootView)
-        
-        let window = NSWindow(contentViewController: hostingController)
+    init() {
+        let placeholderVC = Self.makePlaceholderViewController()
+        let window = NSWindow(contentViewController: placeholderVC)
         window.title = String(localized: "ai.weeklyCenter.windowTitle", defaultValue: "周报中心", table: "AI")
-        window.setContentSize(NSSize(width: 980, height: 660))
+        window.setContentSize(Self.defaultContentSize)
         window.minSize = NSSize(width: 760, height: 500)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.titlebarAppearsTransparent = false
@@ -55,6 +54,7 @@ import UniformTypeIdentifiers
         window.center()
         
         super.init(window: window)
+        window.delegate = self
     }
     
     
@@ -62,6 +62,33 @@ import UniformTypeIdentifiers
     required init?(coder: NSCoder) {
         
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    
+    func windowWillClose(_ notification: Notification) {
+        self.state.teardownOnClose()
+        guard self.hasMountedSwiftUIContent, let window = self.window else { return }
+        self.hasMountedSwiftUIContent = false
+        let currentFrame = window.frame
+        window.contentViewController = Self.makePlaceholderViewController()
+        window.setFrame(currentFrame, display: false)
+    }
+    
+    
+    func ensureSwiftUIContentMounted() {
+        guard !self.hasMountedSwiftUIContent, let window = self.window else { return }
+        let currentFrame = window.frame
+        let hostingController = NSHostingController(rootView: WeeklyReportCenterView(state: self.state))
+        window.contentViewController = hostingController
+        window.setFrame(currentFrame, display: false)
+        self.hasMountedSwiftUIContent = true
+    }
+    
+    
+    private static func makePlaceholderViewController() -> NSViewController {
+        let vc = NSViewController()
+        vc.view = NSView(frame: NSRect(origin: .zero, size: Self.defaultContentSize))
+        return vc
     }
     
     
@@ -78,6 +105,7 @@ import UniformTypeIdentifiers
             return
         }
         
+        self.ensureSwiftUIContentMounted()
         CotLocalDatabase.shared.reloadWeeklyReports()
         self.state.isGeneratorActive = (mode == .generator)
         self.state.rebuildGroups()
@@ -208,9 +236,17 @@ import UniformTypeIdentifiers
         }
     }
     private var appliedSearchText = ""
+    @ObservationIgnored private var activeSearchTask: Task<Bool, Never>?
+    @ObservationIgnored private var searchGeneration: UInt64 = 0
+    
+    var hasActiveSearchTask: Bool {
+        self.activeSearchTask != nil
+    }
+    
     var searchText: String {
         get { self.appliedSearchText }
         set {
+            self.cancelPendingSearch()
             if newValue != self.appliedSearchText {
                 self.appliedSearchText = newValue
                 self.rebuildGroups()
@@ -268,6 +304,50 @@ import UniformTypeIdentifiers
     
     func rebuildGroups() {
         self.rebuildGroups(evaluations: nil)
+    }
+    
+    
+    func cancelPendingSearch() {
+        self.searchGeneration &+= 1
+        self.activeSearchTask?.cancel()
+        self.activeSearchTask = nil
+    }
+    
+    
+    @discardableResult
+    func scheduleSearch(_ query: String, debounce: Duration = .zero) -> Task<Bool, Never> {
+        self.activeSearchTask?.cancel()
+        self.searchGeneration &+= 1
+        let generation = self.searchGeneration
+        let task = Task { @MainActor [weak self] () -> Bool in
+            defer {
+                if let self, self.searchGeneration == generation {
+                    self.activeSearchTask = nil
+                }
+            }
+            do {
+                if debounce > .zero {
+                    try await Task.sleep(for: debounce)
+                }
+                try Task.checkCancellation()
+                guard let self, self.searchGeneration == generation else { return false }
+                return await self.applySearch(query)
+            } catch {
+                return false
+            }
+        }
+        self.activeSearchTask = task
+        return task
+    }
+    
+    
+    /// Releases transient search tasks and open-editor full-text snapshots when the Weekly Report Center closes.
+    func teardownOnClose() {
+        self.cancelPendingSearch()
+        self.openSources.removeAll()
+        if !self.isGenerating {
+            self.generatedOutput = ""
+        }
     }
 
 

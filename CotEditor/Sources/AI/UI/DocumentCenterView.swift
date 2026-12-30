@@ -1024,6 +1024,7 @@ nonisolated enum DocumentCenterAgentOrganizer {
     var autoTriggerCompactionToken: Int = 0
     
     private var liveDocsByID: [String: Document] = [:]
+    var retainedLiveDocumentCount: Int { self.liveDocsByID.count }
     private var projectionsByCanonicalID: [String: DocumentMetadataProjection] = [:]
     private var projectionsByRecordID: [String: DocumentMetadataProjection] = [:]
     private var allItemsByID: [String: ManagedDocumentItem] = [:]
@@ -1674,6 +1675,17 @@ nonisolated enum DocumentCenterAgentOrganizer {
         self.searchGeneration &+= 1
         self.activeSearchTask?.cancel()
         self.activeSearchTask = nil
+    }
+    
+    
+    /// Releases strong live-document references, hydrated full-text bodies, revision snapshots, and pending search tasks on Center close.
+    func teardownOnClose() {
+        self.cancelPendingSearch()
+        self.liveDocsByID.removeAll()
+        self.activeResolvedBody = nil
+        self.activeRevisions.removeAll()
+        self.pendingTriagePlan = nil
+        self.pendingCompactionPlan = nil
     }
     
     

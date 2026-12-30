@@ -159,4 +159,133 @@ struct CenterLifecycleMemoryGovernanceTests {
             #expect(weakWebView == nil, "Cycle \(cycle): TradingView WKWebView must deallocate after dismantle")
         }
     }
+    
+    
+    // MARK: - T4-02: Document Center & Weekly Report Center 10x Open->Close Lifecycle Hygiene
+    
+    @MainActor
+    @Test func documentCenterAndWeeklyReportCenterReleaseHostsMonitorsAndLiveDocsAcross10Cycles() {
+        let doc = Document()
+        doc.textStorage.replaceCharacters(
+            in: NSRange(location: 0, length: 0),
+            with: "# Lifecycle Verification\nBody text that must never stay retained after Document Center closes."
+        )
+        let wc = DocumentWindowController(document: doc)
+        wc.window?.isReleasedWhenClosed = false
+        defer { wc.close() }
+        
+        guard let window = wc.window,
+              let contentVC = wc.workspaceContentViewController
+        else {
+            Issue.record("DocumentWindowController must provide window and workspaceContentViewController")
+            return
+        }
+        contentVC.loadViewIfNeeded()
+        window.setContentSize(NSSize(width: 1180, height: 780))
+        contentVC.view.layoutSubtreeIfNeeded()
+        
+        // 1. 10x In-Window Document Center + Weekly Report Center open -> layout -> close cycles
+        for cycle in 0..<10 {
+            weak var weakDocHost: NSView?
+            autoreleasepool {
+                contentVC.showInWindowCenter(.documents)
+                contentVC.view.layoutSubtreeIfNeeded()
+                Self.drainMainRunLoop(cycles: 2)
+                #expect(contentVC.activeCenter == .documents)
+                
+                let mounted = contentVC.view.subviews.first {
+                    String(describing: type(of: $0)).contains("NSHostingView")
+                }
+                #expect(mounted != nil, "Cycle \(cycle): Document Center NSHostingView must mount")
+                weakDocHost = mounted
+                
+                contentVC.hideInWindowCenter()
+                contentVC.view.layoutSubtreeIfNeeded()
+            }
+            Self.drainMainRunLoop(cycles: 3)
+            #expect(contentVC.activeCenter == nil)
+            #expect(weakDocHost == nil, "Cycle \(cycle): Document Center NSHostingView must deallocate on close")
+            
+            weak var weakWeeklyHost: NSView?
+            autoreleasepool {
+                contentVC.showInWindowCenter(.weeklyReports)
+                contentVC.view.layoutSubtreeIfNeeded()
+                Self.drainMainRunLoop(cycles: 2)
+                #expect(contentVC.activeCenter == .weeklyReports)
+                
+                let mounted = contentVC.view.subviews.first {
+                    String(describing: type(of: $0)).contains("NSHostingView")
+                }
+                #expect(mounted != nil, "Cycle \(cycle): Weekly Report Center NSHostingView must mount")
+                weakWeeklyHost = mounted
+                
+                contentVC.hideInWindowCenter()
+                contentVC.view.layoutSubtreeIfNeeded()
+            }
+            Self.drainMainRunLoop(cycles: 3)
+            #expect(contentVC.activeCenter == nil)
+            #expect(weakWeeklyHost == nil, "Cycle \(cycle): Weekly Report Center NSHostingView must deallocate on close")
+        }
+        
+        // 2. DocumentCenterState teardownOnClose releases strong Document references, hydrated bodies, and pending search
+        let standaloneDocState = DocumentCenterState()
+        for cycle in 0..<10 {
+            weak var weakTransientDoc: Document?
+            autoreleasepool {
+                let transientDoc = Document()
+                transientDoc.textStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "Cycle \(cycle) note")
+                weakTransientDoc = transientDoc
+                
+                _ = standaloneDocState.scheduleSearch("pending_cycle_\(cycle)", debounce: .milliseconds(300))
+                #expect(standaloneDocState.hasActiveSearchTask == true)
+                standaloneDocState.activeResolvedBody = ResolvedDocumentBody(
+                    docID: "doc:\(cycle)",
+                    content: String(repeating: "Large hydrated markdown body ", count: 200),
+                    syncState: .scratchpad,
+                    updatedAt: Date()
+                )
+                
+                standaloneDocState.teardownOnClose()
+                #expect(standaloneDocState.hasActiveSearchTask == false)
+                #expect(standaloneDocState.retainedLiveDocumentCount == 0)
+                #expect(standaloneDocState.activeResolvedBody == nil)
+                #expect(standaloneDocState.activeRevisions.isEmpty)
+            }
+            Self.drainMainRunLoop(cycles: 2)
+            #expect(weakTransientDoc == nil, "Cycle \(cycle): Transient Document must not leak")
+        }
+        
+        // 3. 10x Standalone WeeklyReportWindowController lazy mount -> search -> windowWillClose teardown cycles
+        let weeklyController = WeeklyReportWindowController()
+        defer { weeklyController.close() }
+        guard let weeklyWindow = weeklyController.window else {
+            Issue.record("WeeklyReportWindowController must own a window")
+            return
+        }
+        #expect(weeklyController.hasMountedSwiftUIContent == false)
+        
+        for cycle in 0..<10 {
+            weak var weakHostingVC: NSViewController?
+            autoreleasepool {
+                weeklyController.ensureSwiftUIContentMounted()
+                #expect(weeklyController.hasMountedSwiftUIContent == true)
+                weeklyWindow.contentViewController?.view.layoutSubtreeIfNeeded()
+                Self.drainMainRunLoop(cycles: 2)
+                weakHostingVC = weeklyWindow.contentViewController
+                
+                _ = weeklyController.state.scheduleSearch("weekly_cycle_\(cycle)", debounce: .milliseconds(300))
+                weeklyController.state.openSources = [
+                    .init(id: "src-\(cycle)", title: "Open Tab", content: "Tab snapshot", isSelected: true),
+                ]
+                #expect(weeklyController.state.hasActiveSearchTask == true)
+                
+                weeklyController.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: weeklyWindow))
+            }
+            Self.drainMainRunLoop(cycles: 3)
+            #expect(weeklyController.hasMountedSwiftUIContent == false)
+            #expect(weeklyController.state.hasActiveSearchTask == false)
+            #expect(weeklyController.state.openSources.isEmpty)
+            #expect(weakHostingVC == nil, "Cycle \(cycle): Standalone WeeklyReport NSHostingController must deallocate on close")
+        }
+    }
 }
