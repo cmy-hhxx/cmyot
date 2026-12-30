@@ -368,4 +368,76 @@ struct OvernightCharacterizationTests {
         print("[T3-02-BENCH] document_completion_250x samples_ms=\(samplesMs) median_ms=\(String(format: "%.3f", medianMs)) baseline_p50_ms=1.107")
         #expect(medianMs < 0.95) // >= 14% faster than 1.107ms baseline
     }
+    
+    
+    // MARK: - 7. T3-03: DocumentViewController Cooperative Task Cancellation Contract
+    
+    @Test func documentViewControllerCancelsSupersededAIAndBoardWorkflowsWithoutStaleMutation() async throws {
+        let doc = Document()
+        let wc = DocumentWindowController(document: doc)
+        defer { wc.close() }
+        let docVC = try #require(wc.documentViewController)
+        docVC.loadViewIfNeeded()
+        
+        var committedOutputs: [String] = []
+        var firstStarted = false
+        var firstWasCancelled = false
+        
+        // Launch workflow #1 (simulating slow AI translation/chart request)
+        let firstTask = docVC.replaceActiveAIWorkflowTask {
+            firstStarted = true
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                try Task.checkCancellation()
+                committedOutputs.append("stale-workflow-1")
+            } catch is CancellationError {
+                firstWasCancelled = true
+            } catch {}
+        }
+        #expect(docVC.hasActiveAIWorkflowTask == true)
+        await Task.yield()
+        #expect(firstStarted == true)
+        
+        // Supersede mid-flight with workflow #2 -> must cancel workflow #1 cooperatively
+        let secondTask = docVC.replaceActiveAIWorkflowTask {
+            do {
+                try await Task.sleep(for: .milliseconds(20))
+                try Task.checkCancellation()
+                committedOutputs.append("fresh-workflow-2")
+            } catch {}
+        }
+        await firstTask.value
+        await secondTask.value
+        
+        #expect(firstWasCancelled == true)
+        #expect(committedOutputs == ["fresh-workflow-2"])
+        #expect(docVC.hasActiveAIWorkflowTask == false)
+        
+        // Verify per-tab board intent refinement task cancels immediately when reverted to editor
+        let pane = try #require(docVC.focusedEditorViewController)
+        let tab = pane.selectedTab
+        var boardStarted = false
+        var boardWasCancelled = false
+        var boardStaleCommitRan = false
+        let boardTask = docVC.replaceBoardIntentTask(for: tab.id) {
+            boardStarted = true
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                try Task.checkCancellation()
+                boardStaleCommitRan = true
+            } catch is CancellationError {
+                boardWasCancelled = true
+            } catch {}
+        }
+        #expect(docVC.activeBoardIntentTaskCount == 1)
+        await Task.yield()
+        #expect(boardStarted == true)
+        
+        docVC.revertBoardToDocument(tab, in: pane)
+        await boardTask.value
+        #expect(boardWasCancelled == true)
+        #expect(boardStaleCommitRan == false)
+        #expect(docVC.activeBoardIntentTaskCount == 0)
+        #expect(tab.boardState == nil)
+    }
 }
