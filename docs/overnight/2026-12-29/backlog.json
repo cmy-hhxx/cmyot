@@ -165,7 +165,9 @@
     ],
     "hypothesis": "Extract ButlerAuxiliaryPanelsModule (nonisolated PolicyCalibrationReport & DelegatedTaskActions + standalone Memory/Automation/Policy/Delegated leaf views behind <=3 entry points) from 3,376-line ButlerCommandHubView.swift and isolate streaming status observation from static chrome.",
     "verification_suite": "OvernightDeepModuleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "fcbd041e6"
   },
   {
     "id": "T2-05",
