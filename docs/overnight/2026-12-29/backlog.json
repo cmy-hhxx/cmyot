@@ -237,7 +237,9 @@
     ],
     "hypothesis": "Add cooperative Task cancellation handles and Task.checkCancellation() to DocumentViewController async AI/workflow dispatchers so superseded actions cancel immediately without mutating stale editor state.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "8466d79dd"
   },
   {
     "id": "T3-04",
