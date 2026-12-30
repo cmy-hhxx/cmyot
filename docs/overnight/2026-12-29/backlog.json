@@ -369,6 +369,8 @@
     ],
     "hypothesis": "Add full 5-Center marathon open->close->purge memory residual & zero-idle-timer governance test (Document Center, Analytics, Butler, Settings, WebUI x8 cycles) enforcing bounded phys_footprint delta and zero leaked weak references.",
     "verification_suite": "CenterLifecycleMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "085b76c6d"
   }
 ]
