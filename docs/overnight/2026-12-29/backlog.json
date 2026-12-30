@@ -281,7 +281,9 @@
     ],
     "hypothesis": "Add explicit Task cancellation handles and Task.checkCancellation() across Butler session switching / proactive refresh and AnalyticsDashboard refresh tasks so rapid session/tab switches cancel in-flight work deterministically.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "bcac38832"
   },
   {
     "id": "T4-01",
