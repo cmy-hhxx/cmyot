@@ -135,7 +135,9 @@
     ],
     "hypothesis": "Extract DashboardHeroStageModule (nonisolated HeroCoverToneSampler & Danmaku scheduler + isolated leaf DashboardAchievementHeroBar behind <=3 entry points) from AnalyticsDashboardView.swift so hero cover/danmaku updates never invalidate the Bento grid body.",
     "verification_suite": "OvernightDeepModuleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "178d37bf8"
   },
   {
     "id": "T2-03",
