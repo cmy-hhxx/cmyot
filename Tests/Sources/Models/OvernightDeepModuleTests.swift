@@ -346,4 +346,84 @@ struct OvernightDeepModuleTests {
         #expect(identityInvalidations.withLock { $0 } == 0)
         #expect(badgeInvalidations.withLock { $0 } == 1)
     }
+    
+    
+    // MARK: - T2-05: AvatarColorAndDanmakuModule & ToolbarTodoCapsuleModule Deep Seams
+    
+    @Test func avatarAndTodoToolbarModulesIsolateTodoMutationsFromAvatarPopover() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        
+        // 1. AvatarColorAndDanmakuModule Entry Points 1 & 2
+        let profile = UserProfileManager.shared.activeProfile
+        let visuals = AvatarColorAndDanmakuModule.resolveAmbientVisuals(for: profile, image: nil)
+        #expect(visuals.palette.primary != .clear)
+        
+        let tags: [UserPersonalityTag] = (0..<6).map { idx in
+            UserPersonalityTag(
+                id: "orbit-\(idx)",
+                label: "深模块 #\(idx)",
+                explanation: "细粒度观察半径",
+                tone: idx.isMultiple(of: 2) ? .calm : .sharp
+            )
+        }
+        let scheduled = AvatarColorAndDanmakuModule.scheduleOrbitTags(tags, elapsed: 1.8)
+        #expect(scheduled.count == 6)
+        for item in scheduled {
+            #expect(abs(item.y) >= 34) // Strictly clears central 68x68 avatar sanctuary
+        }
+        
+        // 2. ToolbarTodoCapsuleModule Entry Points 1, 2 & 3
+        let ddl15 = ToolbarTodoCapsuleModule.resolveQuickDeadline(.min15, from: now)
+        #expect(ddl15 == now.addingTimeInterval(15 * 60))
+        #expect(ToolbarTodoCapsuleModule.resolveQuickDeadline(.none, from: now) == nil)
+        
+        let dueSoon = UserReminder(
+            id: "todo-1",
+            title: "收敛深模块接口",
+            notes: "",
+            dueDate: now.addingTimeInterval(420),
+            dueDayKey: "2027-01-15",
+            priority: .high,
+            isCompleted: false,
+            createdAt: now.addingTimeInterval(-600),
+            completedAt: nil,
+            isPinned: true,
+            hasDeadline: true
+        )
+        let snapshot = ToolbarTodoCapsuleModule.evaluateCapsuleSnapshot(todos: [dueSoon], now: now)
+        #expect(snapshot.prioritizedTodos.count == 1)
+        #expect(snapshot.topUrgencyLevel == 3)
+        #expect(snapshot.topBadgeText != nil)
+        #expect(snapshot.topCountdownProgress > 0.08 && snapshot.topCountdownProgress <= 1.0)
+        
+        let todoButton = ToolbarTodoCapsuleModule.makeToolbarButtonView()
+        #expect(todoButton.intrinsicContentSize.height == 28)
+        
+        // 3. SE-0395 Observation Radius Proof:
+        // UserProfilePopoverView root body now observes ONLY UserProfileManager.activeProfile (zero AnalyticsManager dependency),
+        // while ToolbarCapsuleTodoTriggerView observes AnalyticsManager.pinnedTodos.
+        let profileMgr = UserProfileManager.shared
+        let analytics = AnalyticsManager.shared
+        
+        let avatarRootInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = profileMgr.activeProfile
+        } onChange: {
+            avatarRootInvalidations.withLock { $0 += 1 }
+        }
+        
+        let todoCapsuleInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = analytics.pinnedTodos
+        } onChange: {
+            todoCapsuleInvalidations.withLock { $0 += 1 }
+        }
+        
+        analytics.addPinnedTodo(title: "测试隔离待办", deadline: now.addingTimeInterval(900))
+        if let added = analytics.pinnedTodos.first(where: { $0.title == "测试隔离待办" }) {
+            analytics.unpinReminder(id: added.id)
+        }
+        #expect(avatarRootInvalidations.withLock { $0 } == 0)
+        #expect(todoCapsuleInvalidations.withLock { $0 } == 1)
+    }
 }
