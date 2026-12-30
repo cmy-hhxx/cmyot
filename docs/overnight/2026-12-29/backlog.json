@@ -36,7 +36,9 @@
     ],
     "hypothesis": "Decompose all 11 >140-line Settings Window View bodies and contour/card builders into focused section subviews and pure geometry helpers, reducing static warnings from 39 to 28.",
     "verification_suite": "RenderMotionMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "a0463a627"
   },
   {
     "id": "T1-03",
