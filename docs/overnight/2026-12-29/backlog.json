@@ -15,7 +15,9 @@
     ],
     "hypothesis": "Eliminate all 9 TYPOGRAPHY_TABULAR_DIGITS warnings via .monospacedDigit() and all 4 PERF_NO_ANYVIEW_ERASE warnings by replacing AnyView with concrete generics/@ViewBuilder wrappers, reducing static warnings from 52 to 39.",
     "verification_suite": "RenderMotionMemoryGovernanceTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "a24ac7975"
   },
   {
     "id": "T1-02",
