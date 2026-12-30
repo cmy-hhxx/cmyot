@@ -150,7 +150,9 @@
     ],
     "hypothesis": "Extract ConstellationStarMapModule (nonisolated StarMapLayoutEngine, StarMapSearchEngine, StarMapRelationEngine + isolated ConstellationStarMapView leaf stage with <=3 entry points) from 5,858-line DocumentCenterView.swift, isolating 120Hz pan/zoom mutations to the star-map leaf.",
     "verification_suite": "OvernightDeepModuleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "66555e7e5"
   },
   {
     "id": "T2-04",
