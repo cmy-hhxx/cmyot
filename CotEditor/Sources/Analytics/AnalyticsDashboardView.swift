@@ -82,6 +82,20 @@ import Vision
     }
     
     
+    /// Closes the in-window Analytics Dashboard, cancels all in-flight refresh tasks, and releases decoded hero surfaces.
+    func closeInWindow(preferredWindow: NSWindow? = nil) {
+        
+        AnalyticsManager.shared.cancelInFlightRefreshTasks()
+        DashboardHeroCoverStore.shared.releaseDecodedImage()
+        if let activeWC = self.resolveDocumentWindowController(preferredWindow: preferredWindow),
+           let contentVC = activeWC.workspaceContentViewController,
+           contentVC.activeCenter == .dashboard
+        {
+            contentVC.hideInWindowCenter()
+        }
+    }
+    
+    
     private func resolveDocumentWindowController(preferredWindow: NSWindow?) -> DocumentWindowController? {
         
         if let wc = preferredWindow?.windowController as? DocumentWindowController {
@@ -724,6 +738,7 @@ struct AnalyticsDashboardView: View {
         .onDisappear {
             self.pendingRebuildTask?.cancel()
             self.pendingRebuildTask = nil
+            self.snapshot = nil
             self.analytics.cancelInFlightRefreshTasks()
             self.registerEscPop?(nil)
         }

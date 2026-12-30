@@ -84,7 +84,16 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
     
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         nsView.stopLoading()
+        nsView.evaluateJavaScript(
+            "window.CotChartBridge && window.CotChartBridge.dispose && window.CotChartBridge.dispose();",
+            completionHandler: nil
+        )
         nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
+        let userContent = nsView.configuration.userContentController
+        userContent.removeAllUserScripts()
+        userContent.removeAllScriptMessageHandlers()
+        coordinator.reset()
         nsView.loadHTMLString("", baseURL: nil)
     }
     
@@ -620,8 +629,20 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
                     container.classList.add('ready');
                     container.classList.remove('switching');
                   });
+                },
+                dispose: function () {
+                  cancelAnimationFrame(switchRaf);
+                  currentPayload = null;
+                  try { ro.disconnect(); } catch (_) {}
+                  try { chart.remove(); } catch (_) {}
+                  window.CotChartBridge = null;
                 }
               };
+              window.addEventListener('pagehide', () => {
+                if (window.CotChartBridge && window.CotChartBridge.dispose) {
+                  window.CotChartBridge.dispose();
+                }
+              });
         """
     }
     
@@ -632,6 +653,12 @@ struct TradingViewLightweightChartView: NSViewRepresentable, Equatable {
         var isLoaded = false
         var pendingPayloadJSON: String?
         var lastPushedJSON: String?
+        
+        func reset() {
+            self.isLoaded = false
+            self.pendingPayloadJSON = nil
+            self.lastPushedJSON = nil
+        }
         
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             self.isLoaded = true
