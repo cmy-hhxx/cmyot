@@ -426,4 +426,78 @@ struct OvernightDeepModuleTests {
         #expect(avatarRootInvalidations.withLock { $0 } == 0)
         #expect(todoCapsuleInvalidations.withLock { $0 } == 1)
     }
+    
+    
+    // MARK: - T2-06: CotDatabaseRecordCodec Deep Seam & No-Op @Observable Write Narrowing
+    
+    @Test func cotDatabaseRecordCodecDecodesRowsAndSuppressesNoOpLargeConfigObservation() throws {
+        // 1. Entry Point 1: Deterministic FNV-1a 64-bit payload fingerprint & >4KB deferred classification
+        let smallFP = CotDatabaseRecordCodec.fingerprint("compact-config")
+        let largePayload = String(repeating: "{\"node\":\"deep-module-seam\",\"ok\":true}\n", count: 160)
+        let largeFP = CotDatabaseRecordCodec.fingerprint(largePayload)
+        #expect(!smallFP.isDeferredLargePayload)
+        #expect(largeFP.isDeferredLargePayload)
+        #expect(largeFP == CotDatabaseRecordCodec.fingerprint(largePayload))
+        #expect(largeFP != smallFP)
+        
+        // 2. Entry Point 3: Off-thread weekly report period & Markdown template synthesis (zero DateFormatter)
+        let refDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let periodResp = try CotDatabaseRecordCodec.resolveWeeklyReports(
+            .periodInfo(referenceDate: refDate, weekOffset: 0)
+        )
+        let info = try #require(periodResp.periodInfo)
+        #expect(info.yearMonth.count == 6)
+        #expect(info.periodLabel.contains("-"))
+        
+        let templateResp = try CotDatabaseRecordCodec.resolveWeeklyReports(
+            .composeTemplate(author: "陈明扬", periodLabel: info.periodLabel, fragments: "完成深模块拆解\n压降观察半径")
+        )
+        #expect(templateResp.templateMarkdown.contains("# 陈明扬-周报-\(info.periodLabel)"))
+        #expect(templateResp.templateMarkdown.contains("1. 完成深模块拆解"))
+        
+        // 3. Entry Point 2 (Typed RowSchema decoding) & SE-0395 No-Op Write Narrowing on CotLocalDatabase
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cot-deep-t206-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
+        let db = CotLocalDatabase(customURL: tempDir.appendingPathComponent("codec.sqlite3"))
+        db.saveDocument(
+            id: "doc:codec-1",
+            title: "数据库深模块契约",
+            filePath: nil,
+            syntax: "Markdown",
+            content: "验证 RowSchema 解码与大配置无操作写入消减。",
+            groupName: "架构"
+        )
+        let fetched = try #require(db.fetchDocumentRecord(id: "doc:codec-1", filePath: nil))
+        #expect(fetched.title == "数据库深模块契约")
+        #expect(fetched.groupName == "架构")
+        
+        // Seed both a small (<4KB) and a large (>4KB deferred) config entry
+        db.set("v1", forKey: "test.small.key")
+        db.set(largePayload, forKey: "test.large.snapshot")
+        let settledRevision = db.configRevision
+        
+        let configInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = db.configRevision
+        } onChange: {
+            configInvalidations.withLock { $0 += 1 }
+        }
+        
+        // Repeated identical writes (both inline and >4KB deferred!) must be elided with 0 @Observable invalidations
+        db.set("v1", forKey: "test.small.key")
+        db.set(largePayload, forKey: "test.large.snapshot")
+        db.set(largePayload, forKey: "test.large.snapshot")
+        #expect(db.configRevision == settledRevision)
+        #expect(configInvalidations.withLock { $0 } == 0)
+        
+        // Actual payload mutation must immediately advance configRevision and notify observers once
+        let mutatedLargePayload = largePayload + "// updated\n"
+        db.set(mutatedLargePayload, forKey: "test.large.snapshot")
+        #expect(db.configRevision == settledRevision + 1)
+        #expect(configInvalidations.withLock { $0 } == 1)
+        #expect(db.string(forKey: "test.large.snapshot") == mutatedLargePayload)
+    }
 }
