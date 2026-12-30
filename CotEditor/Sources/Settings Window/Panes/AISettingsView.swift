@@ -65,8 +65,8 @@ struct StoredDocumentsSheetView: View {
                     .font(self.isEmbeddedInline ? .subheadline.weight(.semibold) : .headline)
                 Spacer()
                 Picker("", selection: self.$selectedTab) {
-                    Text("已存文档 (\(CotLocalDatabase.shared.documents.count))").tag(0)
-                    Text("键值配置 (\(CotLocalDatabase.shared.configCount))").tag(1)
+                    Text("已存文档 (\(CotLocalDatabase.shared.documents.count))").monospacedDigit().tag(0)
+                    Text("键值配置 (\(CotLocalDatabase.shared.configCount))").monospacedDigit().tag(1)
                 }
                 .pickerStyle(.segmented)
                 .frame(width: self.isEmbeddedInline ? 210 : 280)
@@ -80,7 +80,7 @@ struct StoredDocumentsSheetView: View {
                                 Text(record.title)
                                     .fontWeight(.medium)
                                 Text("\(record.syntax) · \(record.content.count) 字 · \(record.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption)
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()

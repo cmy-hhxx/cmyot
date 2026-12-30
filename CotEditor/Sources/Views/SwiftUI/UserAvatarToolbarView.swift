@@ -113,6 +113,25 @@ private struct UserAvatarToolbarBadgeLabel: View {
 }
 
 
+private struct ClippedPopoverHostView<Content: View>: View {
+    
+    let content: Content
+    let cornerRadius: CGFloat
+    let onHeightChange: @MainActor (CGFloat) -> Void
+    
+    
+    var body: some View {
+        self.content
+            .clipShape(RoundedRectangle(cornerRadius: self.cornerRadius, style: .continuous))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                Task { @MainActor in
+                    self.onHeightChange(newHeight)
+                }
+            }
+    }
+}
+
+
 /// Top-right toolbar avatar control that opens the flagship personal command hub panel
 /// with screen-edge-safe anchoring (never clips off the right screen edge).
 @MainActor final class UserAvatarToolbarButtonView: NSView {
@@ -125,7 +144,7 @@ private struct UserAvatarToolbarBadgeLabel: View {
     private let hostingView: NSHostingView<UserAvatarToolbarBadgeLabel>
     private let clickButton = NSButton()
     private var panel: UserProfileFloatingPanel?
-    private var panelHosting: NSHostingController<AnyView>?
+    private var panelHosting: NSHostingController<ClippedPopoverHostView<UserProfilePopoverView>>?
     private var profileObserver: (any NSObjectProtocol)?
     private var localMouseMonitor: Any?
     private var globalMouseMonitor: Any?
@@ -285,14 +304,12 @@ private struct UserAvatarToolbarBadgeLabel: View {
         vfx.layer?.borderWidth = 0.5
         vfx.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.18).cgColor
         
-        let contentView = AnyView(
-            rootView
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] newHeight in
-                    Task { @MainActor in
-                        self?.repositionFloatingPanel(preferredHeight: newHeight)
-                    }
-                }
+        let contentView = ClippedPopoverHostView(
+            content: rootView,
+            cornerRadius: cornerRadius,
+            onHeightChange: { [weak self] newHeight in
+                self?.repositionFloatingPanel(preferredHeight: newHeight)
+            }
         )
         let hosting = NSHostingController(rootView: contentView)
         hosting.sizingOptions = []
@@ -789,7 +806,7 @@ nonisolated enum ToolbarCapsuleTodoHelper {
     
     private let hostingView: NSHostingView<ToolbarCapsuleTodoTriggerView>
     private var panel: TodoDropdownPanel?
-    private var panelHosting: NSHostingController<AnyView>?
+    private var panelHosting: NSHostingController<ClippedPopoverHostView<ToolbarCapsuleTodoDropdownView>>?
     private var localMouseMonitor: Any?
     private var globalMouseMonitor: Any?
     private var keyMonitor: Any?
@@ -878,14 +895,12 @@ nonisolated enum ToolbarCapsuleTodoHelper {
         vfx.layer?.borderWidth = 0.5
         vfx.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.18).cgColor
         
-        let contentView = AnyView(
-            rootView
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] newHeight in
-                    Task { @MainActor in
-                        self?.repositionDropdown(preferredHeight: newHeight)
-                    }
-                }
+        let contentView = ClippedPopoverHostView(
+            content: rootView,
+            cornerRadius: cornerRadius,
+            onHeightChange: { [weak self] newHeight in
+                self?.repositionDropdown(preferredHeight: newHeight)
+            }
         )
         let hosting = NSHostingController(rootView: contentView)
         hosting.sizingOptions = []

@@ -1911,14 +1911,14 @@ struct BeautifulUIPromptBar: View {
 
 
 /// Unified minimalist Bot identity header bar shared across all Bot chat panes (no SVG/cartoon icon clutter).
-struct AgentChatHeaderBar<TrailingActions: View>: View {
+struct AgentChatHeaderBar<LeadingControl: View, TrailingActions: View>: View {
     
     let avatarImage: NSImage?
     let name: String
     let nickname: String
     let accent: Color
     let tokens: BeautifulUITokens
-    @ViewBuilder var leadingControl: () -> AnyView
+    @ViewBuilder var leadingControl: () -> LeadingControl
     @ViewBuilder var trailingActions: () -> TrailingActions
     
     
@@ -1929,24 +1929,24 @@ struct AgentChatHeaderBar<TrailingActions: View>: View {
         accent: Color,
         tokens: BeautifulUITokens,
         @ViewBuilder trailingActions: @escaping () -> TrailingActions
-    ) {
+    ) where LeadingControl == EmptyView {
         self.avatarImage = avatarImage
         self.name = name
         self.nickname = nickname
         self.accent = accent
         self.tokens = tokens
-        self.leadingControl = { AnyView(EmptyView()) }
+        self.leadingControl = { EmptyView() }
         self.trailingActions = trailingActions
     }
     
     
-    init<Leading: View>(
+    init(
         avatarImage: NSImage?,
         name: String,
         nickname: String,
         accent: Color,
         tokens: BeautifulUITokens,
-        @ViewBuilder leadingControl: @escaping () -> Leading,
+        @ViewBuilder leadingControl: @escaping () -> LeadingControl,
         @ViewBuilder trailingActions: @escaping () -> TrailingActions
     ) {
         self.avatarImage = avatarImage
@@ -1954,7 +1954,7 @@ struct AgentChatHeaderBar<TrailingActions: View>: View {
         self.nickname = nickname
         self.accent = accent
         self.tokens = tokens
-        self.leadingControl = { AnyView(leadingControl()) }
+        self.leadingControl = leadingControl
         self.trailingActions = trailingActions
     }
     

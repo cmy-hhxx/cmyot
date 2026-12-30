@@ -203,6 +203,7 @@ private struct PortableTypesView: View {
                 Toggle(isOn: $types.bind(.themes)) {
                     Text(String(localized: "SettingTypes.themes.label", defaultValue: "Themes", table: "SettingsPorting"))
                     Text("\(names.count) custom themes", tableName: "SettingsPorting")
+                        .monospacedDigit()
                 }
             }
             
@@ -210,6 +211,7 @@ private struct PortableTypesView: View {
                 Toggle(isOn: $types.bind(.syntaxes)) {
                     Text(String(localized: "SettingTypes.syntaxes.label", defaultValue: "Syntaxes", table: "SettingsPorting"))
                     Text("\(names.count) custom syntaxes", tableName: "SettingsPorting")
+                        .monospacedDigit()
                 }
             }
             

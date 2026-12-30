@@ -79,6 +79,7 @@ struct IncompatibleCharactersView: View {
             } else if !self.model.items.isEmpty {
                 Text("Found \(self.model.items.count) incompatible characters.", tableName: "Document",
                      comment: "%lld is the number of characters.")
+                    .monospacedDigit()
             } else {
                 Text("No issues found.", tableName: "Document")
                     .foregroundStyle(.secondary)
