@@ -523,6 +523,15 @@ nonisolated enum ToolbarCapsuleTodoHelper {
     private var windowCloseObserver: (any NSObjectProtocol)?
     private var widthConstraint: NSLayoutConstraint?
     
+    var hasAllocatedDropdownPanel: Bool { self.panel != nil }
+    
+    var hasActiveMonitors: Bool {
+        self.localMouseMonitor != nil
+            || self.globalMouseMonitor != nil
+            || self.keyMonitor != nil
+            || self.windowCloseObserver != nil
+    }
+    
     
     override init(frame frameRect: NSRect) {
         let placeholder = ToolbarCapsuleTodoTriggerView(onToggle: {}, onWidthChange: { _ in })
@@ -564,6 +573,24 @@ nonisolated enum ToolbarCapsuleTodoHelper {
     
     override var intrinsicContentSize: NSSize {
         NSSize(width: self.widthConstraint?.constant ?? 120, height: 28)
+    }
+    
+    
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if self.window == nil {
+            self.closeDropdown()
+        }
+    }
+    
+    
+    func presentDropdownForLifecycleTest() {
+        self.showDropdown()
+    }
+    
+    
+    func closeDropdownForLifecycleTest() {
+        self.closeDropdown()
     }
     
     
@@ -643,6 +670,7 @@ nonisolated enum ToolbarCapsuleTodoHelper {
             backing: .buffered,
             defer: false
         )
+        panel.isReleasedWhenClosed = false
         panel.appearance = hostWindow.effectiveAppearance
         panel.isFloatingPanel = true
         panel.level = .popUpMenu
@@ -724,9 +752,16 @@ nonisolated enum ToolbarCapsuleTodoHelper {
         if let o = self.windowCloseObserver { NotificationCenter.default.removeObserver(o); self.windowCloseObserver = nil }
         
         if let panel = self.panel {
+            panel.contentView?.layer?.removeAllAnimations()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().alphaValue = 0
+            }
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
+            panel.contentViewController = nil
             panel.contentView = nil
+            panel.close()
             self.panel = nil
         }
         self.panelHosting = nil

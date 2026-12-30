@@ -435,4 +435,110 @@ struct CenterLifecycleMemoryGovernanceTests {
             #expect(weakWebView == nil, "Cycle \(cycle): BeautifulAgent WKWebView must deallocate")
         }
     }
+    
+    
+    // MARK: - T4-04: Avatar & Capsule Todo Toolbar Popovers 12x Teardown + Zero Idle Timer Wakeups
+    
+    @MainActor
+    @Test func avatarAndTodoToolbarPanelsReleaseAcross12CyclesWithZeroIdleTimerWakeups() {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 880, height: 540),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        defer { hostWindow.close() }
+        
+        let toolbarBar = NSView(frame: NSRect(x: 0, y: 0, width: 880, height: 540))
+        hostWindow.contentView = toolbarBar
+        
+        let avatarButton = UserAvatarToolbarButtonView(frame: NSRect(x: 830, y: 500, width: 28, height: 28))
+        let todoButton = ToolbarCapsuleTodoButtonView(frame: NSRect(x: 690, y: 500, width: 120, height: 28))
+        toolbarBar.addSubview(todoButton)
+        toolbarBar.addSubview(avatarButton)
+        toolbarBar.layoutSubtreeIfNeeded()
+        
+        #expect(avatarButton.hasAllocatedFloatingPanel == false)
+        #expect(avatarButton.hasActiveMonitors == false)
+        #expect(todoButton.hasAllocatedDropdownPanel == false)
+        #expect(todoButton.hasActiveMonitors == false)
+        
+        for cycle in 0..<12 {
+            weak var weakAvatarPanel: NSWindow?
+            weak var weakAvatarContentView: NSView?
+            autoreleasepool {
+                avatarButton.presentFloatingPanelForLifecycleTest()
+                Self.drainMainRunLoop(cycles: 2)
+                #expect(avatarButton.hasAllocatedFloatingPanel == true)
+                #expect(avatarButton.hasActiveMonitors == true)
+                
+                let child = hostWindow.childWindows?.first
+                #expect(child != nil, "Cycle \(cycle): Avatar child NSPanel must attach")
+                child?.contentView?.layoutSubtreeIfNeeded()
+                weakAvatarPanel = child
+                weakAvatarContentView = child?.contentView
+                
+                avatarButton.closeFloatingPanelForLifecycleTest()
+            }
+            Self.drainMainRunLoop(cycles: 3)
+            #expect(avatarButton.hasAllocatedFloatingPanel == false)
+            #expect(avatarButton.hasActiveMonitors == false)
+            #expect(weakAvatarPanel == nil, "Cycle \(cycle): Avatar NSPanel must deallocate")
+            #expect(weakAvatarContentView == nil, "Cycle \(cycle): Avatar content hierarchy must deallocate")
+            
+            weak var weakTodoPanel: NSWindow?
+            weak var weakTodoContentView: NSView?
+            autoreleasepool {
+                todoButton.presentDropdownForLifecycleTest()
+                Self.drainMainRunLoop(cycles: 2)
+                #expect(todoButton.hasAllocatedDropdownPanel == true)
+                #expect(todoButton.hasActiveMonitors == true)
+                
+                let child = hostWindow.childWindows?.first
+                #expect(child != nil, "Cycle \(cycle): Todo dropdown NSPanel must attach")
+                child?.contentView?.layoutSubtreeIfNeeded()
+                weakTodoPanel = child
+                weakTodoContentView = child?.contentView
+                
+                todoButton.closeDropdownForLifecycleTest()
+            }
+            Self.drainMainRunLoop(cycles: 3)
+            #expect(todoButton.hasAllocatedDropdownPanel == false)
+            #expect(todoButton.hasActiveMonitors == false)
+            #expect(weakTodoPanel == nil, "Cycle \(cycle): Todo NSPanel must deallocate")
+            #expect(weakTodoContentView == nil, "Cycle \(cycle): Todo content hierarchy must deallocate")
+        }
+        
+        // Detaching buttons from window while open must immediately tear down panels & monitors
+        avatarButton.presentFloatingPanelForLifecycleTest()
+        todoButton.presentDropdownForLifecycleTest()
+        #expect(avatarButton.hasAllocatedFloatingPanel == true)
+        #expect(todoButton.hasAllocatedDropdownPanel == true)
+        avatarButton.removeFromSuperview()
+        todoButton.removeFromSuperview()
+        Self.drainMainRunLoop(cycles: 2)
+        #expect(avatarButton.hasAllocatedFloatingPanel == false)
+        #expect(avatarButton.hasActiveMonitors == false)
+        #expect(todoButton.hasAllocatedDropdownPanel == false)
+        #expect(todoButton.hasActiveMonitors == false)
+        
+        // Zero idle timer wakeups when popovers are closed or settled
+        let now = Date()
+        #expect(IdleRenderPolicy.todoRefreshInterval(for: [], now: now) == nil)
+        let pausedSchedule = GatedPeriodicTimelineSchedule(from: now, by: 1.0, paused: true)
+        var entries = pausedSchedule.entries(from: now, mode: .normal)
+        #expect(entries.next() != nil)
+        #expect(entries.next() == nil)
+        #expect(IdleRenderPolicy.shouldAnimateAmbientStage(
+            hasContent: true,
+            isInteracting: false,
+            isSettled: true,
+            reduceMotion: false,
+            isAppActive: true,
+            isWindowVisible: true
+        ) == false)
+        
+        AnalyticsManager.shared.cancelInFlightRefreshTasks()
+    }
 }

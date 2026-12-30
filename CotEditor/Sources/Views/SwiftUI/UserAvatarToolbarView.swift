@@ -151,6 +151,15 @@ struct ClippedPopoverHostView<Content: View>: View {
     private var keyMonitor: Any?
     private var windowCloseObserver: (any NSObjectProtocol)?
     
+    var hasAllocatedFloatingPanel: Bool { self.panel != nil }
+    
+    var hasActiveMonitors: Bool {
+        self.localMouseMonitor != nil
+            || self.globalMouseMonitor != nil
+            || self.keyMonitor != nil
+            || self.windowCloseObserver != nil
+    }
+    
     
     override init(frame frameRect: NSRect) {
         
@@ -216,6 +225,24 @@ struct ClippedPopoverHostView<Content: View>: View {
     override var intrinsicContentSize: NSSize {
         
         NSSize(width: 28, height: 28)
+    }
+    
+    
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if self.window == nil {
+            self.closeFloatingPanel()
+        }
+    }
+    
+    
+    func presentFloatingPanelForLifecycleTest() {
+        self.showFloatingPanel()
+    }
+    
+    
+    func closeFloatingPanelForLifecycleTest() {
+        self.closeFloatingPanel()
     }
     
     
@@ -338,6 +365,7 @@ struct ClippedPopoverHostView<Content: View>: View {
             backing: .buffered,
             defer: false
         )
+        panel.isReleasedWhenClosed = false
         panel.appearance = hostWindow.effectiveAppearance
         panel.isFloatingPanel = true
         panel.level = .popUpMenu
@@ -433,9 +461,16 @@ struct ClippedPopoverHostView<Content: View>: View {
         if let o = self.windowCloseObserver { NotificationCenter.default.removeObserver(o); self.windowCloseObserver = nil }
         
         if let panel = self.panel {
+            panel.contentView?.layer?.removeAllAnimations()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().alphaValue = 0
+            }
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
+            panel.contentViewController = nil
             panel.contentView = nil
+            panel.close()
             self.panel = nil
         }
         self.panelHosting = nil
@@ -519,9 +554,7 @@ struct UserProfilePopoverView: View {
                             if !self.isDanmakuEnabled {
                                 self.selectedTag = nil
                             } else {
-                                Task {
-                                    await AnalyticsManager.shared.refreshPersonalityProfile(force: false)
-                                }
+                                AnalyticsManager.shared.schedulePersonalityRefresh(force: false)
                             }
                         }
                     } label: {
@@ -618,9 +651,7 @@ struct UserProfilePopoverView: View {
         self.editingName = self.manager.activeProfile.displayName
         self.greeting = Self.nextRandomGreeting()
         if self.isDanmakuEnabled {
-            Task {
-                await AnalyticsManager.shared.refreshPersonalityProfile(force: false)
-            }
+            AnalyticsManager.shared.schedulePersonalityRefresh(force: false)
         }
     }
     
