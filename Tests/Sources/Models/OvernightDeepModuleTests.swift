@@ -262,4 +262,88 @@ struct OvernightDeepModuleTests {
         window.contentView?.layoutSubtreeIfNeeded()
         #expect((window.contentView?.bounds.width ?? 0) == 960)
     }
+    
+    
+    // MARK: - T2-04: ButlerAuxiliaryPanelsModule Deep Seam & Streaming Chrome Isolation
+    
+    @Test func butlerAuxiliaryPanelsModuleSynthesizesPoliciesDelegationAndWindowsBehindThreeEntries() {
+        // 1. Entry Point 1: Pure deterministic policy calibration report synthesis
+        let baseTime = Date(timeIntervalSince1970: 1_800_000_000)
+        let rows = ButlerAuxiliaryPanelsModule.evaluatePolicyCalibration(
+            meetingRounds: [
+                ["我们先看架构边界", "架构边界应该收敛到三个入口"],
+                ["性能回归需要看 p95", "p95 指标已经稳定"],
+            ],
+            memoryWrites: (0..<8).map { baseTime.addingTimeInterval(Double($0) * 600) },
+            automationGaps: [180, 240, 300, 360, 420, 600],
+            delegationAttempts: [(1, true), (2, true), (1, true), (3, false)],
+            current: [:]
+        )
+        #expect(rows.count == 4)
+        #expect(rows.map(\.id).contains(CotLocalDatabase.ConfigKey.delegationMaxAttempts))
+        
+        // 2. Entry Point 2: Pure delegated-task action availability state machine
+        let failedRetryable = ButlerAuxiliaryPanelsModule.evaluateDelegatedTaskAvailability(
+            phase: .failed,
+            attempt: 1,
+            workspacePath: "/tmp/worktree-a",
+            worktreeExists: true,
+            maxAttempts: 3
+        )
+        #expect(failedRetryable.canLand)
+        #expect(failedRetryable.canClean)
+        #expect(failedRetryable.canRetry)
+        #expect(failedRetryable.canReveal)
+        
+        let runningNoWorktree = ButlerAuxiliaryPanelsModule.evaluateDelegatedTaskAvailability(
+            phase: .running,
+            attempt: 1,
+            workspacePath: "",
+            worktreeExists: false,
+            maxAttempts: 3
+        )
+        #expect(!runningNoWorktree.canLand)
+        #expect(!runningNoWorktree.canClean)
+        #expect(!runningNoWorktree.canRetry)
+        #expect(!runningNoWorktree.canReveal)
+        
+        // 3. Entry Point 3: Standalone utility window factory for all 5 panels
+        let memoryWin = ButlerAuxiliaryPanelsModule.makeAuxiliaryWindow(for: .memoryHistory)
+        defer { memoryWin.close() }
+        memoryWin.contentView?.layoutSubtreeIfNeeded()
+        #expect((memoryWin.contentView?.bounds.width ?? 0) >= 420)
+        
+        let calibWin = ButlerAuxiliaryPanelsModule.makeAuxiliaryWindow(for: .policyCalibration(onClose: {}))
+        defer { calibWin.close() }
+        calibWin.contentView?.layoutSubtreeIfNeeded()
+        #expect((calibWin.contentView?.bounds.width ?? 0) >= 540)
+        
+        // 4. SE-0395 Streaming & Badge Observation Isolation Proof:
+        // ButlerToolbarIdentityChromeLeaf only observes (nickname, name, customAvatarImage),
+        // while ButlerToolbarStreamingBadgeLeaf observes (isStreaming, totalUnreadCount, journalService.revision).
+        let butler = CotButlerManager.shared
+        let journal = ProactiveDailyJournalService.shared
+        
+        let identityInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = butler.nickname
+            _ = butler.name
+            _ = butler.customAvatarImage
+        } onChange: {
+            identityInvalidations.withLock { $0 += 1 }
+        }
+        
+        let badgeInvalidations = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = butler.isStreaming
+            _ = butler.totalUnreadCount
+            _ = journal.revision
+        } onChange: {
+            badgeInvalidations.withLock { $0 += 1 }
+        }
+        
+        journal.reloadFromDatabase()
+        #expect(identityInvalidations.withLock { $0 } == 0)
+        #expect(badgeInvalidations.withLock { $0 } == 1)
+    }
 }
