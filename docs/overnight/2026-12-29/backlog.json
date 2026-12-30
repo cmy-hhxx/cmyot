@@ -195,7 +195,9 @@
     ],
     "hypothesis": "Extract nonisolated CotDatabaseRecordCodec (pure document/session/profile snapshot serialization, fingerprinting, and SQLite row decoding behind <=3 entry points) from 3,653-line CotLocalDatabase.swift and narrow @Observable invalidations on no-op writes.",
     "verification_suite": "OvernightDeepModuleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "ac6eaa058"
   },
   {
     "id": "T3-01",
