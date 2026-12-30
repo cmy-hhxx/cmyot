@@ -120,7 +120,9 @@
     ],
     "hypothesis": "Extract DashboardChartsAndTelemetryModule (nonisolated spline/sunburst/heatmap engines + Equatable leaf chart views behind <=3 module entry points) from 7,701-line AnalyticsDashboardView.swift, isolating hover/reveal state inside leaf views.",
     "verification_suite": "OvernightDeepModuleTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "39a4338cb"
   },
   {
     "id": "T2-02",
