@@ -727,87 +727,13 @@ struct MediaLibrarySettingsView: View {
         let assignedBoards = self.library.assignedBoardSlots(forBackgroundID: asset.id)
         
         return VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .topTrailing) {
-                Button {
-                    self.editingAsset = asset
-                } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        Group {
-                            if let thumb {
-                                Image(nsImage: thumb)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .scaledToFill()
-                            } else {
-                                Rectangle()
-                                    .fill(Color.primary.opacity(0.08))
-                            }
-                        }
-                        .frame(height: 118)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        
-                        if isHovered {
-                            Text(AppLanguage.text("编辑构图", en: "Edit"))
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.62), in: Capsule())
-                                .padding(7)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .overlay(alignment: .topLeading) {
-                    if isWallpaper || !assignedBoards.isEmpty {
-                        HStack(spacing: 4) {
-                            if isWallpaper {
-                                Text(AppLanguage.text("壁纸", en: "Wallpaper"))
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.accentColor, in: Capsule())
-                            }
-                            ForEach(assignedBoards.prefix(2)) { slot in
-                                Text(slot.shortTitle)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.58), in: Capsule())
-                            }
-                            if assignedBoards.count > 2 {
-                                Text("+\(assignedBoards.count - 2)")
-                                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.58), in: Capsule())
-                            }
-                        }
-                        .padding(7)
-                        .allowsHitTesting(false)
-                    }
-                }
-                
-                if isHovered {
-                    Button {
-                        withAnimation(CotMotion.resolve(CotMotion.micro)) {
-                            self.library.deleteAsset(id: asset.id, kind: .background)
-                        }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.white, Color.black.opacity(0.62))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(6)
-                    .help(AppLanguage.text("移除", en: "Delete"))
-                }
-            }
+            self.backgroundCardPreview(
+                asset: asset,
+                thumb: thumb,
+                isHovered: isHovered,
+                isWallpaper: isWallpaper,
+                assignedBoards: assignedBoards
+            )
             
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -836,48 +762,7 @@ struct MediaLibrarySettingsView: View {
                 .pointerStyle(.link)
                 .help(AppLanguage.text("编辑", en: "Edit"))
                 
-                Menu {
-                    Button {
-                        if self.library.applyBackgroundToEditorWallpaper(assetID: asset.id) {
-                            self.showStatus(AppLanguage.text("已设为编辑器壁纸", en: "Set as Editor Wallpaper"))
-                        }
-                    } label: {
-                        Label(AppLanguage.text("设为编辑器壁纸", en: "Editor Wallpaper"), systemImage: "macwindow")
-                    }
-                    
-                    Button {
-                        if self.library.applyBackgroundToDashboardHero(assetID: asset.id) {
-                            self.showStatus(AppLanguage.text("已设为数据看板封面", en: "Set as Dashboard Cover"))
-                        }
-                    } label: {
-                        Label(AppLanguage.text("设为看板封面", en: "Dashboard Cover"), systemImage: "rectangle.topthird.inset.filled")
-                    }
-                    
-                    Divider()
-                    
-                    ForEach(BoardBackgroundSlot.allCases) { slot in
-                        let active = (self.library.boardAssignment(for: slot)?.assetID == asset.id)
-                        Button {
-                            self.library.setBoardBackground(assetID: asset.id, for: slot)
-                            self.showStatus(AppLanguage.text("已设为\(slot.title)背景", en: "Set for \(slot.title)"))
-                        } label: {
-                            Label(
-                                active ? "✓ \(slot.title)" : slot.title,
-                                systemImage: slot.symbolName
-                            )
-                        }
-                    }
-                } label: {
-                    Text(AppLanguage.text("应用 ▾", en: "Apply ▾"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .background(Color.accentColor.opacity(0.11), in: Capsule())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
+                self.backgroundApplyMenu(for: asset)
             }
             .padding(.horizontal, 2)
         }
@@ -890,6 +775,143 @@ struct MediaLibrarySettingsView: View {
         .onHover { inside in
             self.hoveredAssetID = inside ? asset.id : (self.hoveredAssetID == asset.id ? nil : self.hoveredAssetID)
         }
+    }
+    
+    
+    private func backgroundCardPreview(
+        asset: UserMediaAsset,
+        thumb: NSImage?,
+        isHovered: Bool,
+        isWallpaper: Bool,
+        assignedBoards: [BoardBackgroundSlot]
+    ) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button {
+                self.editingAsset = asset
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Group {
+                        if let thumb {
+                            Image(nsImage: thumb)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFill()
+                        } else {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                        }
+                    }
+                    .frame(height: 118)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    
+                    if isHovered {
+                        Text(AppLanguage.text("编辑构图", en: "Edit"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.62), in: Capsule())
+                            .padding(7)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .overlay(alignment: .topLeading) {
+                if isWallpaper || !assignedBoards.isEmpty {
+                    HStack(spacing: 4) {
+                        if isWallpaper {
+                            Text(AppLanguage.text("壁纸", en: "Wallpaper"))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor, in: Capsule())
+                        }
+                        ForEach(assignedBoards.prefix(2)) { slot in
+                            Text(slot.shortTitle)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.58), in: Capsule())
+                        }
+                        if assignedBoards.count > 2 {
+                            Text("+\(assignedBoards.count - 2)")
+                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.58), in: Capsule())
+                        }
+                    }
+                    .padding(7)
+                    .allowsHitTesting(false)
+                }
+            }
+            
+            if isHovered {
+                Button {
+                    withAnimation(CotMotion.resolve(CotMotion.micro)) {
+                        self.library.deleteAsset(id: asset.id, kind: .background)
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white, Color.black.opacity(0.62))
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .help(AppLanguage.text("移除", en: "Delete"))
+            }
+        }
+    }
+    
+    
+    private func backgroundApplyMenu(for asset: UserMediaAsset) -> some View {
+        Menu {
+            Button {
+                if self.library.applyBackgroundToEditorWallpaper(assetID: asset.id) {
+                    self.showStatus(AppLanguage.text("已设为编辑器壁纸", en: "Set as Editor Wallpaper"))
+                }
+            } label: {
+                Label(AppLanguage.text("设为编辑器壁纸", en: "Editor Wallpaper"), systemImage: "macwindow")
+            }
+            
+            Button {
+                if self.library.applyBackgroundToDashboardHero(assetID: asset.id) {
+                    self.showStatus(AppLanguage.text("已设为数据看板封面", en: "Set as Dashboard Cover"))
+                }
+            } label: {
+                Label(AppLanguage.text("设为看板封面", en: "Dashboard Cover"), systemImage: "rectangle.topthird.inset.filled")
+            }
+            
+            Divider()
+            
+            ForEach(BoardBackgroundSlot.allCases) { slot in
+                let active = (self.library.boardAssignment(for: slot)?.assetID == asset.id)
+                Button {
+                    self.library.setBoardBackground(assetID: asset.id, for: slot)
+                    self.showStatus(AppLanguage.text("已设为\(slot.title)背景", en: "Set for \(slot.title)"))
+                } label: {
+                    Label(
+                        active ? "✓ \(slot.title)" : slot.title,
+                        systemImage: slot.symbolName
+                    )
+                }
+            }
+        } label: {
+            Text(AppLanguage.text("应用 ▾", en: "Apply ▾"))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(Color.accentColor.opacity(0.11), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
     
     
@@ -1146,65 +1168,70 @@ struct BackgroundLibraryPickerPopover: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 160)
             } else {
-                ScrollView {
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2),
-                        spacing: 8
-                    ) {
-                        ForEach(self.library.backgrounds) { asset in
-                            let thumb = self.library.thumbnailImage(for: asset, maxPixelSize: 360)
-                            let isSelected = (effectiveActiveID == asset.id)
-                            Button {
-                                self.onSelect(asset)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ZStack(alignment: .topTrailing) {
-                                        Group {
-                                            if let thumb {
-                                                Image(nsImage: thumb)
-                                                    .resizable()
-                                                    .interpolation(.high)
-                                                    .scaledToFill()
-                                            } else {
-                                                Rectangle().fill(Color.primary.opacity(0.1))
-                                            }
-                                        }
-                                        .frame(height: 82)
-                                        .frame(maxWidth: .infinity)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? Color.accentColor : Color.primary.opacity(0.12),
-                                                    lineWidth: isSelected ? 2 : 0.75
-                                                )
-                                        )
-                                        
-                                        if isSelected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 14))
-                                                .foregroundStyle(.white, Color.accentColor)
-                                                .padding(4)
-                                        }
-                                    }
-                                    
-                                    Text(asset.title)
-                                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? .primary : .secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .pointerStyle(.link)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .frame(maxHeight: 280)
+                self.backgroundsPickerGrid(effectiveActiveID: effectiveActiveID)
             }
         }
         .padding(12)
         .frame(width: 396)
+    }
+    
+    
+    private func backgroundsPickerGrid(effectiveActiveID: String?) -> some View {
+        ScrollView {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2),
+                spacing: 8
+            ) {
+                ForEach(self.library.backgrounds) { asset in
+                    let thumb = self.library.thumbnailImage(for: asset, maxPixelSize: 360)
+                    let isSelected = (effectiveActiveID == asset.id)
+                    Button {
+                        self.onSelect(asset)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ZStack(alignment: .topTrailing) {
+                                Group {
+                                    if let thumb {
+                                        Image(nsImage: thumb)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .scaledToFill()
+                                    } else {
+                                        Rectangle().fill(Color.primary.opacity(0.1))
+                                    }
+                                }
+                                .frame(height: 82)
+                                .frame(maxWidth: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                                            lineWidth: isSelected ? 2 : 0.75
+                                        )
+                                )
+                                
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(.white, Color.accentColor)
+                                        .padding(4)
+                                }
+                            }
+                            
+                            Text(asset.title)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .frame(maxHeight: 280)
     }
 }
 

@@ -108,40 +108,7 @@ struct FindPanelFieldView: View {
             .help(String(localized: "Type the text to replace the found text.", table: "TextFind", comment: "tooltip"))
             .frame(minHeight: 44)
             
-            HStack(spacing: 12) {
-                HStack(spacing: 4) {
-                    Toggle(String(localized: "Regular Expression", table: "TextFind", comment: "toggle button label"), isOn: $usesRegularExpression)
-                        .help(String(localized: "Select to search with regular expression.", table: "TextFind", comment: "tooltip"))
-                        .fixedSize()
-                    HelpLink {
-                        self.isRegexReferencePresented.toggle()
-                    }
-                    .help(String(localized: "Show quick reference for regular expression syntax.", table: "TextFind", comment: "tooltip"))
-                    .detachablePopover(isPresented: $isRegexReferencePresented, arrowEdge: .bottom) {
-                        RegularExpressionReferenceView()
-                    }
-                    .controlSize(.mini)
-                }
-                Toggle(String(localized: "Ignore Case", table: "TextFind", comment: "toggle button label"), isOn: $ignoresCase)
-                    .help(String(localized: "Select to ignore character case on search.", table: "TextFind", comment: "tooltip"))
-                    .fixedSize()
-                Toggle(String(localized: "In Selection", table: "TextFind", comment: "toggle button label"), isOn: $inSelection)
-                    .help(String(localized: "Select to search text only from selection.", table: "TextFind", comment: "tooltip"))
-                    .fixedSize()
-                
-                Spacer()
-                
-                Button(String(localized: "Advanced options", table: "TextFind", comment: "accessibility label"), systemImage: "ellipsis") {
-                    self.isSettingsPresented.toggle()
-                }
-                .help(String(localized: "Show advanced options", table: "TextFind", comment: "tooltip"))
-                .symbolVariant(.circle)
-                .labelStyle(.iconOnly)
-                .popover(isPresented: $isSettingsPresented, arrowEdge: .trailing) {
-                    FindSettingsView()
-                }
-            }
-            .controlSize(.small)
+            self.findOptionsBar
         }
         .onAppear {
             self.invalidateScrollerThickness()
@@ -193,6 +160,44 @@ struct FindPanelFieldView: View {
         }
         .scenePadding([.top, .horizontal])
         .padding(.bottom, 8)
+    }
+    
+    
+    private var findOptionsBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 4) {
+                Toggle(String(localized: "Regular Expression", table: "TextFind", comment: "toggle button label"), isOn: $usesRegularExpression)
+                    .help(String(localized: "Select to search with regular expression.", table: "TextFind", comment: "tooltip"))
+                    .fixedSize()
+                HelpLink {
+                    self.isRegexReferencePresented.toggle()
+                }
+                .help(String(localized: "Show quick reference for regular expression syntax.", table: "TextFind", comment: "tooltip"))
+                .detachablePopover(isPresented: $isRegexReferencePresented, arrowEdge: .bottom) {
+                    RegularExpressionReferenceView()
+                }
+                .controlSize(.mini)
+            }
+            Toggle(String(localized: "Ignore Case", table: "TextFind", comment: "toggle button label"), isOn: $ignoresCase)
+                .help(String(localized: "Select to ignore character case on search.", table: "TextFind", comment: "tooltip"))
+                .fixedSize()
+            Toggle(String(localized: "In Selection", table: "TextFind", comment: "toggle button label"), isOn: $inSelection)
+                .help(String(localized: "Select to search text only from selection.", table: "TextFind", comment: "tooltip"))
+                .fixedSize()
+            
+            Spacer()
+            
+            Button(String(localized: "Advanced options", table: "TextFind", comment: "accessibility label"), systemImage: "ellipsis") {
+                self.isSettingsPresented.toggle()
+            }
+            .help(String(localized: "Show advanced options", table: "TextFind", comment: "tooltip"))
+            .symbolVariant(.circle)
+            .labelStyle(.iconOnly)
+            .popover(isPresented: $isSettingsPresented, arrowEdge: .trailing) {
+                FindSettingsView()
+            }
+        }
+        .controlSize(.small)
     }
     
     

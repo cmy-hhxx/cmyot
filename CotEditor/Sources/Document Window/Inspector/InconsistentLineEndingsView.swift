@@ -57,6 +57,7 @@ struct InconsistentLineEndingsView: View {
                 Text("Found \(self.items.count) line endings other than \(self.lineEnding.label).",
                      tableName: "Document",
                      comment: "%lld is the number of inconsistent line endings and %@ is a line ending type, such as LF")
+                    .monospacedDigit()
             }
             
             if !self.items.isEmpty {

@@ -162,7 +162,12 @@ struct DocumentCenterView: View {
             self.quickLook.cancelPendingDismiss()
             self.removeKeyboardMonitor()
             self.searchDebounceTask?.cancel()
+            self.searchDebounceTask = nil
             self.triagePolishTask?.cancel()
+            self.triagePolishTask = nil
+            self.toastTask?.cancel()
+            self.toastTask = nil
+            self.state.teardownOnClose()
             self.registerEscPop?(nil)
         }
         .onChange(of: self.db.documentsRevision) { _, _ in

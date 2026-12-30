@@ -140,155 +140,175 @@ struct AIEndpointEditorView: View {
                     .help(Text("ai.settings.baseURL.caption", tableName: "AI"))
                 }
                 
-                GridRow {
-                    Text("ai.settings.apiKey.label", tableName: "AI")
-                        .gridColumnAlignment(.trailing)
-                        .frame(minWidth: 76, alignment: .trailing)
-                    
-                    HStack(spacing: 6) {
-                        Group {
-                            if self.isAPIKeyVisible {
-                                TextField(text: self.$apiKey, prompt: Text(verbatim: self.apiKeyPrompt)) {
-                                    Text("ai.settings.apiKey.label", tableName: "AI")
-                                }
-                            } else {
-                                SecureField(text: self.$apiKey, prompt: Text(verbatim: self.apiKeyPrompt)) {
-                                    Text("ai.settings.apiKey.label", tableName: "AI")
-                                }
-                            }
-                        }
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(!self.draft.endpoint.requiresAPIKey)
-                        .help(Text("ai.settings.apiKey.caption", tableName: "AI"))
-                        
-                        Button(self.isAPIKeyVisible ? "隐藏" : "显示") {
-                            self.isAPIKeyVisible.toggle()
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .buttonStyle(.borderless)
-                        .disabled(!self.draft.endpoint.requiresAPIKey)
-                    }
-                    .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
-                }
-                
+                self.apiKeyRow
                 self.modelRow
-                
-                GridRow {
-                    Text("推理深度")
-                        .gridColumnAlignment(.trailing)
-                        .frame(minWidth: 76, alignment: .trailing)
-                    
-                    Picker(selection: Binding(
-                        get: { self.draft.reasoningEffort ?? "low" },
-                        set: { self.draft.reasoningEffort = $0 }
-                    )) {
-                        Text("极速 (low)").tag("low")
-                        Text("关闭 (none)").tag("none")
-                        Text("均衡 (medium)").tag("medium")
-                        Text("深度 (high)").tag("high")
-                    } label: {
-                        EmptyView()
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                
-                GridRow {
-                    Text("自定义请求头")
-                        .gridColumnAlignment(.trailing)
-                        .frame(minWidth: 76, alignment: .trailing)
-                    
-                    TextEditor(text: self.$customHeadersText)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(height: 48)
-                        .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
-                        .scrollContentBackground(.hidden)
-                        .padding(4)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-                        .help("每行一个请求头，例如：x-opencode-session: omp-opencode-go-1")
-                }
-                
-                if let fetchError {
-                    GridRow {
-                        Color.clear
-                            .gridCellUnsizedAxes([.horizontal, .vertical])
-                        
-                        Text(fetchError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth, alignment: .leading)
-                    }
-                }
+                self.reasoningAndHeadersRows
             }
             
             if let testMessage {
-                HStack(alignment: .center, spacing: 8) {
-                    Circle()
-                        .fill(self.testSucceeded ? Color.green : Color.red)
-                        .frame(width: 7, height: 7)
-                    
-                    Text(testMessage)
-                        .font(.callout)
-                        .foregroundStyle(self.testSucceeded ? .green : .red)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background((self.testSucceeded ? Color.green : Color.red).opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                self.testStatusBanner(testMessage)
             }
             
             Divider()
             
-            HStack(spacing: 10) {
-                Button {
-                    Task { await self.testConnection() }
-                } label: {
-                    Text("ai.settings.test", tableName: "AI")
-                }
-                .disabled(self.isTesting || !self.canTest)
-                
-                if self.isTesting {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                
-                Spacer()
-                
-                Button {
-                    if let onCancel = self.onCancel {
-                        onCancel()
-                    } else {
-                        self.dismiss()
-                    }
-                } label: {
-                    Text("ai.result.cancel", tableName: "AI")
-                }
-                .keyboardShortcut(.cancelAction)
-                
-                Button {
-                    self.onSave(self.preparedDraft(), self.apiKey)
-                    if let onCancel = self.onCancel {
-                        onCancel()
-                    } else {
-                        self.dismiss()
-                    }
-                } label: {
-                    Text("ai.settings.endpoint.save", tableName: "AI")
-                }
-                .keyboardShortcut(.defaultAction)
-            }
+            self.footerActionStrip
         }
         .padding(self.isEmbeddedInline ? 14 : 20)
         .frame(width: self.isEmbeddedInline ? nil : 560)
         .frame(maxWidth: self.isEmbeddedInline ? .infinity : nil, alignment: .leading)
         .environment(\.locale, AppLanguage.current.locale)
         .task { await self.autoFetchModels() }
+    }
+    
+    
+    @ViewBuilder
+    private var apiKeyRow: some View {
+        GridRow {
+            Text("ai.settings.apiKey.label", tableName: "AI")
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: 76, alignment: .trailing)
+            
+            HStack(spacing: 6) {
+                Group {
+                    if self.isAPIKeyVisible {
+                        TextField(text: self.$apiKey, prompt: Text(verbatim: self.apiKeyPrompt)) {
+                            Text("ai.settings.apiKey.label", tableName: "AI")
+                        }
+                    } else {
+                        SecureField(text: self.$apiKey, prompt: Text(verbatim: self.apiKeyPrompt)) {
+                            Text("ai.settings.apiKey.label", tableName: "AI")
+                        }
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .disabled(!self.draft.endpoint.requiresAPIKey)
+                .help(Text("ai.settings.apiKey.caption", tableName: "AI"))
+                
+                Button(self.isAPIKeyVisible ? "隐藏" : "显示") {
+                    self.isAPIKeyVisible.toggle()
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.borderless)
+                .disabled(!self.draft.endpoint.requiresAPIKey)
+            }
+            .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
+        }
+    }
+    
+    
+    @ViewBuilder
+    private var reasoningAndHeadersRows: some View {
+        GridRow {
+            Text("推理深度")
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: 76, alignment: .trailing)
+            
+            Picker(selection: Binding(
+                get: { self.draft.reasoningEffort ?? "low" },
+                set: { self.draft.reasoningEffort = $0 }
+            )) {
+                Text("极速 (low)").tag("low")
+                Text("关闭 (none)").tag("none")
+                Text("均衡 (medium)").tag("medium")
+                Text("深度 (high)").tag("high")
+            } label: {
+                EmptyView()
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        
+        GridRow {
+            Text("自定义请求头")
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: 76, alignment: .trailing)
+            
+            TextEditor(text: self.$customHeadersText)
+                .font(.system(.caption, design: .monospaced))
+                .frame(height: 48)
+                .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth)
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+                .help("每行一个请求头，例如：x-opencode-session: omp-opencode-go-1")
+        }
+        
+        if let fetchError {
+            GridRow {
+                Color.clear
+                    .gridCellUnsizedAxes([.horizontal, .vertical])
+                
+                Text(fetchError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: self.isEmbeddedInline ? .infinity : Self.controlWidth, alignment: .leading)
+            }
+        }
+    }
+    
+    
+    private func testStatusBanner(_ message: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .fill(self.testSucceeded ? Color.green : Color.red)
+                .frame(width: 7, height: 7)
+            
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(self.testSucceeded ? .green : .red)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background((self.testSucceeded ? Color.green : Color.red).opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+    
+    
+    private var footerActionStrip: some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await self.testConnection() }
+            } label: {
+                Text("ai.settings.test", tableName: "AI")
+            }
+            .disabled(self.isTesting || !self.canTest)
+            
+            if self.isTesting {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            
+            Spacer()
+            
+            Button {
+                if let onCancel = self.onCancel {
+                    onCancel()
+                } else {
+                    self.dismiss()
+                }
+            } label: {
+                Text("ai.result.cancel", tableName: "AI")
+            }
+            .keyboardShortcut(.cancelAction)
+            
+            Button {
+                self.onSave(self.preparedDraft(), self.apiKey)
+                if let onCancel = self.onCancel {
+                    onCancel()
+                } else {
+                    self.dismiss()
+                }
+            } label: {
+                Text("ai.settings.endpoint.save", tableName: "AI")
+            }
+            .keyboardShortcut(.defaultAction)
+        }
     }
     
     

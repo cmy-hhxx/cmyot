@@ -173,70 +173,9 @@ private struct GatewaySubscriptionCardView: View, Equatable {
         let isReady = self.slot.isReady
         
         VStack(alignment: .leading, spacing: 0) {
-            // Header Row: Provider Icon + Editable Name/URL + Model Status + Active/Play/Edit/More
             HStack(spacing: 11) {
                 self.providerBadge(provider: provider, accent: accent)
-                
-                VStack(alignment: .leading, spacing: 2) {
-                    if self.isRenaming {
-                        TextField(
-                            provider.subscriptionTitle,
-                            text: self.$draftRename
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1)
-                        )
-                        .focused(self.$isRenameFocused)
-                        .onSubmit {
-                            self.commitInlineRename()
-                        }
-                        .onExitCommand {
-                            self.onCancelRename()
-                        }
-                        .onAppear {
-                            self.draftRename = self.cardTitle
-                            DispatchQueue.main.async {
-                                self.isRenameFocused = true
-                            }
-                        }
-                        .onChange(of: self.isRenameFocused) { _, focused in
-                            if !focused && self.isRenaming {
-                                self.commitInlineRename()
-                            }
-                        }
-                    } else {
-                        Text(self.cardTitle)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .highPriorityGesture(
-                                TapGesture(count: 2).onEnded {
-                                    self.onStartRename()
-                                }
-                            )
-                            .help(AppLanguage.text("双击名称可快速重命名", en: "Double-click to rename"))
-                    }
-                    
-                    Text(self.endpointSubtitle)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if !self.isRenaming {
-                        self.onToggleExpand()
-                    }
-                }
+                self.headerTitleStack(provider: provider)
                 
                 if !self.isExpanded && !self.isRenaming {
                     HStack(spacing: 5) {
@@ -252,114 +191,7 @@ private struct GatewaySubscriptionCardView: View, Equatable {
                     }
                 }
                 
-                // Right action strip: Active pill / Play switch + Edit pencil + More menu
-                HStack(spacing: 3) {
-                    if self.isSelected {
-                        HStack(spacing: 4.5) {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 5.5, height: 5.5)
-                            Text(AppLanguage.text("使用中", en: "Active"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        .padding(.horizontal, 7)
-                        .frame(height: 24)
-                    } else {
-                        Button(action: self.onSelectActive) {
-                            Image(systemName: "play")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(self.isPlayHovered ? Color.accentColor : Color.secondary)
-                                .frame(width: 26, height: 26)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(self.isPlayHovered ? Color.accentColor.opacity(0.10) : Color.clear)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                        .onHover { self.isPlayHovered = $0 }
-                        .help(AppLanguage.text("切换为当前使用", en: "Set as Active"))
-                    }
-                    
-                    Button(action: self.onToggleExpand) {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(self.isExpanded || self.isEditHovered ? Color.primary : Color.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(self.isExpanded
-                                          ? Color.primary.opacity(self.isDark ? 0.12 : 0.08)
-                                          : (self.isEditHovered ? Color.primary.opacity(self.isDark ? 0.08 : 0.05) : Color.clear))
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .onHover { self.isEditHovered = $0 }
-                    .help(self.isExpanded
-                          ? AppLanguage.text("收起配置", en: "Collapse")
-                          : AppLanguage.text("编辑配置", en: "Edit"))
-                    
-                    Menu {
-                        Button {
-                            self.onStartRename()
-                        } label: {
-                            Label(AppLanguage.text("重命名", en: "Rename"), systemImage: "pencil.line")
-                        }
-                        
-                        if !self.isSelected {
-                            Button {
-                                self.onSelectActive()
-                            } label: {
-                                Label(AppLanguage.text("切换为使用中", en: "Set as Active"), systemImage: "play")
-                            }
-                        }
-                        
-                        if isReady {
-                            Button {
-                                if !self.isExpanded {
-                                    self.onToggleExpand()
-                                }
-                                self.onTest()
-                            } label: {
-                                Label(AppLanguage.text("测试连接", en: "Test Connection"), systemImage: "bolt.horizontal")
-                            }
-                        }
-                        
-                        Button {
-                            self.onDuplicate()
-                        } label: {
-                            Label(AppLanguage.text("复制配置", en: "Duplicate"), systemImage: "doc.on.doc")
-                        }
-                        
-                        Divider()
-                        
-                        Button(role: .destructive) {
-                            self.onRemove()
-                        } label: {
-                            Label(AppLanguage.text("删除此服务", en: "Delete"), systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(self.isMoreHovered ? Color.primary : Color.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(self.isMoreHovered ? Color.primary.opacity(self.isDark ? 0.08 : 0.05) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .pointerStyle(.link)
-                    .onHover { self.isMoreHovered = $0 }
-                    .help(AppLanguage.text("更多操作", en: "More Actions"))
-                }
+                self.headerTrailingActions(isReady: isReady)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -398,26 +230,213 @@ private struct GatewaySubscriptionCardView: View, Equatable {
             }
         }
         .contextMenu {
-            Button(AppLanguage.text("重命名", en: "Rename")) {
-                self.onStartRename()
-            }
-            if !self.isSelected {
-                Button(AppLanguage.text("切换为使用中", en: "Set as Active")) {
-                    self.onSelectActive()
+            self.rowContextMenuItems
+        }
+    }
+    
+    
+    private func headerTitleStack(provider: AIProvider) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if self.isRenaming {
+                TextField(
+                    provider.subscriptionTitle,
+                    text: self.$draftRename
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 13.5, weight: .semibold))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1)
+                )
+                .focused(self.$isRenameFocused)
+                .onSubmit {
+                    self.commitInlineRename()
                 }
+                .onExitCommand {
+                    self.onCancelRename()
+                }
+                .onAppear {
+                    self.draftRename = self.cardTitle
+                    DispatchQueue.main.async {
+                        self.isRenameFocused = true
+                    }
+                }
+                .onChange(of: self.isRenameFocused) { _, focused in
+                    if !focused && self.isRenaming {
+                        self.commitInlineRename()
+                    }
+                }
+            } else {
+                Text(self.cardTitle)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .highPriorityGesture(
+                        TapGesture(count: 2).onEnded {
+                            self.onStartRename()
+                        }
+                    )
+                    .help(AppLanguage.text("双击名称可快速重命名", en: "Double-click to rename"))
             }
-            Button(self.isExpanded
-                   ? AppLanguage.text("收起配置", en: "Collapse")
-                   : AppLanguage.text("编辑配置", en: "Edit")) {
+            
+            Text(self.endpointSubtitle)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !self.isRenaming {
                 self.onToggleExpand()
             }
-            Button(AppLanguage.text("复制配置", en: "Duplicate")) {
-                self.onDuplicate()
+        }
+    }
+    
+    
+    private func headerTrailingActions(isReady: Bool) -> some View {
+        HStack(spacing: 3) {
+            if self.isSelected {
+                HStack(spacing: 4.5) {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(AppLanguage.text("使用中", en: "Active"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 24)
+            } else {
+                Button(action: self.onSelectActive) {
+                    Image(systemName: "play")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(self.isPlayHovered ? Color.accentColor : Color.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(self.isPlayHovered ? Color.accentColor.opacity(0.10) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .onHover { self.isPlayHovered = $0 }
+                .help(AppLanguage.text("切换为当前使用", en: "Set as Active"))
             }
-            Divider()
-            Button(AppLanguage.text("删除此服务", en: "Delete"), role: .destructive) {
-                self.onRemove()
+            
+            Button(action: self.onToggleExpand) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(self.isExpanded || self.isEditHovered ? Color.primary : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(self.isExpanded
+                                  ? Color.primary.opacity(self.isDark ? 0.12 : 0.08)
+                                  : (self.isEditHovered ? Color.primary.opacity(self.isDark ? 0.08 : 0.05) : Color.clear))
+                    )
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .onHover { self.isEditHovered = $0 }
+            .help(self.isExpanded
+                  ? AppLanguage.text("收起配置", en: "Collapse")
+                  : AppLanguage.text("编辑配置", en: "Edit"))
+            
+            Menu {
+                self.overflowMenuContent(isReady: isReady)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(self.isMoreHovered ? Color.primary : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(self.isMoreHovered ? Color.primary.opacity(self.isDark ? 0.08 : 0.05) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointerStyle(.link)
+            .onHover { self.isMoreHovered = $0 }
+            .help(AppLanguage.text("更多操作", en: "More Actions"))
+        }
+    }
+    
+    
+    @ViewBuilder
+    private func overflowMenuContent(isReady: Bool) -> some View {
+        Button {
+            self.onStartRename()
+        } label: {
+            Label(AppLanguage.text("重命名", en: "Rename"), systemImage: "pencil.line")
+        }
+        
+        if !self.isSelected {
+            Button {
+                self.onSelectActive()
+            } label: {
+                Label(AppLanguage.text("切换为使用中", en: "Set as Active"), systemImage: "play")
+            }
+        }
+        
+        if isReady {
+            Button {
+                if !self.isExpanded {
+                    self.onToggleExpand()
+                }
+                self.onTest()
+            } label: {
+                Label(AppLanguage.text("测试连接", en: "Test Connection"), systemImage: "bolt.horizontal")
+            }
+        }
+        
+        Button {
+            self.onDuplicate()
+        } label: {
+            Label(AppLanguage.text("复制配置", en: "Duplicate"), systemImage: "doc.on.doc")
+        }
+        
+        Divider()
+        
+        Button(role: .destructive) {
+            self.onRemove()
+        } label: {
+            Label(AppLanguage.text("删除此服务", en: "Delete"), systemImage: "trash")
+        }
+    }
+    
+    
+    @ViewBuilder
+    private var rowContextMenuItems: some View {
+        Button(AppLanguage.text("重命名", en: "Rename")) {
+            self.onStartRename()
+        }
+        if !self.isSelected {
+            Button(AppLanguage.text("切换为使用中", en: "Set as Active")) {
+                self.onSelectActive()
+            }
+        }
+        Button(self.isExpanded
+               ? AppLanguage.text("收起配置", en: "Collapse")
+               : AppLanguage.text("编辑配置", en: "Edit")) {
+            self.onToggleExpand()
+        }
+        Button(AppLanguage.text("复制配置", en: "Duplicate")) {
+            self.onDuplicate()
+        }
+        Divider()
+        Button(AppLanguage.text("删除此服务", en: "Delete"), role: .destructive) {
+            self.onRemove()
         }
     }
     

@@ -65,8 +65,8 @@ struct StoredDocumentsSheetView: View {
                     .font(self.isEmbeddedInline ? .subheadline.weight(.semibold) : .headline)
                 Spacer()
                 Picker("", selection: self.$selectedTab) {
-                    Text("已存文档 (\(CotLocalDatabase.shared.documents.count))").tag(0)
-                    Text("键值配置 (\(CotLocalDatabase.shared.configCount))").tag(1)
+                    Text("已存文档 (\(CotLocalDatabase.shared.documents.count))").monospacedDigit().tag(0)
+                    Text("键值配置 (\(CotLocalDatabase.shared.configCount))").monospacedDigit().tag(1)
                 }
                 .pickerStyle(.segmented)
                 .frame(width: self.isEmbeddedInline ? 210 : 280)
@@ -80,7 +80,7 @@ struct StoredDocumentsSheetView: View {
                                 Text(record.title)
                                     .fontWeight(.medium)
                                 Text("\(record.syntax) · \(record.content.count) 字 · \(record.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption)
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -313,158 +313,19 @@ struct AIPersonaSettingsView: View {
         
         SettingsFormPane {
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text("快捷人设:")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: true, vertical: false)
-                        ForEach(Self.personaPresets) { preset in
-                            let isSelected = self.personaText.trimmingCharacters(in: .whitespacesAndNewlines) == preset.prompt
-                            Button(preset.title) {
-                                self.personaText = preset.prompt
-                                CotLocalDatabase.shared.aiPersona = preset.prompt
-                                CotMemoryStore.shared.writeSoul(preset.prompt, for: .butler)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(isSelected ? .accentColor : nil)
-                            .controlSize(.small)
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
-                        Spacer()
-                        if !self.personaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button("清空") {
-                                self.personaText = ""
-                                CotLocalDatabase.shared.aiPersona = ""
-                                CotMemoryStore.shared.writeSoul("", for: .butler)
-                            }
-                            .controlSize(.small)
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    
-                    ZStack(alignment: .topLeading) {
-                        ScrollPassthroughTextEditor(
-                            text: self.$personaText,
-                            font: .systemFont(ofSize: 12)
-                        )
-                        .frame(height: 76)
-                        .background(Color(nsColor: .textBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
-                        )
-                        .onChange(of: self.personaText) { _, newValue in
-                            guard newValue != CotLocalDatabase.shared.aiPersona else { return }
-                            CotLocalDatabase.shared.aiPersona = newValue
-                            CotMemoryStore.shared.writeSoul(newValue, for: .butler)
-                        }
-                        
-                        if self.personaText.isEmpty {
-                            Text("输入自定义 AI 人设，例如：严谨架构师，所有输出保持分点简洁，优先给出可执行结论")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.tertiary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 8)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                }
+                self.personaSectionContent
             } header: {
                 Label("AI 角色人设 (Persona)", systemImage: "person.text.rectangle")
             }
             
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Picker("", selection: self.$selectedStageAction) {
-                            ForEach(AIAction.allCases, id: \.self) { action in
-                                Text(action.title).tag(action)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                        .onChange(of: self.selectedStageAction) { _, newAction in
-                            self.loadStagePrompt(for: newAction)
-                        }
-                        
-                        let isCustomized = self.stagePromptText != self.selectedStageAction.defaultSystemPrompt
-                        Text(isCustomized ? "已自定义" : "默认")
-                            .font(.caption2)
-                            .foregroundStyle(isCustomized ? Color.accentColor : Color.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule().fill((isCustomized ? Color.accentColor : Color.secondary).opacity(0.12))
-                            )
-                        
-                        Spacer()
-                        
-                        Button("恢复默认") {
-                            let defaultPrompt = self.selectedStageAction.defaultSystemPrompt
-                            self.stagePromptText = defaultPrompt
-                            CotLocalDatabase.shared.set(defaultPrompt, forKey: self.selectedStageAction.databaseConfigKey)
-                        }
-                        .controlSize(.small)
-                        .disabled(self.stagePromptText == self.selectedStageAction.defaultSystemPrompt)
-                    }
-                    
-                    ScrollPassthroughTextEditor(
-                        text: self.$stagePromptText,
-                        font: .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-                    )
-                    .frame(height: 168)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
-                    )
-                    .onChange(of: self.stagePromptText) { _, newValue in
-                        let storedOrDefault = CotLocalDatabase.shared.customStagePrompt(forKey: self.selectedStageAction.databaseConfigKey)
-                            ?? self.selectedStageAction.defaultSystemPrompt
-                        guard newValue != storedOrDefault else { return }
-                        CotLocalDatabase.shared.set(newValue, forKey: self.selectedStageAction.databaseConfigKey)
-                    }
-                }
+                self.stagePromptSectionContent
             } header: {
                 Label("阶段提示词 (Stage Prompt)", systemImage: "text.bubble")
             }
             
             Section {
-                Toggle("动感打字特效", isOn: self.$typewriterEnabled)
-                    .onChange(of: self.typewriterEnabled) { _, val in
-                        CotLocalDatabase.shared.set(val, forKey: CotLocalDatabase.ConfigKey.typewriterEffectEnabled)
-                        UserDefaults.standard.set(val, forKey: CotLocalDatabase.ConfigKey.typewriterEffectEnabled)
-                    }
-                
-                Picker("特效风格", selection: self.$typewriterStyle) {
-                    ForEach(TypingEffectPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
-                    }
-                }
-                .disabled(!self.typewriterEnabled)
-                .onChange(of: self.typewriterStyle) { _, val in
-                    CotLocalDatabase.shared.set(val.rawValue, forKey: CotLocalDatabase.ConfigKey.typewriterEffectStyle)
-                    UserDefaults.standard.set(val.rawValue, forKey: CotLocalDatabase.ConfigKey.typewriterEffectStyle)
-                }
-                
-                Toggle("Vim 流体光标特效", isOn: self.$vimCursorTrailEnabled)
-                    .onChange(of: self.vimCursorTrailEnabled) { _, val in
-                        CotLocalDatabase.shared.set(val, forKey: CotLocalDatabase.ConfigKey.vimCursorEffectEnabled)
-                        UserDefaults.standard.set(val, forKey: CotLocalDatabase.ConfigKey.vimCursorEffectEnabled)
-                    }
-                
-                Toggle("纯文本 / Markdown 内嵌图片", isOn: self.$plainTextImagesEnabled)
-                    .onChange(of: self.plainTextImagesEnabled) { _, val in
-                        CotLocalDatabase.shared.set(val, forKey: CotLocalDatabase.ConfigKey.plainTextInlineImagesEnabled)
-                        UserDefaults.standard.set(val, forKey: CotLocalDatabase.ConfigKey.plainTextInlineImagesEnabled)
-                    }
-                
-                LabeledContent("光标颜色") {
-                    CustomCursorColorControl()
-                }
+                self.visualFeedbackSectionContent
             } header: {
                 Label("沉浸交互与视觉反馈", systemImage: "slider.horizontal.3")
             }
@@ -472,6 +333,161 @@ struct AIPersonaSettingsView: View {
         .task { self.reload() }
         .onReceive(NotificationCenter.default.publisher(for: UserProfileManager.activeProfileDidChangeNotification)) { _ in
             self.reload()
+        }
+    }
+    
+    
+    private var personaSectionContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("快捷人设:")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                ForEach(Self.personaPresets) { preset in
+                    let isSelected = self.personaText.trimmingCharacters(in: .whitespacesAndNewlines) == preset.prompt
+                    Button(preset.title) {
+                        self.personaText = preset.prompt
+                        CotLocalDatabase.shared.aiPersona = preset.prompt
+                        CotMemoryStore.shared.writeSoul(preset.prompt, for: .butler)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isSelected ? .accentColor : nil)
+                    .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                Spacer()
+                if !self.personaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("清空") {
+                        self.personaText = ""
+                        CotLocalDatabase.shared.aiPersona = ""
+                        CotMemoryStore.shared.writeSoul("", for: .butler)
+                    }
+                    .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            
+            ZStack(alignment: .topLeading) {
+                ScrollPassthroughTextEditor(
+                    text: self.$personaText,
+                    font: .systemFont(ofSize: 12)
+                )
+                .frame(height: 76)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
+                )
+                .onChange(of: self.personaText) { _, newValue in
+                    guard newValue != CotLocalDatabase.shared.aiPersona else { return }
+                    CotLocalDatabase.shared.aiPersona = newValue
+                    CotMemoryStore.shared.writeSoul(newValue, for: .butler)
+                }
+                
+                if self.personaText.isEmpty {
+                    Text("输入自定义 AI 人设，例如：严谨架构师，所有输出保持分点简洁，优先给出可执行结论")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+    
+    
+    private var stagePromptSectionContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("", selection: self.$selectedStageAction) {
+                    ForEach(AIAction.allCases, id: \.self) { action in
+                        Text(action.title).tag(action)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .onChange(of: self.selectedStageAction) { _, newAction in
+                    self.loadStagePrompt(for: newAction)
+                }
+                
+                let isCustomized = self.stagePromptText != self.selectedStageAction.defaultSystemPrompt
+                Text(isCustomized ? "已自定义" : "默认")
+                    .font(.caption2)
+                    .foregroundStyle(isCustomized ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule().fill((isCustomized ? Color.accentColor : Color.secondary).opacity(0.12))
+                    )
+                
+                Spacer()
+                
+                Button("恢复默认") {
+                    let defaultPrompt = self.selectedStageAction.defaultSystemPrompt
+                    self.stagePromptText = defaultPrompt
+                    CotLocalDatabase.shared.set(defaultPrompt, forKey: self.selectedStageAction.databaseConfigKey)
+                }
+                .controlSize(.small)
+                .disabled(self.stagePromptText == self.selectedStageAction.defaultSystemPrompt)
+            }
+            
+            ScrollPassthroughTextEditor(
+                text: self.$stagePromptText,
+                font: .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+            )
+            .frame(height: 168)
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
+            )
+            .onChange(of: self.stagePromptText) { _, newValue in
+                let storedOrDefault = CotLocalDatabase.shared.customStagePrompt(forKey: self.selectedStageAction.databaseConfigKey)
+                    ?? self.selectedStageAction.defaultSystemPrompt
+                guard newValue != storedOrDefault else { return }
+                CotLocalDatabase.shared.set(newValue, forKey: self.selectedStageAction.databaseConfigKey)
+            }
+        }
+    }
+    
+    
+    @ViewBuilder
+    private var visualFeedbackSectionContent: some View {
+        Toggle("动感打字特效", isOn: self.$typewriterEnabled)
+            .onChange(of: self.typewriterEnabled) { _, val in
+                CotLocalDatabase.shared.set(val, forKey: CotLocalDatabase.ConfigKey.typewriterEffectEnabled)
+                UserDefaults.standard.set(val, forKey: CotLocalDatabase.ConfigKey.typewriterEffectEnabled)
+            }
+        
+        Picker("特效风格", selection: self.$typewriterStyle) {
+            ForEach(TypingEffectPreset.allCases) { preset in
+                Text(preset.displayName).tag(preset)
+            }
+        }
+        .disabled(!self.typewriterEnabled)
+        .onChange(of: self.typewriterStyle) { _, val in
+            CotLocalDatabase.shared.set(val.rawValue, forKey: CotLocalDatabase.ConfigKey.typewriterEffectStyle)
+            UserDefaults.standard.set(val.rawValue, forKey: CotLocalDatabase.ConfigKey.typewriterEffectStyle)
+        }
+        
+        Toggle("Vim 流体光标特效", isOn: self.$vimCursorTrailEnabled)
+            .onChange(of: self.vimCursorTrailEnabled) { _, val in
+                CotLocalDatabase.shared.set(val, forKey: CotLocalDatabase.ConfigKey.vimCursorEffectEnabled)
+                UserDefaults.standard.set(val, forKey: CotLocalDatabase.ConfigKey.vimCursorEffectEnabled)
+            }
+        
+        Toggle("纯文本 / Markdown 内嵌图片", isOn: self.$plainTextImagesEnabled)
+            .onChange(of: self.plainTextImagesEnabled) { _, val in
+                CotLocalDatabase.shared.set(val, forKey: CotLocalDatabase.ConfigKey.plainTextInlineImagesEnabled)
+                UserDefaults.standard.set(val, forKey: CotLocalDatabase.ConfigKey.plainTextInlineImagesEnabled)
+            }
+        
+        LabeledContent("光标颜色") {
+            CustomCursorColorControl()
         }
     }
     

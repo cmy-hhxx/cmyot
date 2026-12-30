@@ -139,51 +139,7 @@ struct AppearanceSettingsView: View {
                 .accessibilityLabeledPair(role: .content, id: "documentAppearance", in: self.accessibility)
                 .pickerStyle(.segmented)
                 
-                LabeledContent {
-                    HStack {
-                        if #available(macOS 26, *) {
-                            Slider(value: self.windowAlphaBinding, in: Self.windowAlphaRange) {
-                                EmptyView()
-                            } currentValueLabel: {
-                                Text(self.windowAlphaBinding.wrappedValue, format: .percent)
-                            } minimumValueLabel: {
-                                OpacitySample(opacity: 0.2)
-                                    .help(String(localized: "OpacitySlider.minimumValue.label", defaultValue: "Transparent", table: "AppearanceSettings"))
-                            } maximumValueLabel: {
-                                OpacitySample(opacity: 1)
-                                    .help(String(localized: "OpacitySlider.maximumValue.label", defaultValue: "Opaque", table: "AppearanceSettings"))
-                            } ticks: {
-                                SliderTickContentForEach(Array(stride(from: 0.2, through: 1, by: 0.1)), id: \.self) { value in
-                                    SliderTick(value)
-                                }
-                            }
-                            .sensoryFeedback(.levelChange, trigger: self.windowAlpha == 1)
-                            .frame(width: 220)
-                        } else {
-                            Slider(value: self.windowAlphaBinding, in: Self.windowAlphaRange) {
-                                EmptyView()
-                            } minimumValueLabel: {
-                                OpacitySample(opacity: 0.2)
-                                    .help(String(localized: "OpacitySlider.minimumValue.label", defaultValue: "Transparent", table: "AppearanceSettings"))
-                            } maximumValueLabel: {
-                                OpacitySample(opacity: 1)
-                                    .help(String(localized: "OpacitySlider.maximumValue.label", defaultValue: "Opaque", table: "AppearanceSettings"))
-                            }
-                            .sensoryFeedback(.levelChange, trigger: self.windowAlpha == 1)
-                            .frame(width: 220)
-                        }
-                        
-                        TextField(value: self.windowAlphaBinding, format: .percent.precision(.fractionLength(0)), prompt: Text(1, format: .percent), label: EmptyView.init)
-                            .monospacedDigit()
-                            .multilineTextAlignment(self.layoutDirection == .rightToLeft ? .leading : .trailing)
-                            .frame(width: isLiquidGlass ? 60 : 48)
-                    }
-                    .accessibilityLabeledPair(role: .content, id: "windowAlpha", in: self.accessibility)
-                } label: {
-                    Text("Editor opacity:", tableName: "AppearanceSettings")
-                        .accessibilityLabeledPair(role: .label, id: "windowAlpha", in: self.accessibility)
-                }
-                .accessibilityElement(children: .contain)
+                self.editorOpacityRow
                 
                 LabeledContent {
                     CustomCursorColorControl()
@@ -193,43 +149,97 @@ struct AppearanceSettingsView: View {
             }
             
             Section {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(StudioPaletteID.allCases) { preset in
-                        let preview = self.studioPalette.softPreviewColors(for: preset, isDark: false)
-                        let isSelected = (self.studioPalette.selectedID == preset)
-                        Button {
-                            self.studioPalette.selectPalette(preset, syncEditorTheme: true)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(preview.swatch)
-                                    .frame(width: 9, height: 9)
-                                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                                Text(preset.displayName)
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(preview.swatch)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.primary.opacity(isSelected ? 0.065 : 0.025))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 4)
+                self.colorPalettesGrid
             } header: {
                 Text(AppLanguage.text("主题配色", en: "Color Palettes"))
             }
         }
+    }
+    
+    
+    private var editorOpacityRow: some View {
+        LabeledContent {
+            HStack {
+                if #available(macOS 26, *) {
+                    Slider(value: self.windowAlphaBinding, in: Self.windowAlphaRange) {
+                        EmptyView()
+                    } currentValueLabel: {
+                        Text(self.windowAlphaBinding.wrappedValue, format: .percent)
+                    } minimumValueLabel: {
+                        OpacitySample(opacity: 0.2)
+                            .help(String(localized: "OpacitySlider.minimumValue.label", defaultValue: "Transparent", table: "AppearanceSettings"))
+                    } maximumValueLabel: {
+                        OpacitySample(opacity: 1)
+                            .help(String(localized: "OpacitySlider.maximumValue.label", defaultValue: "Opaque", table: "AppearanceSettings"))
+                    } ticks: {
+                        SliderTickContentForEach(Array(stride(from: 0.2, through: 1, by: 0.1)), id: \.self) { value in
+                            SliderTick(value)
+                        }
+                    }
+                    .sensoryFeedback(.levelChange, trigger: self.windowAlpha == 1)
+                    .frame(width: 220)
+                } else {
+                    Slider(value: self.windowAlphaBinding, in: Self.windowAlphaRange) {
+                        EmptyView()
+                    } minimumValueLabel: {
+                        OpacitySample(opacity: 0.2)
+                            .help(String(localized: "OpacitySlider.minimumValue.label", defaultValue: "Transparent", table: "AppearanceSettings"))
+                    } maximumValueLabel: {
+                        OpacitySample(opacity: 1)
+                            .help(String(localized: "OpacitySlider.maximumValue.label", defaultValue: "Opaque", table: "AppearanceSettings"))
+                    }
+                    .sensoryFeedback(.levelChange, trigger: self.windowAlpha == 1)
+                    .frame(width: 220)
+                }
+                
+                TextField(value: self.windowAlphaBinding, format: .percent.precision(.fractionLength(0)), prompt: Text(1, format: .percent), label: EmptyView.init)
+                    .monospacedDigit()
+                    .multilineTextAlignment(self.layoutDirection == .rightToLeft ? .leading : .trailing)
+                    .frame(width: isLiquidGlass ? 60 : 48)
+            }
+            .accessibilityLabeledPair(role: .content, id: "windowAlpha", in: self.accessibility)
+        } label: {
+            Text("Editor opacity:", tableName: "AppearanceSettings")
+                .accessibilityLabeledPair(role: .label, id: "windowAlpha", in: self.accessibility)
+        }
+        .accessibilityElement(children: .contain)
+    }
+    
+    
+    private var colorPalettesGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            ForEach(StudioPaletteID.allCases) { preset in
+                let preview = self.studioPalette.softPreviewColors(for: preset, isDark: false)
+                let isSelected = (self.studioPalette.selectedID == preset)
+                Button {
+                    self.studioPalette.selectPalette(preset, syncEditorTheme: true)
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(preview.swatch)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        Text(preset.displayName)
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(preview.swatch)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(isSelected ? 0.065 : 0.025))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
     }
     
     

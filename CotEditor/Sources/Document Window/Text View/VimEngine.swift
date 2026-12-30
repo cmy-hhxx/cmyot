@@ -124,9 +124,72 @@ final class VimEngine {
     private static let staleCountExpiration: TimeInterval = 3.0
     private static let maxNumericCount = 99_999
     
+    // Per-edit inline-image token presence cache so plain-text motions skip O(line) substring allocations.
+    private var observedTextStorageID: ObjectIdentifier?
+    private var textStorageEditObserver: (any NSObjectProtocol)?
+    private var textStorageEditGeneration: UInt64 = 1
+    private var cachedInlineImageGeneration: UInt64 = 0
+    private var cachedInlineImageLength: Int = -1
+    private var cachedDocumentHasInlineImageTokens: Bool = false
+    
     init(textView: NSTextView) {
         
         self.textView = textView
+        self.bindTextStorageEditObserverIfNeeded(textView.textStorage)
+    }
+    
+    
+    isolated deinit {
+        if let observer = self.textStorageEditObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+    
+    
+    private func bindTextStorageEditObserverIfNeeded(_ storage: NSTextStorage?) {
+        let nextID = storage.map(ObjectIdentifier.init)
+        guard nextID != self.observedTextStorageID else { return }
+        if let observer = self.textStorageEditObserver {
+            NotificationCenter.default.removeObserver(observer)
+            self.textStorageEditObserver = nil
+        }
+        self.observedTextStorageID = nextID
+        self.textStorageEditGeneration &+= 1
+        guard let storage else { return }
+        self.textStorageEditObserver = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: storage,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.textStorageEditGeneration &+= 1
+            }
+        }
+    }
+    
+    
+    @inline(__always)
+    private func backingNSString(of textView: NSTextView) -> NSString {
+        if let storage = textView.textStorage {
+            return storage.string as NSString
+        }
+        return textView.string as NSString
+    }
+    
+    
+    private func documentMayContainInlineImageTokens(in string: NSString) -> Bool {
+        self.bindTextStorageEditObserverIfNeeded(self.textView?.textStorage)
+        let len = string.length
+        if self.cachedInlineImageGeneration == self.textStorageEditGeneration,
+           self.cachedInlineImageLength == len
+        {
+            return self.cachedDocumentHasInlineImageTokens
+        }
+        let hasTokens = len >= 6 && string.range(of: "⟦🖼", options: .literal).location != NSNotFound
+        self.cachedInlineImageGeneration = self.textStorageEditGeneration
+        self.cachedInlineImageLength = len
+        self.cachedDocumentHasInlineImageTokens = hasTokens
+        return hasTokens
     }
     
     
@@ -429,109 +492,16 @@ final class VimEngine {
                     self.pendingOperator = OperatorKind(rawValue: character)
                 }
                 
-            case "s":
-                if self.guardEditable() {
-                    let range = self.characterRange(count: self.takeCount())
-                    self.delete(range)
-                    self.enter(mode: .insert)
-                }
-            case "S":
-                if self.guardEditable() { self.substituteWholeLine() }
+            case "s", "S", "x", "X", "D", "C", "Y", "p", "P", "u", "U":
+                self.handleNormalEditShortcut(character, textView: textView)
                 
-            case "x":
-                if self.guardEditable() {
-                    let range = self.characterRange(count: self.takeCount())
-                    self.delete(range)
-                }
-                
-            case "X":
-                if self.guardEditable() {
-                    let end = textView.selectedRange().location
-                    let start = max(0, end - self.takeCount())
-                    self.delete(NSRange(location: start, length: end - start))
-                }
-                
-            case "D":
-                if self.guardEditable() {
-                    let range = self.toLineEnd(from: textView.selectedRange().location)
-                    self.delete(range)
-                }
-                
-            case "C":
-                if self.guardEditable() {
-                    let range = self.toLineEnd(from: textView.selectedRange().location)
-                    self.delete(range)
-                    self.enter(mode: .insert)
-                }
-                
-            case "Y":
-                self.applyLinewiseOperator(.yank)
-                
-            case "p":
-                if self.guardEditable() { self.paste(after: true) }
-            case "P":
-                if self.guardEditable() { self.paste(after: false) }
-                
-            case "u", "U":
-                if self.guardEditable() { self.textView?.undoManager?.undo() }
             case "v":
-                let location = min(textView.selectedRange().location, max(0, (textView.string as NSString).length))
-                self.visualAnchor = location
-                self.visualLinewise = false
-                VimState.shared.visualActiveLocation = location
-                VimState.shared.visualOwnerID = ObjectIdentifier(textView)
-                VimState.shared.mode = .visual
-                self.resetPreferredColumn()
-                self.resetPending(keepCount: false)
-                self.updateVisualSelection(to: location, animated: false)
-                self.updateStatus()
+                self.beginVisualSelection(linewise: false, textView: textView)
             case "V":
-                let location = min(textView.selectedRange().location, max(0, (textView.string as NSString).length))
-                let lineRange = self.lineRange(at: location) ?? NSRange(location: location, length: 0)
-                let active = max(lineRange.location, NSMaxRange(lineRange) - 1)
-                self.visualAnchor = lineRange.location
-                self.visualLinewise = true
-                VimState.shared.visualActiveLocation = active
-                VimState.shared.visualOwnerID = ObjectIdentifier(textView)
-                VimState.shared.mode = .visual
-                self.resetPreferredColumn()
-                self.resetPending(keepCount: false)
-                self.updateVisualSelection(to: active, animated: false)
-                self.updateStatus()
+                self.beginVisualSelection(linewise: true, textView: textView)
                 
-            case "i":
-                if self.guardEditable() { self.enter(mode: .insert) }
-            case "a":
-                if self.guardEditable() {
-                    let string = textView.string as NSString
-                    let loc = textView.selectedRange().location
-                    let next: Int
-                    if let token = self.inlineImageToken(containing: loc, in: string) {
-                        next = min(string.length, token.range.upperBound)
-                    } else {
-                        next = (loc < string.length && string.character(at: loc) != 10) ? loc + 1 : loc
-                    }
-                    self.setCursor(next)
-                    self.enter(mode: .insert)
-                }
-            case "I":
-                if self.guardEditable() {
-                    self.move(.firstNonBlank)
-                    self.enter(mode: .insert)
-                }
-            case "A":
-                if self.guardEditable() {
-                    let lineRange = self.lineRange(at: textView.selectedRange().location) ?? NSRange(location: 0, length: 0)
-                    let string = textView.string as NSString
-                    var end = NSMaxRange(lineRange)
-                    if end > lineRange.location, string.character(at: end - 1) == 10 { end -= 1 }
-                    self.setCursor(end)
-                    self.enter(mode: .insert)
-                }
-            case "o":
-                if self.guardEditable() { self.openLine(below: true) }
-            case "O":
-                if self.guardEditable() { self.openLine(below: false) }
+            case "i", "a", "I", "A", "o", "O":
+                self.handleInsertModeEntry(character, textView: textView)
                 
             case ":":
                 self.commandBuffer = ""
@@ -547,6 +517,113 @@ final class VimEngine {
         }
         self.updateStatus()
         return true
+    }
+    
+    
+    private func handleNormalEditShortcut(_ character: Character, textView: NSTextView) {
+        switch character {
+            case "s":
+                if self.guardEditable() {
+                    let range = self.characterRange(count: self.takeCount())
+                    self.delete(range)
+                    self.enter(mode: .insert)
+                }
+            case "S":
+                if self.guardEditable() { self.substituteWholeLine() }
+            case "x":
+                if self.guardEditable() {
+                    let range = self.characterRange(count: self.takeCount())
+                    self.delete(range)
+                }
+            case "X":
+                if self.guardEditable() {
+                    let end = textView.selectedRange().location
+                    let start = max(0, end - self.takeCount())
+                    self.delete(NSRange(location: start, length: end - start))
+                }
+            case "D":
+                if self.guardEditable() {
+                    self.delete(self.toLineEnd(from: textView.selectedRange().location))
+                }
+            case "C":
+                if self.guardEditable() {
+                    self.delete(self.toLineEnd(from: textView.selectedRange().location))
+                    self.enter(mode: .insert)
+                }
+            case "Y":
+                self.applyLinewiseOperator(.yank)
+            case "p":
+                if self.guardEditable() { self.paste(after: true) }
+            case "P":
+                if self.guardEditable() { self.paste(after: false) }
+            case "u", "U":
+                if self.guardEditable() { self.textView?.undoManager?.undo() }
+            default:
+                break
+        }
+    }
+    
+    
+    private func beginVisualSelection(linewise: Bool, textView: NSTextView) {
+        let location = min(textView.selectedRange().location, max(0, (textView.string as NSString).length))
+        if linewise {
+            let lineRange = self.lineRange(at: location) ?? NSRange(location: location, length: 0)
+            let active = max(lineRange.location, NSMaxRange(lineRange) - 1)
+            self.visualAnchor = lineRange.location
+            self.visualLinewise = true
+            VimState.shared.visualActiveLocation = active
+            VimState.shared.visualOwnerID = ObjectIdentifier(textView)
+            VimState.shared.mode = .visual
+            self.resetPreferredColumn()
+            self.resetPending(keepCount: false)
+            self.updateVisualSelection(to: active, animated: false)
+        } else {
+            self.visualAnchor = location
+            self.visualLinewise = false
+            VimState.shared.visualActiveLocation = location
+            VimState.shared.visualOwnerID = ObjectIdentifier(textView)
+            VimState.shared.mode = .visual
+            self.resetPreferredColumn()
+            self.resetPending(keepCount: false)
+            self.updateVisualSelection(to: location, animated: false)
+        }
+        self.updateStatus()
+    }
+    
+    
+    private func handleInsertModeEntry(_ character: Character, textView: NSTextView) {
+        guard self.guardEditable() else { return }
+        switch character {
+            case "i":
+                self.enter(mode: .insert)
+            case "a":
+                let string = textView.string as NSString
+                let loc = textView.selectedRange().location
+                let next: Int
+                if let token = self.inlineImageToken(containing: loc, in: string) {
+                    next = min(string.length, token.range.upperBound)
+                } else {
+                    next = (loc < string.length && string.character(at: loc) != 10) ? loc + 1 : loc
+                }
+                self.setCursor(next)
+                self.enter(mode: .insert)
+            case "I":
+                self.move(.firstNonBlank)
+                self.enter(mode: .insert)
+            case "A":
+                let lineRange = self.lineRange(at: textView.selectedRange().location) ?? NSRange(location: 0, length: 0)
+                let string = textView.string as NSString
+                var end = NSMaxRange(lineRange)
+                if end > lineRange.location, string.character(at: end - 1) == 10 { end -= 1 }
+                self.setCursor(end)
+                self.enter(mode: .insert)
+            case "o":
+                self.openLine(below: true)
+            case "O":
+                self.openLine(below: false)
+            default:
+                break
+        }
     }
     
     
@@ -1037,7 +1114,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         } else {
             count = self.resolveAcceleratedStep(for: motion)
         }
-        let string = textView.string as NSString
+        let string = self.backingNSString(of: textView)
         var location = self.currentCursorLocation()
         var isLargeJump = false
         var snapToDocumentEnd = false
@@ -1045,42 +1122,10 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         switch motion {
             case .left:
                 self.resetPreferredColumn()
-                for _ in 0..<count {
-                    guard location > 0 else { break }
-                    let prevIndex = min(location - 1, max(0, string.length - 1))
-                    if let token = self.inlineImageToken(containing: prevIndex, in: string) {
-                        location = token.range.location
-                    } else {
-                        location = string.rangeOfComposedCharacterSequence(at: prevIndex).location
-                    }
-                }
+                location = self.stepHorizontalLocation(from: location, count: count, rightward: false, in: string)
             case .right:
                 self.resetPreferredColumn()
-                for _ in 0..<count {
-                    guard location < string.length else { break }
-                    if let token = self.inlineImageToken(containing: location, in: string) {
-                        let afterToken = min(string.length, token.range.upperBound)
-                        if afterToken < string.length,
-                           string.character(at: afterToken) != 10,
-                           string.character(at: afterToken) != 13
-                        {
-                            location = afterToken
-                        } else {
-                            break
-                        }
-                    } else {
-                        let seq = string.rangeOfComposedCharacterSequence(at: location)
-                        let nextLoc = min(string.length, NSMaxRange(seq))
-                        if nextLoc < string.length,
-                           let nextToken = self.inlineImageToken(containing: nextLoc, in: string),
-                           nextLoc > nextToken.range.location
-                        {
-                            location = nextToken.range.location
-                        } else {
-                            location = nextLoc
-                        }
-                    }
-                }
+                location = self.stepHorizontalLocation(from: location, count: count, rightward: true, in: string)
             case .down, .lineDown:
                 location = self.interactiveVerticalLocation(from: location, direction: count)
                 if location < string.length {
@@ -1175,6 +1220,50 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         )
         self.count = nil
         self.countUpdatedTimestamp = 0
+    }
+    
+    
+    private func stepHorizontalLocation(from startLocation: Int, count: Int, rightward: Bool, in string: NSString) -> Int {
+        var location = startLocation
+        if !rightward {
+            for _ in 0..<count {
+                guard location > 0 else { break }
+                let prevIndex = min(location - 1, max(0, string.length - 1))
+                if let token = self.inlineImageToken(containing: prevIndex, in: string) {
+                    location = token.range.location
+                } else {
+                    location = string.rangeOfComposedCharacterSequence(at: prevIndex).location
+                }
+            }
+            return location
+        }
+        
+        for _ in 0..<count {
+            guard location < string.length else { break }
+            if let token = self.inlineImageToken(containing: location, in: string) {
+                let afterToken = min(string.length, token.range.upperBound)
+                if afterToken < string.length,
+                   string.character(at: afterToken) != 10,
+                   string.character(at: afterToken) != 13
+                {
+                    location = afterToken
+                } else {
+                    break
+                }
+            } else {
+                let seq = string.rangeOfComposedCharacterSequence(at: location)
+                let nextLoc = min(string.length, NSMaxRange(seq))
+                if nextLoc < string.length,
+                   let nextToken = self.inlineImageToken(containing: nextLoc, in: string),
+                   nextLoc > nextToken.range.location
+                {
+                    location = nextToken.range.location
+                } else {
+                    location = nextLoc
+                }
+            }
+        }
+        return location
     }
     
     
@@ -2699,7 +2788,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func currentCursorLocation() -> Int {
         
         guard let textView else { return 0 }
-        let length = (textView.string as NSString).length
+        let length = self.backingNSString(of: textView).length
         if VimState.shared.mode == .visual {
             guard VimState.shared.visualOwnerID == ObjectIdentifier(textView), self.visualAnchor != nil else {
                 self.endVisual()
@@ -2756,7 +2845,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         isLargeJump: Bool = false,
         snapToDocumentEnd: Bool = false
     ) {
-        let length = (textView.string as NSString).length
+        let length = self.backingNSString(of: textView).length
         let clamped = max(0, min(location, length))
         let targetRange = NSRange(location: clamped, length: 0)
         
@@ -2967,7 +3056,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         guard let textView else { return }
         let oldLocation = textView.selectedRange().location
         let oldRect = (textView as? EditorTextView)?.vimCursorRect(at: oldLocation)
-        let length = (textView.string as NSString).length
+        let length = self.backingNSString(of: textView).length
         let clamped = max(0, min(location, length))
         let targetRange = NSRange(location: clamped, length: 0)
         
@@ -3014,7 +3103,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func lineRange(at location: Int) -> NSRange? {
         
         guard let textView else { return nil }
-        let string = textView.string as NSString
+        let string = self.backingNSString(of: textView)
         guard string.length > 0 else { return NSRange(location: 0, length: 0) }
         return string.lineRange(for: NSRange(location: min(max(0, location), string.length), length: 0))
     }
@@ -3049,16 +3138,23 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     
     private func inlineImageTokens(in range: NSRange, of string: NSString) -> [(range: NSRange, identifier: String)] {
         
-        guard range.length > 0, range.location >= 0, NSMaxRange(range) <= string.length else { return [] }
-        let slice = string.substring(with: range)
-        guard slice.contains("⟦🖼"), slice.contains("⟧") else { return [] }
+        guard self.documentMayContainInlineImageTokens(in: string),
+              range.length >= 6,
+              range.location >= 0,
+              NSMaxRange(range) <= string.length
+        else { return [] }
+        let hit = string.range(of: "⟦🖼", options: .literal, range: range)
+        guard hit.location != NSNotFound else { return [] }
         return PlainTextInlineImageStore.shared.findTokens(in: string, range: range)
     }
     
     
     private func inlineImageToken(containing location: Int, in string: NSString) -> (range: NSRange, identifier: String)? {
         
-        guard location >= 0, location < string.length else { return nil }
+        guard self.documentMayContainInlineImageTokens(in: string),
+              location >= 0,
+              location < string.length
+        else { return nil }
         let lineRange = string.lineRange(for: NSRange(location: location, length: 0))
         return self.inlineImageTokens(in: lineRange, of: string).first {
             NSLocationInRange(location, $0.range)
@@ -3069,6 +3165,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func normalizeLocationForNormalMode(_ location: Int, in string: NSString) -> Int {
         
         guard location >= 0, location < string.length else { return max(0, min(location, string.length)) }
+        guard self.documentMayContainInlineImageTokens(in: string) else { return location }
         if let token = self.inlineImageToken(containing: location, in: string) {
             return token.range.location
         }
@@ -3082,7 +3179,7 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func interactiveVerticalLocation(from location: Int, direction: Int) -> Int {
         
         guard let textView else { return location }
-        let string = textView.string as NSString
+        let string = self.backingNSString(of: textView)
         guard direction != 0, string.length > 0 else { return location }
         
         let currentLine = self.lineRange(at: location) ?? NSRange(location: 0, length: 0)
@@ -3096,7 +3193,9 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         {
             let windowStart = max(0, location - 4096)
             let windowEnd = min(string.length, location + 4096)
-            layoutManager.ensureLayout(forCharacterRange: NSRange(location: windowStart, length: windowEnd - windowStart))
+            if layoutManager.firstUnlaidCharacterIndex() < windowEnd {
+                layoutManager.ensureLayout(forCharacterRange: NSRange(location: windowStart, length: windowEnd - windowStart))
+            }
             
             let totalGlyphs = layoutManager.numberOfGlyphs
             if totalGlyphs > 0 {
@@ -3123,49 +3222,20 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
                     }
                 }
                 
-                let steps = abs(direction)
-                var moved = 0
-                for _ in 0..<steps {
-                    if direction > 0 {
-                        if onExtraLine { break }
-                        let nextGlyph = NSMaxRange(curGlyphRange)
-                        if nextGlyph >= totalGlyphs {
-                            if hasExtraLine {
-                                onExtraLine = true
-                                curLineRect = extraRect
-                                moved += 1
-                            }
-                            break
-                        }
-                        var nextRange = NSRange(location: 0, length: 0)
-                        let nextRect = layoutManager.lineFragmentRect(forGlyphAt: nextGlyph, effectiveRange: &nextRange)
-                        guard nextRange.length > 0, nextRange.location != curGlyphRange.location else { break }
-                        curGlyphRange = nextRange
-                        curLineRect = nextRect
-                        moved += 1
-                    } else {
-                        if onExtraLine {
-                            onExtraLine = false
-                            var prevRange = NSRange(location: 0, length: 0)
-                            curLineRect = layoutManager.lineFragmentRect(forGlyphAt: totalGlyphs - 1, effectiveRange: &prevRange)
-                            curGlyphRange = prevRange
-                            moved += 1
-                        } else {
-                            var prevGlyph = curGlyphRange.location - 1
-                            // Skip any trailing `.null` glyphs (e.g. interior characters of `⟦🖼...⟧` inline image tokens)
-                            while prevGlyph > 0, layoutManager.propertyForGlyph(at: prevGlyph) == .null {
-                                prevGlyph -= 1
-                            }
-                            guard prevGlyph >= 0 else { break }
-                            var prevRange = NSRange(location: 0, length: 0)
-                            let prevRect = layoutManager.lineFragmentRect(forGlyphAt: prevGlyph, effectiveRange: &prevRange)
-                            guard prevRange.length > 0, prevRange.location != curGlyphRange.location else { break }
-                            curGlyphRange = prevRange
-                            curLineRect = prevRect
-                            moved += 1
-                        }
-                    }
-                }
+                let stepped = self.stepVisualLineFragments(
+                    layoutManager: layoutManager,
+                    totalGlyphs: totalGlyphs,
+                    hasExtraLine: hasExtraLine,
+                    extraRect: extraRect,
+                    startGlyphRange: curGlyphRange,
+                    startLineRect: curLineRect,
+                    startOnExtraLine: onExtraLine,
+                    direction: direction
+                )
+                curGlyphRange = stepped.glyphRange
+                curLineRect = stepped.lineRect
+                onExtraLine = stepped.onExtraLine
+                let moved = stepped.moved
                 
                 if moved == 0 {
                     return self.verticalLocation(from: location, direction: direction)
@@ -3240,6 +3310,62 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     }
     
     
+    private func stepVisualLineFragments(
+        layoutManager: NSLayoutManager,
+        totalGlyphs: Int,
+        hasExtraLine: Bool,
+        extraRect: CGRect,
+        startGlyphRange: NSRange,
+        startLineRect: CGRect,
+        startOnExtraLine: Bool,
+        direction: Int
+    ) -> (glyphRange: NSRange, lineRect: CGRect, onExtraLine: Bool, moved: Int) {
+        var curGlyphRange = startGlyphRange
+        var curLineRect = startLineRect
+        var onExtraLine = startOnExtraLine
+        var moved = 0
+        for _ in 0..<abs(direction) {
+            if direction > 0 {
+                if onExtraLine { break }
+                let nextGlyph = NSMaxRange(curGlyphRange)
+                if nextGlyph >= totalGlyphs {
+                    if hasExtraLine {
+                        onExtraLine = true
+                        curLineRect = extraRect
+                        moved += 1
+                    }
+                    break
+                }
+                var nextRange = NSRange(location: 0, length: 0)
+                let nextRect = layoutManager.lineFragmentRect(forGlyphAt: nextGlyph, effectiveRange: &nextRange)
+                guard nextRange.length > 0, nextRange.location != curGlyphRange.location else { break }
+                curGlyphRange = nextRange
+                curLineRect = nextRect
+                moved += 1
+            } else if onExtraLine {
+                onExtraLine = false
+                var prevRange = NSRange(location: 0, length: 0)
+                curLineRect = layoutManager.lineFragmentRect(forGlyphAt: totalGlyphs - 1, effectiveRange: &prevRange)
+                curGlyphRange = prevRange
+                moved += 1
+            } else {
+                var prevGlyph = curGlyphRange.location - 1
+                while prevGlyph > 0, layoutManager.propertyForGlyph(at: prevGlyph) == .null {
+                    prevGlyph -= 1
+                }
+                guard prevGlyph >= 0 else { break }
+                var prevRange = NSRange(location: 0, length: 0)
+                let prevRect = layoutManager.lineFragmentRect(forGlyphAt: prevGlyph, effectiveRange: &prevRange)
+                guard prevRange.length > 0, prevRange.location != curGlyphRange.location else { break }
+                curGlyphRange = prevRange
+                curLineRect = prevRect
+                moved += 1
+            }
+        }
+        return (curGlyphRange, curLineRect, onExtraLine, moved)
+    }
+    
+    
     private func verticalLocation(from location: Int, direction: Int) -> Int {
         
         guard let textView else { return location }
@@ -3287,21 +3413,21 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     private func forwardWord(from location: Int, big: Bool) -> Int {
         
         guard let textView else { return location }
-        return Self.forwardWordLocation(in: textView.string as NSString, from: location, big: big, forOperator: false)
+        return Self.forwardWordLocation(in: self.backingNSString(of: textView), from: location, big: big, forOperator: false)
     }
     
     
     private func backwardWord(from location: Int, big: Bool) -> Int {
         
         guard let textView else { return location }
-        return Self.backwardWordLocation(in: textView.string as NSString, from: location, big: big)
+        return Self.backwardWordLocation(in: self.backingNSString(of: textView), from: location, big: big)
     }
     
     
     private func wordEnd(from location: Int, big: Bool) -> Int {
         
         guard let textView else { return location }
-        return Self.wordEndLocation(in: textView.string as NSString, from: location, big: big)
+        return Self.wordEndLocation(in: self.backingNSString(of: textView), from: location, big: big)
     }
     
     
@@ -3329,18 +3455,36 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
     
     
     private static func isCJKCharacter(at index: Int, in string: NSString) -> Bool {
-        
-        let seq = string.rangeOfComposedCharacterSequence(at: index)
-        let sub = string.substring(with: seq)
-        guard let scalar = sub.unicodeScalars.first else { return false }
-        let v = scalar.value
-        return (0x4E00...0x9FFF).contains(v)
-            || (0x3400...0x4DBF).contains(v)
-            || (0x20000...0x2EBEF).contains(v)
-            || (0xF900...0xFAFF).contains(v)
-            || (0x3040...0x309F).contains(v)
-            || (0x30A0...0x30FF).contains(v)
-            || (0xAC00...0xD7AF).contains(v)
+        let u = string.character(at: index)
+        if u < 0x3040 { return false }
+        if (0x4E00...0x9FFF).contains(u)
+            || (0x3400...0x4DBF).contains(u)
+            || (0xF900...0xFAFF).contains(u)
+            || (0x3040...0x309F).contains(u)
+            || (0x30A0...0x30FF).contains(u)
+            || (0xAC00...0xD7AF).contains(u)
+        {
+            return true
+        }
+        if UTF16.isLeadSurrogate(u), index + 1 < string.length {
+            let low = string.character(at: index + 1)
+            if UTF16.isTrailSurrogate(low) {
+                let scalar = 0x10000 + ((UInt32(u - 0xD800) << 10) | UInt32(low - 0xDC00))
+                return (0x20000...0x2EBEF).contains(scalar)
+            }
+        }
+        return false
+    }
+    
+    
+    @inline(__always)
+    private static func fastComposedSequence(at idx: Int, unit: unichar, upper: Int, in string: NSString) -> NSRange {
+        if unit < 0x0080 {
+            if idx + 1 >= upper || string.character(at: idx + 1) < 0x0300 {
+                return NSRange(location: idx, length: 1)
+            }
+        }
+        return string.rangeOfComposedCharacterSequence(at: idx)
     }
     
     
@@ -3389,8 +3533,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
         }
         
         while idx < upper {
-            let seq = string.rangeOfComposedCharacterSequence(at: idx)
             let ch = string.character(at: idx)
+            let seq = self.fastComposedSequence(at: idx, unit: ch, upper: upper, in: string)
             
             if ch == 10 || ch == 13 || self.isHorizontalWhitespace(ch) {
                 idx = NSMaxRange(seq)
@@ -3401,8 +3545,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
                 let start = idx
                 idx = NSMaxRange(seq)
                 while idx < upper {
-                    let nextSeq = string.rangeOfComposedCharacterSequence(at: idx)
                     let nextCh = string.character(at: idx)
+                    let nextSeq = self.fastComposedSequence(at: idx, unit: nextCh, upper: upper, in: string)
                     guard nextSeq.length == 1, self.isASCIIWordUnit(nextCh) else { break }
                     idx = NSMaxRange(nextSeq)
                 }
@@ -3414,7 +3558,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
                 let runStart = idx
                 idx = NSMaxRange(seq)
                 while idx < upper, self.isCJKCharacter(at: idx, in: string) {
-                    let nextSeq = string.rangeOfComposedCharacterSequence(at: idx)
+                    let nextCh = string.character(at: idx)
+                    let nextSeq = self.fastComposedSequence(at: idx, unit: nextCh, upper: upper, in: string)
                     idx = NSMaxRange(nextSeq)
                 }
                 let runRange = NSRange(location: runStart, length: idx - runStart)
@@ -3446,8 +3591,8 @@ if let prefix = self.pendingPrefix, prefix == ">" || prefix == "<" {
             let start = idx
             idx = NSMaxRange(seq)
             while idx < upper {
-                let nextSeq = string.rangeOfComposedCharacterSequence(at: idx)
                 let nextCh = string.character(at: idx)
+                let nextSeq = self.fastComposedSequence(at: idx, unit: nextCh, upper: upper, in: string)
                 if nextCh == 10 || nextCh == 13
                     || self.isHorizontalWhitespace(nextCh)
                     || self.isASCIIWordUnit(nextCh)

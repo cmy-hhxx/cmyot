@@ -311,6 +311,11 @@ final class CotButlerManager {
     private var isSyncingIdentity = false
     @ObservationIgnored private var activeTurnTask: Task<Void, Never>?
     @ObservationIgnored private var activeTurnGeneration: UInt64 = 0
+    @ObservationIgnored private var activeRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var activeSessionSwitchTask: Task<Void, Never>?
+    @ObservationIgnored private var activeProactiveRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionSwitchGeneration: UInt64 = 0
+    @ObservationIgnored private var proactiveRefreshGeneration: UInt64 = 0
     @ObservationIgnored private var streamPatchListeners: [UUID: @MainActor (BeautifulAgentStreamPatchPayload) -> Void] = [:]
     @ObservationIgnored private var cachedAvatarDataURLKey: String?
     @ObservationIgnored private var cachedAvatarDataURLValue: String?
@@ -357,6 +362,89 @@ final class CotButlerManager {
             NotificationCenter.default.removeObserver(dbObserver)
         }
         self.activeTurnTask?.cancel()
+        self.cancelSessionScopedTasks()
+    }
+    
+    
+    var hasActiveSessionSwitchTask: Bool {
+        self.activeSessionSwitchTask != nil
+    }
+    
+    var hasActiveProactiveRefreshTask: Bool {
+        self.activeProactiveRefreshTask != nil
+    }
+    
+    
+    /// Cancels all in-flight session-switch, retry, and proactive refresh tasks cooperatively.
+    func cancelSessionScopedTasks() {
+        self.activeRetryTask?.cancel()
+        self.activeRetryTask = nil
+        
+        self.sessionSwitchGeneration &+= 1
+        self.activeSessionSwitchTask?.cancel()
+        self.activeSessionSwitchTask = nil
+        
+        self.proactiveRefreshGeneration &+= 1
+        self.activeProactiveRefreshTask?.cancel()
+        self.activeProactiveRefreshTask = nil
+    }
+    
+    
+    /// Schedules a session-scoped async refresh/hydration task tied to `targetSessionID` (defaults to `activeSessionID`),
+    /// cancelling any superseded session-switch task automatically.
+    @discardableResult
+    func replaceSessionSwitchTask(
+        forSessionID targetSessionID: String? = nil,
+        _ operation: @escaping @MainActor (String) async throws -> Void
+    ) -> Task<Void, Never> {
+        let resolvedSessionID = targetSessionID ?? self.activeSessionID
+        self.activeSessionSwitchTask?.cancel()
+        self.sessionSwitchGeneration &+= 1
+        let generation = self.sessionSwitchGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.sessionSwitchGeneration == generation {
+                    self.activeSessionSwitchTask = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                guard let self,
+                      self.sessionSwitchGeneration == generation,
+                      self.activeSessionID == resolvedSessionID
+                else { return }
+                try await operation(resolvedSessionID)
+                try Task.checkCancellation()
+            } catch {}
+        }
+        self.activeSessionSwitchTask = task
+        return task
+    }
+    
+    
+    /// Schedules a cooperatively cancellable proactive briefing/context refresh task, cancelling any superseded refresh.
+    @discardableResult
+    func replaceProactiveRefreshTask(
+        _ operation: @escaping @MainActor () async throws -> Void
+    ) -> Task<Void, Never> {
+        self.activeProactiveRefreshTask?.cancel()
+        self.proactiveRefreshGeneration &+= 1
+        let generation = self.proactiveRefreshGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.proactiveRefreshGeneration == generation {
+                    self.activeProactiveRefreshTask = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                guard self != nil else { return }
+                try await operation()
+                try Task.checkCancellation()
+            } catch {}
+        }
+        self.activeProactiveRefreshTask = task
+        return task
     }
     
     
@@ -691,6 +779,7 @@ final class CotButlerManager {
     
     func startNewSession(workspaceID: String? = nil, workspacePath: String? = nil) {
         self.lastErrorMessage = nil
+        self.cancelSessionScopedTasks()
         let hadStreaming = self.isStreaming
         if hadStreaming {
             self.cancelAndResetStreaming(savePartial: true, resetRPC: true)
@@ -939,6 +1028,12 @@ final class CotButlerManager {
             workspacePath: botWorkspace.folderPath
         )
         let didChange = (self.activeSessionID != session.id)
+        if didChange {
+            self.cancelSessionScopedTasks()
+            if self.isStreaming {
+                self.cancelAndResetStreaming(savePartial: true, resetRPC: true)
+            }
+        }
         self.lastErrorMessage = nil
         self.database.markSessionRead(id: session.id)
         self.activeSessionID = session.id
@@ -962,6 +1057,7 @@ final class CotButlerManager {
     @discardableResult
     func startNewSession(forBotID rawBotID: String) -> ButlerSessionRecord {
         self.lastErrorMessage = nil
+        self.cancelSessionScopedTasks()
         if self.isStreaming {
             self.cancelAndResetStreaming(savePartial: true, resetRPC: true)
         }
@@ -1009,6 +1105,12 @@ final class CotButlerManager {
     func selectSession(_ sessionID: String) {
         guard self.sessions.contains(where: { $0.id == sessionID }) else { return }
         let didChange = (self.activeSessionID != sessionID)
+        if didChange {
+            self.cancelSessionScopedTasks()
+            if self.isStreaming {
+                self.cancelAndResetStreaming(savePartial: true, resetRPC: true)
+            }
+        }
         self.lastErrorMessage = nil
         self.database.markSessionRead(id: sessionID)
         self.activeSessionID = sessionID
@@ -1016,6 +1118,9 @@ final class CotButlerManager {
         self.sessions = self.database.fetchButlerSessions()
         if didChange || self.messages.isEmpty {
             self.messages = self.database.fetchButlerMessages(sessionID: sessionID)
+        }
+        if didChange, self.database === CotLocalDatabase.shared {
+            PiKernelManager.shared.resetRPCSession(channel: .butler, forceAbort: false)
         }
     }
     
@@ -1182,6 +1287,8 @@ final class CotButlerManager {
     // MARK: - Conversation & Takeover Execution (Warm Pi RPC + Native Fallback)
     
     func abortStreaming() {
+        self.activeRetryTask?.cancel()
+        self.activeRetryTask = nil
         guard self.isStreaming else { return }
         self.cancelAndResetStreaming(savePartial: true, resetRPC: false)
     }
@@ -1191,7 +1298,11 @@ final class CotButlerManager {
         guard !self.isStreaming else { return }
         guard let lastUser = self.messages.last(where: { $0.role == "user" }) else { return }
         let meta = Self.decodeMetadata(from: lastUser.actionsJSON)
-        Task {
+        let targetSession = self.activeSessionID
+        self.activeRetryTask?.cancel()
+        self.activeRetryTask = Task { @MainActor [weak self] in
+            defer { self?.activeRetryTask = nil }
+            guard let self, !Task.isCancelled, self.activeSessionID == targetSession else { return }
             await self.sendMessage(
                 lastUser.content,
                 quote: meta.quoteContext,
@@ -1672,12 +1783,15 @@ final class CotButlerManager {
                     limit: 1
                 ).first
                 if sticker == nil, OnlineStickerSearchService.isAutoExpansionEnabled {
+                    try Task.checkCancellation()
                     sticker = await OnlineStickerSearchService.searchAndAutoExpand(
                         query: sq,
                         preferredCategory: bot.preferredStickerCategories.first ?? "reaction"
                     )
                 }
             }
+            try Task.checkCancellation()
+            guard self.activeTurnGeneration == generation else { return }
             if let sticker { CotStickerLibraryStore.shared.recordUse(id: sticker.id) }
             AIBotStore.shared.updateEmotion(for: bot.id, userPrompt: userText, botReply: parsed.text, explicitMood: parsed.mood)
             let meta = ButlerMessageMetadata(
@@ -1692,8 +1806,20 @@ final class CotButlerManager {
                 ? AppLanguage.text("在的，收到。", en: "Got it.")
                 : parsed.text
             self.appendAssistantMessage(replyBody, metadata: meta, sessionID: sessionID)
-        } catch {
+        } catch is CancellationError {
             guard self.activeTurnGeneration == generation else { return }
+            let partial = Self.stripActionEnvelope(self.streamingDraft)
+            if !partial.isEmpty {
+                let meta = ButlerMessageMetadata(
+                    steps: self.streamingSteps,
+                    delegatedBotID: bot.id,
+                    delegatedBotName: bot.name,
+                    delegatedModel: resolvedConfig.wireConfiguration.model
+                )
+                self.appendAssistantMessage(partial, metadata: meta, sessionID: sessionID)
+            }
+        } catch {
+            guard self.activeTurnGeneration == generation, !Task.isCancelled else { return }
             let meta = ButlerMessageMetadata(errorMessage: error.localizedDescription, delegatedBotID: bot.id, delegatedBotName: bot.name)
             self.appendAssistantMessage(error.localizedDescription, metadata: meta, sessionID: sessionID)
         }

@@ -211,6 +211,12 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     private var windowOpacityObserver: NSKeyValueObservation?
     private var keyStateObservers: [any NSObjectProtocol] = []
     private var scrollClipObserver: (any NSObjectProtocol)?
+    private var inlineImageTextStorageObserver: (any NSObjectProtocol)?
+    private var inlineImageObservedStorageID: ObjectIdentifier?
+    private var inlineImageEditGeneration: UInt64 = 1
+    private var inlineImageCachedGeneration: UInt64 = 0
+    private var inlineImageCachedLength: Int = -1
+    private var inlineImageCachedHasTokens = false
     private var inlineImageCardEntries: [InlineImageCardEntry] = []
     private var selectedInlineImageIdentifier: String?
     private var liveInlineImageHUDText: String?
@@ -381,6 +387,10 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         if let scrollClipObserver = self.scrollClipObserver {
             NotificationCenter.default.removeObserver(scrollClipObserver)
             self.scrollClipObserver = nil
+        }
+        if let inlineObserver = self.inlineImageTextStorageObserver {
+            NotificationCenter.default.removeObserver(inlineObserver)
+            self.inlineImageTextStorageObserver = nil
         }
         self.keyStateObservers.forEach(NotificationCenter.default.removeObserver)
         self.keyStateObservers.removeAll()
@@ -1144,6 +1154,42 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
     }
     
     
+    private func documentContainsInlineImageTokens(in nsString: NSString) -> Bool {
+        let storage = self.textStorage
+        let nextID = storage.map(ObjectIdentifier.init)
+        if nextID != self.inlineImageObservedStorageID {
+            if let existing = self.inlineImageTextStorageObserver {
+                NotificationCenter.default.removeObserver(existing)
+                self.inlineImageTextStorageObserver = nil
+            }
+            self.inlineImageObservedStorageID = nextID
+            self.inlineImageEditGeneration &+= 1
+            if let storage {
+                self.inlineImageTextStorageObserver = NotificationCenter.default.addObserver(
+                    forName: NSTextStorage.didProcessEditingNotification,
+                    object: storage,
+                    queue: nil
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.inlineImageEditGeneration &+= 1
+                    }
+                }
+            }
+        }
+        let len = nsString.length
+        if self.inlineImageCachedGeneration == self.inlineImageEditGeneration,
+           self.inlineImageCachedLength == len
+        {
+            return self.inlineImageCachedHasTokens
+        }
+        let hasTokens = len >= 6 && nsString.range(of: "⟦🖼", options: .literal).location != NSNotFound
+        self.inlineImageCachedGeneration = self.inlineImageEditGeneration
+        self.inlineImageCachedLength = len
+        self.inlineImageCachedHasTokens = hasTokens
+        return hasTokens
+    }
+    
+    
     /// Computes an adaptive caret rect aligned with an inline image card when the insertion point sits directly before/after it.
     private func inlineImageCaretFrame(for location: Int) -> NSRect? {
         
@@ -1154,7 +1200,7 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         else { return nil }
         
         let nsString = self.backingNSString
-        guard nsString.length > 0 else { return nil }
+        guard nsString.length >= 6, self.documentContainsInlineImageTokens(in: nsString) else { return nil }
         
         let clampedLoc = min(max(0, location), nsString.length)
         if clampedLoc == nsString.length, nsString.character(at: clampedLoc - 1) == 0x0A {
@@ -1981,78 +2027,24 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             NotesTextColorPaletteController.shared.dismiss(animated: true)
         }
         if selectedRanges != previousSelectedRanges, previousHadSelection || !hasEmptySelection {
-            if self.usesElasticVimVisualOverlay {
-                // GPU CAShapeLayer renders the Visual selection; only clear the prior single-line
-                // highlight when first entering Visual mode (zero full-viewport CPU redraws on j/k!).
-                if !previousHadSelection {
-                    for rect in previousLineRects {
-                        let band = NSRect(x: self.visibleRect.minX,
-                                          y: rect.minY - 6,
-                                          width: self.visibleRect.width,
-                                          height: rect.height + 12)
-                        self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                    }
-                }
-            } else {
-                for rect in previousLineRects {
-                    let band = NSRect(x: self.visibleRect.minX,
-                                      y: rect.minY - 6,
-                                      width: self.visibleRect.width,
-                                      height: rect.height + 12)
-                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                }
-                if let previousSelectionRect {
-                    let band = NSRect(x: self.visibleRect.minX,
-                                      y: previousSelectionRect.minY - 6,
-                                      width: self.visibleRect.width,
-                                      height: previousSelectionRect.height + 12)
-                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                }
-                if !self.selectedRange.isEmpty, let currentSelectionRect = self.boundingRect(for: self.selectedRange) {
-                    let band = NSRect(x: self.visibleRect.minX,
-                                      y: currentSelectionRect.minY - 6,
-                                      width: self.visibleRect.width,
-                                      height: currentSelectionRect.height + 12)
-                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
-                }
-            }
+            self.invalidateSelectionDisplayBands(
+                previousHadSelection: previousHadSelection,
+                previousLineRects: previousLineRects,
+                previousSelectionRect: previousSelectionRect
+            )
         }
         
         if !self.isUpdatingGhostSuggestion, selectedRanges != previousSelectedRanges {
             self.clearGhostSuggestion(animated: false)
         }
         
-        // invalidate current instance highlights
-        if self.highlightsSelectionInstance {
-            self.instanceHighlightTask?.cancel()
-        }
-        // When the user clears or resizes a selection, force a repaint if rounded highlights were
-        // present: TextKit can leave a 1px colored hairline where a rounded instance highlight sat.
-        let hadRoundedHighlights = self.layoutManager?.hasTemporaryAttribute(.roundedBackgroundColor) == true
-        if self.highlightsSelectionInstance || (previousHadSelection && hasEmptySelection) {
-            self.clearSelectionInstanceHighlight(
-                redraw: previousHadSelection && (hasEmptySelection || (hadRoundedHighlights && selectedRanges != previousSelectedRanges))
-            )
-        }
-        
-        let isRapidVimCursorSweep = self.isPerformingVimCursorMove && self.vimEngine.isContinuousMovement
-        if !stillSelectingFlag, !self.isShowingCompletion, !isRapidVimCursorSweep {
-            // highlight matching symbol
-            if self.highlightsBraces {
-                self.highlightMatchingSymbol(candidates: SymbolPair.braces)
-            }
-            
-            // update instance highlights (skip while actively sweeping a Vim visual selection)
-            let isVimVisual = UserDefaults.standard[.vimMode] && VimState.shared.mode == .visual
-            if self.highlightsSelectionInstance, !isVimVisual {
-                let delay: Duration = .seconds(self.selectionInstanceHighlightDelay)
-                self.instanceHighlightTask?.cancel()
-                self.instanceHighlightTask = Task { [weak self] in
-                    try await Task.sleep(for: delay, tolerance: delay * 0.2)  // debounce
-                    try await self?.highlightInstances()
-                }
-            }
-        }
+        self.refreshSelectionInstanceAndBraceHighlights(
+            stillSelectingFlag: stillSelectingFlag,
+            previousHadSelection: previousHadSelection,
+            hasEmptySelection: hasEmptySelection,
+            selectedRanges: selectedRanges,
+            previousSelectedRanges: previousSelectedRanges
+        )
         
         if (self.layoutManager as? LayoutManager)?.rendersPlainTextInlineImages == true,
            !stillSelectingFlag,
@@ -2082,6 +2074,71 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         DispatchQueue.main.async { [weak self] in
             guard self?.rangesForUserTextChange ?? self?.selectedRanges != currentRanges else { return }
             NotificationCenter.default.post(name: DidLiveChangeSelectionMessage.name, object: self)
+        }
+    }
+    
+    
+    private func invalidateSelectionDisplayBands(
+        previousHadSelection: Bool,
+        previousLineRects: [NSRect],
+        previousSelectionRect: NSRect?
+    ) {
+        if self.usesElasticVimVisualOverlay {
+            if !previousHadSelection {
+                for rect in previousLineRects {
+                    let band = NSRect(x: self.visibleRect.minX, y: rect.minY - 6, width: self.visibleRect.width, height: rect.height + 12)
+                    self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+                }
+            }
+            return
+        }
+        
+        for rect in previousLineRects {
+            let band = NSRect(x: self.visibleRect.minX, y: rect.minY - 6, width: self.visibleRect.width, height: rect.height + 12)
+            self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+        }
+        if let previousSelectionRect {
+            let band = NSRect(x: self.visibleRect.minX, y: previousSelectionRect.minY - 6, width: self.visibleRect.width, height: previousSelectionRect.height + 12)
+            self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+        }
+        if !self.selectedRange.isEmpty, let currentSelectionRect = self.boundingRect(for: self.selectedRange) {
+            let band = NSRect(x: self.visibleRect.minX, y: currentSelectionRect.minY - 6, width: self.visibleRect.width, height: currentSelectionRect.height + 12)
+            self.setNeedsDisplay(band, avoidAdditionalLayout: true)
+        }
+    }
+    
+    
+    private func refreshSelectionInstanceAndBraceHighlights(
+        stillSelectingFlag: Bool,
+        previousHadSelection: Bool,
+        hasEmptySelection: Bool,
+        selectedRanges: [NSRange],
+        previousSelectedRanges: [NSRange]
+    ) {
+        if self.highlightsSelectionInstance {
+            self.instanceHighlightTask?.cancel()
+        }
+        let hadRoundedHighlights = self.layoutManager?.hasTemporaryAttribute(.roundedBackgroundColor) == true
+        if self.highlightsSelectionInstance || (previousHadSelection && hasEmptySelection) {
+            self.clearSelectionInstanceHighlight(
+                redraw: previousHadSelection && (hasEmptySelection || (hadRoundedHighlights && selectedRanges != previousSelectedRanges))
+            )
+        }
+        
+        let isRapidVimCursorSweep = self.isPerformingVimCursorMove && self.vimEngine.isContinuousMovement
+        guard !stillSelectingFlag, !self.isShowingCompletion, !isRapidVimCursorSweep else { return }
+        
+        if self.highlightsBraces {
+            self.highlightMatchingSymbol(candidates: SymbolPair.braces)
+        }
+        let isVimVisual = UserDefaults.standard[.vimMode] && VimState.shared.mode == .visual
+        if self.highlightsSelectionInstance, !isVimVisual {
+            let delay: Duration = .seconds(self.selectionInstanceHighlightDelay)
+            self.instanceHighlightTask?.cancel()
+            self.instanceHighlightTask = Task { [weak self] in
+                try await Task.sleep(for: delay, tolerance: delay * 0.2)
+                try await self?.highlightInstances()
+            }
         }
     }
     
@@ -3074,6 +3131,9 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         
         self.inlineImageCardEntries.removeAll()
         
+        let nsString = self.backingNSString
+        guard nsString.length >= 6, self.documentContainsInlineImageTokens(in: nsString) else { return }
+        
         // Scan `visibleRect` (falling back to `dirtyRect`) so partial repaints (caret blink / line highlight)
         // never wipe `inlineImageCardEntries` and break hit-testing for visible images.
         let scanRect = self.visibleRect.isEmpty ? dirtyRect : self.visibleRect.union(dirtyRect)
@@ -3081,9 +3141,6 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             let layoutManager = self.layoutManager as? LayoutManager,
             let rawVisibleCharRange = self.range(for: scanRect, withoutAdditionalLayout: true)
         else { return }
-        
-        let nsString = self.backingNSString
-        guard nsString.length > 0 else { return }
         
         let visibleCharRange = NSIntersectionRange(rawVisibleCharRange, NSRange(location: 0, length: nsString.length))
         guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
@@ -3165,59 +3222,81 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
             let repaintBounds = (isSelected || isHoveredImage) ? cardRect.insetBy(dx: -48, dy: -52) : cardRect
             guard repaintBounds.intersects(dirtyRect) else { continue }
             
-            NSGraphicsContext.saveGraphicsState()
-            let interpolation: NSImageInterpolation = self.isLiveManipulatingInlineImage ? .medium : .high
-            NSGraphicsContext.current?.imageInterpolation = interpolation
-            
-            let xform = NSAffineTransform()
-            xform.translateX(by: center.x, yBy: center.y)
-            xform.rotate(byDegrees: tx.rotationDegrees)
-            xform.concat()
-            
-            let cardPath = NSBezierPath(roundedRect: unrotatedCardRect, xRadius: isSelected ? 2 : 6, yRadius: isSelected ? 2 : 6)
-            fillColor.setFill()
-            cardPath.fill()
-            if !isSelected {
-                let frameStroke = isHoveredImage
-                    ? NSColor.labelColor.withAlphaComponent(0.32)
-                    : borderColor
-                frameStroke.setStroke()
-                cardPath.lineWidth = isHoveredImage ? 1.25 : 0.75
-                cardPath.stroke()
-            }
-            
-            let drawRect = unrotatedCardRect.insetBy(dx: 4, dy: 4)
-            let clipPath = NSBezierPath(roundedRect: drawRect, xRadius: isSelected ? 1 : 4, yRadius: isSelected ? 1 : 4)
-            clipPath.addClip()
-            let exactThumb = PlainTextInlineImageStore.shared.displayImage(
-                for: token.identifier,
-                documentURL: docURL,
-                maxPixel: max(drawRect.width, drawRect.height) * backingScale
+            self.drawInlineImageCardBitmap(
+                entry: entry,
+                unrotatedCardRect: unrotatedCardRect,
+                docURL: docURL,
+                fillColor: fillColor,
+                borderColor: borderColor,
+                backingScale: backingScale,
+                isSelected: isSelected,
+                isHoveredImage: isHoveredImage
             )
-            if let cgThumb = exactThumb, let cgCtx = NSGraphicsContext.current?.cgContext {
-                cgCtx.saveGState()
-                cgCtx.interpolationQuality = self.isLiveManipulatingInlineImage ? .medium : .high
-                cgCtx.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
-                cgCtx.scaleBy(x: 1, y: -1)
-                cgCtx.draw(cgThumb, in: drawRect)
-                cgCtx.restoreGState()
-            } else if let image = PlainTextInlineImageStore.shared.image(for: token.identifier, documentURL: docURL) {
-                image.draw(
-                    in: drawRect,
-                    from: .zero,
-                    operation: .sourceOver,
-                    fraction: 1.0,
-                    respectFlipped: true,
-                    hints: nil
-                )
-            }
-            NSGraphicsContext.restoreGraphicsState()
             
             if isSelected {
                 self.drawSelectionHandles(for: entry, accentColor: accentColor, haloColor: fillColor)
             } else if isHoveredImage {
                 self.drawHoverAffordance(for: entry, haloColor: fillColor)
             }
+        }
+    }
+    
+    
+    private func drawInlineImageCardBitmap(
+        entry: InlineImageCardEntry,
+        unrotatedCardRect: NSRect,
+        docURL: URL?,
+        fillColor: NSColor,
+        borderColor: NSColor,
+        backingScale: CGFloat,
+        isSelected: Bool,
+        isHoveredImage: Bool
+    ) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.imageInterpolation = self.isLiveManipulatingInlineImage ? .medium : .high
+        
+        let xform = NSAffineTransform()
+        xform.translateX(by: entry.center.x, yBy: entry.center.y)
+        xform.rotate(byDegrees: entry.rotationDegrees)
+        xform.concat()
+        
+        let cardPath = NSBezierPath(roundedRect: unrotatedCardRect, xRadius: isSelected ? 2 : 6, yRadius: isSelected ? 2 : 6)
+        fillColor.setFill()
+        cardPath.fill()
+        if !isSelected {
+            let frameStroke = isHoveredImage
+                ? NSColor.labelColor.withAlphaComponent(0.32)
+                : borderColor
+            frameStroke.setStroke()
+            cardPath.lineWidth = isHoveredImage ? 1.25 : 0.75
+            cardPath.stroke()
+        }
+        
+        let drawRect = unrotatedCardRect.insetBy(dx: 4, dy: 4)
+        let clipPath = NSBezierPath(roundedRect: drawRect, xRadius: isSelected ? 1 : 4, yRadius: isSelected ? 1 : 4)
+        clipPath.addClip()
+        let exactThumb = PlainTextInlineImageStore.shared.displayImage(
+            for: entry.identifier,
+            documentURL: docURL,
+            maxPixel: max(drawRect.width, drawRect.height) * backingScale
+        )
+        if let cgThumb = exactThumb, let cgCtx = NSGraphicsContext.current?.cgContext {
+            cgCtx.saveGState()
+            cgCtx.interpolationQuality = self.isLiveManipulatingInlineImage ? .medium : .high
+            cgCtx.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
+            cgCtx.scaleBy(x: 1, y: -1)
+            cgCtx.draw(cgThumb, in: drawRect)
+            cgCtx.restoreGState()
+        } else if let image = PlainTextInlineImageStore.shared.image(for: entry.identifier, documentURL: docURL) {
+            image.draw(
+                in: drawRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
         }
     }
     
@@ -4170,93 +4249,13 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         
         // 2. Live Stepless Zoom Rail & Geometry (editable documents only)
         if editable {
-            let containerW = self.effectiveInlineImageContainerWidth
-            let maxImgW = PlainTextInlineImageStore.effectiveMaxImageWidth(containerWidth: containerW, glyphX: 0)
-            let naturalSize = PlainTextInlineImageStore.shared.naturalSize(for: identifier, documentURL: docURL)
-                ?? self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize
-                ?? NSSize(width: 320, height: 200)
-            let scaleBounds = InlineImageZoomMath.scaleBounds(
-                naturalSize: naturalSize,
-                containerWidth: containerW,
-                maxImageWidth: maxImgW
+            self.appendEditableInlineImageTransformItems(
+                to: menu,
+                identifier: identifier,
+                tokenRange: tokenRange,
+                docURL: docURL,
+                payload: payload
             )
-            let currentDrawW = self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize.width
-                ?? PlainTextInlineImageStore.shared.displayGeometry(
-                    for: identifier,
-                    documentURL: docURL,
-                    containerWidth: containerW,
-                    maxImageWidth: maxImgW
-                )?.drawSize.width
-                ?? naturalSize.width
-            let effectiveScale = InlineImageZoomMath.effectiveScale(
-                drawWidth: currentDrawW,
-                naturalSize: naturalSize,
-                maxImageWidth: maxImgW
-            )
-            
-            menu.addItem(.separator())
-            let zoomItem = NSMenuItem(title: AppLanguage.text("无极缩放", en: "Stepless Zoom"), action: nil, keyEquivalent: "")
-            zoomItem.view = ContextMenuInlineImageZoomView(
-                initialScale: effectiveScale,
-                scaleBounds: scaleBounds,
-                isIdentity: currentTx.isIdentity,
-                onScaleChange: { [weak self] targetScale, isLive in
-                    guard let self else { return currentTx }
-                    return self.applyInlineImageSteplessScale(
-                        targetScale,
-                        for: identifier,
-                        tokenRange: tokenRange,
-                        isLiveManipulation: isLive
-                    )
-                },
-                onReset: { [weak self] in
-                    guard let self else { return }
-                    PlainTextInlineImageStore.shared.resetTransform(for: identifier, documentURL: self.currentInlineImageDocURL)
-                    self.applyInlineImageLayoutUpdate(in: tokenRange)
-                }
-            )
-            menu.addItem(zoomItem)
-            
-            menu.addItem(.separator())
-            menu.addItem(item(
-                AppLanguage.text("调整大小、位置与角度…", en: "Adjust Size, Position & Angle…"),
-                systemImage: "slider.horizontal.3",
-                action: #selector(inlineImageContextOpenTransformPanel(_:))
-            ))
-            menu.addItem(item(
-                AppLanguage.text("向左旋转 90°", en: "Rotate Left 90°"),
-                systemImage: "rotate.left",
-                action: #selector(inlineImageContextRotateByTag(_:)),
-                tag: -90
-            ))
-            menu.addItem(item(
-                AppLanguage.text("向右旋转 90°", en: "Rotate Right 90°"),
-                systemImage: "rotate.right",
-                action: #selector(inlineImageContextRotateByTag(_:)),
-                tag: 90
-            ))
-            
-            let alignMenu = NSMenu()
-            alignMenu.autoenablesItems = false
-            alignMenu.addItem(item(AppLanguage.text("靠左对齐", en: "Align Left"), systemImage: "align.horizontal.left", action: #selector(inlineImageContextAlignByTag(_:)), tag: 0))
-            alignMenu.addItem(item(AppLanguage.text("水平居中", en: "Align Center"), systemImage: "align.horizontal.center", action: #selector(inlineImageContextAlignByTag(_:)), tag: 1))
-            alignMenu.addItem(item(AppLanguage.text("靠右对齐", en: "Align Right"), systemImage: "align.horizontal.right", action: #selector(inlineImageContextAlignByTag(_:)), tag: 2))
-            let alignParent = NSMenuItem(
-                title: AppLanguage.text("水平对齐", en: "Align Position"),
-                action: nil,
-                keyEquivalent: ""
-            )
-            alignParent.image = Self.contextMenuSymbol("align.horizontal.center")
-            alignParent.submenu = alignMenu
-            menu.addItem(alignParent)
-            
-            if !currentTx.isIdentity {
-                menu.addItem(item(
-                    AppLanguage.text("恢复原始大小与角度", en: "Reset Transform"),
-                    systemImage: "arrow.counterclockwise",
-                    action: #selector(inlineImageContextResetTransform(_:))
-                ))
-            }
         }
         
         // 3. File & Destructive Delete (isolated at bottom per macOS HIG)
@@ -4280,6 +4279,112 @@ final class EditorTextView: NSTextView, CurrentLineHighlighting, MultiCursorEdit
         }
         
         return menu
+    }
+    
+    
+    private func appendEditableInlineImageTransformItems(
+        to menu: NSMenu,
+        identifier: String,
+        tokenRange: NSRange,
+        docURL: URL?,
+        payload: InlineImageMenuPayload
+    ) {
+        func makeItem(_ title: String, systemImage: String? = nil, action: Selector, tag: Int = 0) -> NSMenuItem {
+            let m = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            m.target = self
+            m.tag = tag
+            m.isEnabled = true
+            m.representedObject = payload
+            if let systemImage {
+                m.image = Self.contextMenuSymbol(systemImage)
+            }
+            return m
+        }
+        
+        let currentTx = PlainTextInlineImageStore.shared.transform(for: identifier, documentURL: docURL)
+        let containerW = self.effectiveInlineImageContainerWidth
+        let maxImgW = PlainTextInlineImageStore.effectiveMaxImageWidth(containerWidth: containerW, glyphX: 0)
+        let naturalSize = PlainTextInlineImageStore.shared.naturalSize(for: identifier, documentURL: docURL)
+            ?? self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize
+            ?? NSSize(width: 320, height: 200)
+        let scaleBounds = InlineImageZoomMath.scaleBounds(
+            naturalSize: naturalSize,
+            containerWidth: containerW,
+            maxImageWidth: maxImgW
+        )
+        let currentDrawW = self.inlineImageCardEntries.first(where: { $0.identifier == identifier })?.drawSize.width
+            ?? PlainTextInlineImageStore.shared.displayGeometry(
+                for: identifier,
+                documentURL: docURL,
+                containerWidth: containerW,
+                maxImageWidth: maxImgW
+            )?.drawSize.width
+            ?? naturalSize.width
+        let effectiveScale = InlineImageZoomMath.effectiveScale(
+            drawWidth: currentDrawW,
+            naturalSize: naturalSize,
+            maxImageWidth: maxImgW
+        )
+        
+        menu.addItem(.separator())
+        let zoomItem = NSMenuItem(title: AppLanguage.text("无极缩放", en: "Stepless Zoom"), action: nil, keyEquivalent: "")
+        zoomItem.view = ContextMenuInlineImageZoomView(
+            initialScale: effectiveScale,
+            scaleBounds: scaleBounds,
+            isIdentity: currentTx.isIdentity,
+            onScaleChange: { [weak self] targetScale, isLive in
+                guard let self else { return currentTx }
+                return self.applyInlineImageSteplessScale(
+                    targetScale,
+                    for: identifier,
+                    tokenRange: tokenRange,
+                    isLiveManipulation: isLive
+                )
+            },
+            onReset: { [weak self] in
+                guard let self else { return }
+                PlainTextInlineImageStore.shared.resetTransform(for: identifier, documentURL: self.currentInlineImageDocURL)
+                self.applyInlineImageLayoutUpdate(in: tokenRange)
+            }
+        )
+        menu.addItem(zoomItem)
+        
+        menu.addItem(.separator())
+        menu.addItem(makeItem(
+            AppLanguage.text("调整大小、位置与角度…", en: "Adjust Size, Position & Angle…"),
+            systemImage: "slider.horizontal.3",
+            action: #selector(inlineImageContextOpenTransformPanel(_:))
+        ))
+        menu.addItem(makeItem(
+            AppLanguage.text("向左旋转 90°", en: "Rotate Left 90°"),
+            systemImage: "rotate.left",
+            action: #selector(inlineImageContextRotateByTag(_:)),
+            tag: -90
+        ))
+        menu.addItem(makeItem(
+            AppLanguage.text("向右旋转 90°", en: "Rotate Right 90°"),
+            systemImage: "rotate.right",
+            action: #selector(inlineImageContextRotateByTag(_:)),
+            tag: 90
+        ))
+        
+        let alignMenu = NSMenu()
+        alignMenu.autoenablesItems = false
+        alignMenu.addItem(makeItem(AppLanguage.text("靠左对齐", en: "Align Left"), systemImage: "align.horizontal.left", action: #selector(inlineImageContextAlignByTag(_:)), tag: 0))
+        alignMenu.addItem(makeItem(AppLanguage.text("水平居中", en: "Align Center"), systemImage: "align.horizontal.center", action: #selector(inlineImageContextAlignByTag(_:)), tag: 1))
+        alignMenu.addItem(makeItem(AppLanguage.text("靠右对齐", en: "Align Right"), systemImage: "align.horizontal.right", action: #selector(inlineImageContextAlignByTag(_:)), tag: 2))
+        let alignParent = NSMenuItem(title: AppLanguage.text("水平对齐", en: "Align Position"), action: nil, keyEquivalent: "")
+        alignParent.image = Self.contextMenuSymbol("align.horizontal.center")
+        alignParent.submenu = alignMenu
+        menu.addItem(alignParent)
+        
+        if !currentTx.isIdentity {
+            menu.addItem(makeItem(
+                AppLanguage.text("恢复原始大小与角度", en: "Reset Transform"),
+                systemImage: "arrow.counterclockwise",
+                action: #selector(inlineImageContextResetTransform(_:))
+            ))
+        }
     }
     
     
@@ -5929,8 +6034,10 @@ extension EditorTextView {
         let wordCompletionSet = CharacterSet(firstSyntaxLetters).union(.alphanumerics).union(.init(["_"]))
         
         // expand range until hitting a character that isn't in the word completion candidates
-        let searchRange = NSRange(location: 0, length: range.upperBound)
-        let invalidRange = (self.string as NSString).rangeOfCharacter(from: wordCompletionSet.inverted, options: .backwards, range: searchRange)
+        let nsString = self.backingNSString
+        guard nsString.length > 0 else { return range }
+        let searchRange = NSRange(location: 0, length: min(range.upperBound, nsString.length))
+        let invalidRange = nsString.rangeOfCharacter(from: wordCompletionSet.inverted, options: .backwards, range: searchRange)
         
         guard !invalidRange.isNotFound else { return range }
         
@@ -5945,7 +6052,7 @@ extension EditorTextView {
             !self.completionWordTypes.isEmpty
         else { return nil }
         
-        let string = self.string as NSString
+        let string = self.backingNSString
         let partialWord = string.substring(with: charRange)
         
         var candidateWords: [String] = []
@@ -5991,58 +6098,112 @@ extension EditorTextView {
     }()
     
     
-    /// Zero-regex document word completion scanner that avoids compiling an `NSRegularExpression` on every keystroke.
+    @inline(__always)
+    private nonisolated static func isCompletionWordUnit(_ unit: UniChar) -> Bool {
+        if unit < 0x0080 {
+            let lower = unit | 0x20
+            return (lower >= 97 && lower <= 122) || (unit >= 48 && unit <= 57) || unit == 95
+        }
+        guard let scalar = UnicodeScalar(unit) else { return false }
+        return Self.completionWordCharSet.contains(scalar)
+    }
+    
+    
+    /// SIMD `CFStringFindWithOptions` + inline-buffer tail-hash deduplication scanner:
+    /// jumps between prefix hits in `-O3` CoreFoundation C and allocates `String` only for unique identifiers.
     nonisolated static func documentCompletionWords(
         in text: NSString,
         matchingPrefix prefix: String,
         maxMatches: Int = 256
     ) -> [String] {
         let totalLength = text.length
-        let prefixLength = (prefix as NSString).length
-        guard totalLength > prefixLength, prefixLength > 0 else { return [] }
+        let cfText = text as CFString
+        let cfPrefix = prefix as CFString
+        let prefixLength = CFStringGetLength(cfPrefix)
+        guard totalLength > prefixLength, prefixLength > 0, maxMatches > 0 else { return [] }
         
-        let wordChars = Self.completionWordCharSet
+        var inlineBuf = CFStringInlineBuffer()
+        CFStringInitInlineBuffer(cfText, &inlineBuf, CFRange(location: 0, length: totalLength))
+        
         var results: [String] = []
-        var seen: Set<String> = []
         results.reserveCapacity(min(maxMatches, 32))
+        var acceptedRangesByTailHash: [UInt64: [NSRange]] = [:]
+        acceptedRangesByTailHash.reserveCapacity(min(maxMatches, 64))
         
         var searchLocation = 0
+        var found = CFRange(location: 0, length: 0)
+        
         while searchLocation < totalLength, results.count < maxMatches {
-            let searchRange = NSRange(location: searchLocation, length: totalLength - searchLocation)
-            let hit = text.range(of: prefix, options: .literal, range: searchRange)
-            guard hit.location != NSNotFound else { break }
+            let searchRange = CFRange(location: searchLocation, length: totalLength - searchLocation)
+            guard CFStringFindWithOptions(cfText, cfPrefix, searchRange, [], &found),
+                  found.location != kCFNotFound
+            else { break }
             
-            let afterPrefix = NSMaxRange(hit)
-            var isWordStart = true
-            if hit.location > 0 {
-                let prevUnit = text.character(at: hit.location - 1)
-                if let scalar = UnicodeScalar(prevUnit), wordChars.contains(scalar) {
-                    isWordStart = false
-                }
+            let hitLoc = found.location
+            let afterPrefix = hitLoc + found.length
+            
+            if hitLoc > 0, Self.isCompletionWordUnit(CFStringGetCharacterFromInlineBuffer(&inlineBuf, hitLoc - 1)) {
+                searchLocation = afterPrefix
+                continue
             }
             
-            if isWordStart, afterPrefix < totalLength {
+            if afterPrefix < totalLength {
                 var end = afterPrefix
+                var tailHash: UInt64 = 0xcbf2_9ce4_8422_2325
                 while end < totalLength {
-                    let unit = text.character(at: end)
-                    if let scalar = UnicodeScalar(unit), wordChars.contains(scalar) {
-                        end += 1
-                    } else {
-                        break
-                    }
+                    let unit = CFStringGetCharacterFromInlineBuffer(&inlineBuf, end)
+                    guard Self.isCompletionWordUnit(unit) else { break }
+                    tailHash = (tailHash ^ UInt64(unit)) &* 0x0000_0100_0000_01b3
+                    end += 1
                 }
                 if end > afterPrefix {
-                    let word = text.substring(with: NSRange(location: hit.location, length: end - hit.location))
-                    if seen.insert(word).inserted {
-                        results.append(word)
+                    let tailLen = end - afterPrefix
+                    let isDuplicate = Self.isDuplicateCompletionTail(
+                        tailHash: tailHash,
+                        afterPrefix: afterPrefix,
+                        tailLength: tailLen,
+                        inlineBuf: &inlineBuf,
+                        accepted: acceptedRangesByTailHash
+                    )
+                    if !isDuplicate {
+                        let tailRange = NSRange(location: afterPrefix, length: tailLen)
+                        acceptedRangesByTailHash[tailHash, default: []].append(tailRange)
+                        results.append(text.substring(with: NSRange(location: hitLoc, length: end - hitLoc)))
                     }
                     searchLocation = end
                     continue
                 }
             }
-            searchLocation = max(hit.location + 1, afterPrefix)
+            searchLocation = max(hitLoc + 1, afterPrefix)
         }
         return results
+    }
+    
+    
+    @inline(__always)
+    private nonisolated static func isDuplicateCompletionTail(
+        tailHash: UInt64,
+        afterPrefix: Int,
+        tailLength: Int,
+        inlineBuf: inout CFStringInlineBuffer,
+        accepted: [UInt64: [NSRange]]
+    ) -> Bool {
+        guard let bucket = accepted[tailHash] else { return false }
+        for existing in bucket where existing.length == tailLength {
+            var allEqual = true
+            var offset = 0
+            while offset < tailLength {
+                let a = CFStringGetCharacterFromInlineBuffer(&inlineBuf, existing.location + offset)
+                let b = CFStringGetCharacterFromInlineBuffer(&inlineBuf, afterPrefix + offset)
+                if a != b {
+                    allEqual = false
+                    break
+                }
+                offset += 1
+            }
+            if allEqual { return true }
+        }
+        return false
     }
     
     
@@ -6054,7 +6215,7 @@ extension EditorTextView {
         
         // store original string
         if self.partialCompletionWord == nil {
-            self.partialCompletionWord = (self.string as NSString).substring(with: charRange)
+            self.partialCompletionWord = self.backingNSString.substring(with: charRange)
         }
         
         // fix that underscore is treated as the right arrow key
@@ -6133,7 +6294,7 @@ extension EditorTextView {
         guard usedRect.insetBy(dx: -2, dy: -2).contains(containerPoint) else { return nil }
         
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
-        let nsString = self.string as NSString
+        let nsString = self.backingNSString
         guard charIndex >= 0, charIndex < nsString.length else { return nil }
         
         let lineRange = nsString.lineRange(for: NSRange(location: charIndex, length: 0))

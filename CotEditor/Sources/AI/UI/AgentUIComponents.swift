@@ -1599,73 +1599,10 @@ private struct AgentMarkdownBlockRow: View, Equatable {
                 .background(tokens.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 
             case .codeBlock(let language, let code):
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(language.isEmpty ? "code" : language)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(tokens.ink3)
-                        Spacer()
-                        Button {
-                            self.onCopyCode(code)
-                        } label: {
-                            Text(self.isCopied ? AppLanguage.text("已复制", en: "Copied") : AppLanguage.text("复制代码", en: "Copy"))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(self.isCopied ? tokens.accentInk : tokens.ink2)
-                        }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 27)
-                    .background(tokens.field)
-                    
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        Text(code)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(tokens.ink)
-                            .textSelection(.enabled)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .background(tokens.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tokens.line, lineWidth: 0.75))
+                self.codeBlockView(language: language, code: code)
                 
             case .table(let headers, let rows):
-                let colCount = max(1, headers.count)
-                ScrollView(.horizontal, showsIndicators: true) {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 0) {
-                            ForEach(0..<colCount, id: \.self) { col in
-                                self.inlineText(headers[col])
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(tokens.ink)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 6)
-                                    .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .background(tokens.field)
-                        
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                            Rectangle().fill(tokens.line).frame(height: 0.5)
-                            HStack(spacing: 0) {
-                                ForEach(0..<colCount, id: \.self) { col in
-                                    self.inlineText(col < row.count ? row[col] : "")
-                                        .font(.system(size: 11.8))
-                                        .foregroundStyle(tokens.ink2)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 6)
-                                        .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }
-                    }
-                }
-                .background(tokens.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tokens.line, lineWidth: 0.75))
+                self.tableBlockView(headers: headers, rows: rows)
                 
             case .divider:
                 Rectangle()
@@ -1673,6 +1610,81 @@ private struct AgentMarkdownBlockRow: View, Equatable {
                     .frame(height: 0.8)
                     .padding(.vertical, 2)
         }
+    }
+    
+    
+    private func codeBlockView(language: String, code: String) -> some View {
+        let tokens = self.tokens
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(tokens.ink3)
+                Spacer()
+                Button {
+                    self.onCopyCode(code)
+                } label: {
+                    Text(self.isCopied ? AppLanguage.text("已复制", en: "Copied") : AppLanguage.text("复制代码", en: "Copy"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(self.isCopied ? tokens.accentInk : tokens.ink2)
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 27)
+            .background(tokens.field)
+            
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(code)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(tokens.ink)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(tokens.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tokens.line, lineWidth: 0.75))
+    }
+    
+    
+    private func tableBlockView(headers: [String], rows: [[String]]) -> some View {
+        let tokens = self.tokens
+        let colCount = max(1, headers.count)
+        return ScrollView(.horizontal, showsIndicators: true) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(0..<colCount, id: \.self) { col in
+                        self.inlineText(headers[col])
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(tokens.ink)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .background(tokens.field)
+                
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    Rectangle().fill(tokens.line).frame(height: 0.5)
+                    HStack(spacing: 0) {
+                        ForEach(0..<colCount, id: \.self) { col in
+                            self.inlineText(col < row.count ? row[col] : "")
+                                .font(.system(size: 11.8))
+                                .foregroundStyle(tokens.ink2)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .background(tokens.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tokens.line, lineWidth: 0.75))
     }
     
     
@@ -1911,14 +1923,14 @@ struct BeautifulUIPromptBar: View {
 
 
 /// Unified minimalist Bot identity header bar shared across all Bot chat panes (no SVG/cartoon icon clutter).
-struct AgentChatHeaderBar<TrailingActions: View>: View {
+struct AgentChatHeaderBar<LeadingControl: View, TrailingActions: View>: View {
     
     let avatarImage: NSImage?
     let name: String
     let nickname: String
     let accent: Color
     let tokens: BeautifulUITokens
-    @ViewBuilder var leadingControl: () -> AnyView
+    @ViewBuilder var leadingControl: () -> LeadingControl
     @ViewBuilder var trailingActions: () -> TrailingActions
     
     
@@ -1929,24 +1941,24 @@ struct AgentChatHeaderBar<TrailingActions: View>: View {
         accent: Color,
         tokens: BeautifulUITokens,
         @ViewBuilder trailingActions: @escaping () -> TrailingActions
-    ) {
+    ) where LeadingControl == EmptyView {
         self.avatarImage = avatarImage
         self.name = name
         self.nickname = nickname
         self.accent = accent
         self.tokens = tokens
-        self.leadingControl = { AnyView(EmptyView()) }
+        self.leadingControl = { EmptyView() }
         self.trailingActions = trailingActions
     }
     
     
-    init<Leading: View>(
+    init(
         avatarImage: NSImage?,
         name: String,
         nickname: String,
         accent: Color,
         tokens: BeautifulUITokens,
-        @ViewBuilder leadingControl: @escaping () -> Leading,
+        @ViewBuilder leadingControl: @escaping () -> LeadingControl,
         @ViewBuilder trailingActions: @escaping () -> TrailingActions
     ) {
         self.avatarImage = avatarImage
@@ -1954,7 +1966,7 @@ struct AgentChatHeaderBar<TrailingActions: View>: View {
         self.nickname = nickname
         self.accent = accent
         self.tokens = tokens
-        self.leadingControl = { AnyView(leadingControl()) }
+        self.leadingControl = leadingControl
         self.trailingActions = trailingActions
     }
     

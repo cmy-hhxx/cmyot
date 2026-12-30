@@ -1815,173 +1815,181 @@ enum TypingEffectPreset: String, CaseIterable, Identifiable, Sendable {
         self.lastStepTime = now
         
         // Step 120Hz smooth viewport glide first so document scroll & cursor move in the exact same frame
-        var scrollSettled = true
-        if let targetY = self.targetScrollOriginY,
-           let textView = self.textView,
-           let scrollView = textView.enclosingScrollView
-        {
-            let visible = textView.visibleRect
-            if let lastY = self.lastAppliedScrollOriginY, abs(visible.minY - lastY) > 2.5 {
-                // User manually scrolled via trackpad/wheel/scrollbar; yield immediately
-                self.cancelSmoothScroll()
-            } else {
-                let maxOriginY = Self.maxScrollOriginY(in: textView, visibleHeight: visible.height)
-                let clampedTarget = min(max(0, targetY), maxOriginY)
-                let (nextY, settled) = Self.stepSmoothScrollOrigin(
-                    currentY: visible.minY,
-                    targetY: clampedTarget,
-                    rate: self.smoothScrollRate,
-                    dt: dt
-                )
-                let wasPerforming = textView.isPerformingVimCursorMove
-                textView.isPerformingVimCursorMove = true
-                textView.scroll(NSPoint(x: visible.minX, y: nextY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                textView.isPerformingVimCursorMove = wasPerforming
-                
-                if settled {
-                    self.targetScrollOriginY = nil
-                    self.lastAppliedScrollOriginY = nil
-                    scrollSettled = true
-                } else {
-                    self.lastAppliedScrollOriginY = nextY
-                    scrollSettled = false
-                }
-            }
-        }
+        let scrollSettled = self.stepSmoothViewportGlide(dt: dt)
         
         var visualSettled = true
         if self.isVimVisualActive && !self.vimVisualStates.isEmpty {
             visualSettled = self.stepVisualBands(dt: dt)
         }
         
-        var cursorSettled = true
-        if self.ownsVimCursorDrawing,
-           let cursorLayer = self.vimCursorLayer,
-           var state = self.fluidCursor,
-           let targetRect = self.currentTargetRect
-        {
-            let targetCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)
-            let (nx, nvx) = Self.stepUnderdampedSpring(
-                pos: state.center.x,
-                vel: state.centerVelocity.x,
-                target: targetCenter.x,
-                omega: state.omega,
-                zeta: state.zeta,
-                dt: dt
-            )
-            let (ny, nvy) = Self.stepUnderdampedSpring(
-                pos: state.center.y,
-                vel: state.centerVelocity.y,
-                target: targetCenter.y,
-                omega: state.omega,
-                zeta: state.zeta,
-                dt: dt
-            )
-            let (nw, nvw) = Self.stepUnderdampedSpring(
-                pos: state.size.width,
-                vel: state.sizeVelocity.width,
-                target: targetRect.width,
-                omega: 42.0,
-                zeta: 0.94,
-                dt: dt
-            )
-            let (nh, nvh) = Self.stepUnderdampedSpring(
-                pos: state.size.height,
-                vel: state.sizeVelocity.height,
-                target: targetRect.height,
-                omega: 42.0,
-                zeta: 0.94,
-                dt: dt
-            )
-            
-            state.center = CGPoint(x: nx, y: ny)
-            state.centerVelocity = CGPoint(x: nvx, y: nvy)
-            state.size = CGSize(width: nw, height: nh)
-            state.sizeVelocity = CGSize(width: nvw, height: nvh)
-            self.fluidCursor = state
-            
-            let posError = hypot(nx - targetCenter.x, ny - targetCenter.y)
-            let sizeError = max(abs(nw - targetRect.width), abs(nh - targetRect.height))
-            let speed = hypot(nvx, nvy)
-            
-            if self.trailRects.count != Self.trailLayerCount {
-                self.trailRects = Array(repeating: targetRect, count: Self.trailLayerCount)
-            }
-            
-            let renderedRect = Self.fluidStretchedRect(
-                center: state.center,
-                baseSize: state.size,
-                velocity: state.centerVelocity
-            )
-            
-            let trailFollowRates: [CGFloat] = [34.0, 26.0, 20.0, 15.0]
-            var leadRect = renderedRect
-            var maxTrailGap: CGFloat = 0
-            for idx in 0..<Self.trailLayerCount {
-                let alpha = 1.0 - exp(-trailFollowRates[idx] * dt)
-                let prev = self.trailRects[idx]
-                let nextRect = NSRect(
-                    x: prev.origin.x + (leadRect.origin.x - prev.origin.x) * alpha,
-                    y: prev.origin.y + (leadRect.origin.y - prev.origin.y) * alpha,
-                    width: prev.width + (leadRect.width - prev.width) * alpha,
-                    height: prev.height + (leadRect.height - prev.height) * alpha
-                )
-                self.trailRects[idx] = nextRect
-                maxTrailGap = max(maxTrailGap, hypot(nextRect.midX - renderedRect.midX, nextRect.midY - renderedRect.midY))
-                leadRect = nextRect
-            }
-            
-            if posError < 0.12 && sizeError < 0.12 && speed < 1.5 && maxTrailGap < 0.25 {
-                state.center = targetCenter
-                state.centerVelocity = .zero
-                state.size = targetRect.size
-                state.sizeVelocity = .zero
-                self.fluidCursor = state
-                self.trailRects = Array(repeating: targetRect, count: Self.trailLayerCount)
-                
-                let radius = Self.cursorCornerRadius(for: targetRect)
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                let settledPath = CGPath(roundedRect: targetRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-                cursorLayer.path = settledPath
-                cursorLayer.shadowPath = settledPath
-                for layer in self.vimTrailLayers {
-                    layer.opacity = 0
-                }
-                CATransaction.commit()
-                cursorSettled = true
-            } else {
-                cursorSettled = false
-                let radius = Self.cursorCornerRadius(for: renderedRect)
-                let path = CGPath(roundedRect: renderedRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-                let motionActivity = min(1.0, max(speed / 240.0, max(posError, maxTrailGap) / 14.0))
-                
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                for (idx, layer) in self.vimTrailLayers.enumerated() where idx < self.trailRects.count {
-                    let base = self.trailRects[idx]
-                    let tailParams = Self.trailFrameParameters(
-                        layerIndex: idx,
-                        activity: motionActivity,
-                        cursorAlpha: self.currentCursorAlpha
-                    )
-                    let insetX = base.width * (1.0 - tailParams.scale) * 0.5
-                    let insetY = base.height * (1.0 - tailParams.scale) * 0.5
-                    let scaledRect = base.insetBy(dx: insetX, dy: insetY)
-                    let tailRadius = Self.cursorCornerRadius(for: scaledRect)
-                    layer.path = CGPath(roundedRect: scaledRect, cornerWidth: tailRadius, cornerHeight: tailRadius, transform: nil)
-                    layer.opacity = Float(tailParams.alpha)
-                }
-                cursorLayer.path = path
-                cursorLayer.shadowPath = path
-                CATransaction.commit()
-            }
-        }
+        let cursorSettled = self.stepFluidVimCursorAndTrail(dt: dt)
         
         if cursorSettled && visualSettled && scrollSettled {
             link.isPaused = true
         }
+    }
+    
+    
+    private func stepSmoothViewportGlide(dt: CGFloat) -> Bool {
+        guard let targetY = self.targetScrollOriginY,
+              let textView = self.textView,
+              let scrollView = textView.enclosingScrollView
+        else { return true }
+        
+        let visible = textView.visibleRect
+        if let lastY = self.lastAppliedScrollOriginY, abs(visible.minY - lastY) > 2.5 {
+            self.cancelSmoothScroll()
+            return true
+        }
+        
+        let maxOriginY = Self.maxScrollOriginY(in: textView, visibleHeight: visible.height)
+        let clampedTarget = min(max(0, targetY), maxOriginY)
+        let (nextY, settled) = Self.stepSmoothScrollOrigin(
+            currentY: visible.minY,
+            targetY: clampedTarget,
+            rate: self.smoothScrollRate,
+            dt: dt
+        )
+        let wasPerforming = textView.isPerformingVimCursorMove
+        textView.isPerformingVimCursorMove = true
+        textView.scroll(NSPoint(x: visible.minX, y: nextY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        textView.isPerformingVimCursorMove = wasPerforming
+        
+        if settled {
+            self.targetScrollOriginY = nil
+            self.lastAppliedScrollOriginY = nil
+            return true
+        } else {
+            self.lastAppliedScrollOriginY = nextY
+            return false
+        }
+    }
+    
+    
+    private func stepFluidVimCursorAndTrail(dt: CGFloat) -> Bool {
+        guard self.ownsVimCursorDrawing,
+              let cursorLayer = self.vimCursorLayer,
+              var state = self.fluidCursor,
+              let targetRect = self.currentTargetRect
+        else { return true }
+        
+        let targetCenter = CGPoint(x: targetRect.midX, y: targetRect.midY)
+        let (nx, nvx) = Self.stepUnderdampedSpring(
+            pos: state.center.x,
+            vel: state.centerVelocity.x,
+            target: targetCenter.x,
+            omega: state.omega,
+            zeta: state.zeta,
+            dt: dt
+        )
+        let (ny, nvy) = Self.stepUnderdampedSpring(
+            pos: state.center.y,
+            vel: state.centerVelocity.y,
+            target: targetCenter.y,
+            omega: state.omega,
+            zeta: state.zeta,
+            dt: dt
+        )
+        let (nw, nvw) = Self.stepUnderdampedSpring(
+            pos: state.size.width,
+            vel: state.sizeVelocity.width,
+            target: targetRect.width,
+            omega: 42.0,
+            zeta: 0.94,
+            dt: dt
+        )
+        let (nh, nvh) = Self.stepUnderdampedSpring(
+            pos: state.size.height,
+            vel: state.sizeVelocity.height,
+            target: targetRect.height,
+            omega: 42.0,
+            zeta: 0.94,
+            dt: dt
+        )
+        
+        state.center = CGPoint(x: nx, y: ny)
+        state.centerVelocity = CGPoint(x: nvx, y: nvy)
+        state.size = CGSize(width: nw, height: nh)
+        state.sizeVelocity = CGSize(width: nvw, height: nvh)
+        self.fluidCursor = state
+        
+        let posError = hypot(nx - targetCenter.x, ny - targetCenter.y)
+        let sizeError = max(abs(nw - targetRect.width), abs(nh - targetRect.height))
+        let speed = hypot(nvx, nvy)
+        
+        if self.trailRects.count != Self.trailLayerCount {
+            self.trailRects = Array(repeating: targetRect, count: Self.trailLayerCount)
+        }
+        
+        let renderedRect = Self.fluidStretchedRect(
+            center: state.center,
+            baseSize: state.size,
+            velocity: state.centerVelocity
+        )
+        
+        let trailFollowRates: [CGFloat] = [34.0, 26.0, 20.0, 15.0]
+        var leadRect = renderedRect
+        var maxTrailGap: CGFloat = 0
+        for idx in 0..<Self.trailLayerCount {
+            let alpha = 1.0 - exp(-trailFollowRates[idx] * dt)
+            let prev = self.trailRects[idx]
+            let nextRect = NSRect(
+                x: prev.origin.x + (leadRect.origin.x - prev.origin.x) * alpha,
+                y: prev.origin.y + (leadRect.origin.y - prev.origin.y) * alpha,
+                width: prev.width + (leadRect.width - prev.width) * alpha,
+                height: prev.height + (leadRect.height - prev.height) * alpha
+            )
+            self.trailRects[idx] = nextRect
+            maxTrailGap = max(maxTrailGap, hypot(nextRect.midX - renderedRect.midX, nextRect.midY - renderedRect.midY))
+            leadRect = nextRect
+        }
+        
+        if posError < 0.12 && sizeError < 0.12 && speed < 1.5 && maxTrailGap < 0.25 {
+            state.center = targetCenter
+            state.centerVelocity = .zero
+            state.size = targetRect.size
+            state.sizeVelocity = .zero
+            self.fluidCursor = state
+            self.trailRects = Array(repeating: targetRect, count: Self.trailLayerCount)
+            
+            let radius = Self.cursorCornerRadius(for: targetRect)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let settledPath = CGPath(roundedRect: targetRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            cursorLayer.path = settledPath
+            cursorLayer.shadowPath = settledPath
+            for layer in self.vimTrailLayers {
+                layer.opacity = 0
+            }
+            CATransaction.commit()
+            return true
+        }
+        
+        let radius = Self.cursorCornerRadius(for: renderedRect)
+        let path = CGPath(roundedRect: renderedRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let motionActivity = min(1.0, max(speed / 240.0, max(posError, maxTrailGap) / 14.0))
+        
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (idx, layer) in self.vimTrailLayers.enumerated() where idx < self.trailRects.count {
+            let base = self.trailRects[idx]
+            let tailParams = Self.trailFrameParameters(
+                layerIndex: idx,
+                activity: motionActivity,
+                cursorAlpha: self.currentCursorAlpha
+            )
+            let insetX = base.width * (1.0 - tailParams.scale) * 0.5
+            let insetY = base.height * (1.0 - tailParams.scale) * 0.5
+            let scaledRect = base.insetBy(dx: insetX, dy: insetY)
+            let tailRadius = Self.cursorCornerRadius(for: scaledRect)
+            layer.path = CGPath(roundedRect: scaledRect, cornerWidth: tailRadius, cornerHeight: tailRadius, transform: nil)
+            layer.opacity = Float(tailParams.alpha)
+        }
+        cursorLayer.path = path
+        cursorLayer.shadowPath = path
+        CATransaction.commit()
+        return false
     }
     
     

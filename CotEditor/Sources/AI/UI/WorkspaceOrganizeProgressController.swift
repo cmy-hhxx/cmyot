@@ -313,7 +313,7 @@ private struct WorkspaceOrganizeProgressView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(tokens.ink)
                     Text("共 \(self.state.totalDocumentCount) 份非空文档 · \(self.state.endpointDescription)")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11.5).monospacedDigit())
                         .foregroundStyle(tokens.ink2)
                         .lineLimit(1)
                 }

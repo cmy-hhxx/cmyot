@@ -103,7 +103,11 @@ struct WeeklyReportCenterView: View {
         .onDisappear {
             self.removeKeyboardMonitor()
             self.searchDebounceTask?.cancel()
+            self.searchDebounceTask = nil
+            self.toastTask?.cancel()
+            self.toastTask = nil
             self.quickLook.cancelPendingDismiss()
+            self.state.teardownOnClose()
             self.registerEscPop?(nil)
         }
         .onChange(of: self.state.isGeneratorActive) { _, isActive in

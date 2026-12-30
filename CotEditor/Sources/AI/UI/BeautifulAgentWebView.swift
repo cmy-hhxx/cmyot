@@ -596,6 +596,44 @@ final class BeautifulAgentWebController {
     }
     
     
+    /// Unregisters this controller from `butlerPanels` and prunes any dead weak entries.
+    func unregisterAsButlerPanel() {
+        Self.butlerPanels.removeAll { $0.controller == nil || $0.controller === self }
+    }
+    
+    
+    /// Live registered Butler panel count after pruning nil weak entries.
+    static var registeredButlerPanelCount: Int {
+        Self.butlerPanels.removeAll { $0.controller == nil }
+        return Self.butlerPanels.count
+    }
+    
+    
+    /// True while any serialized host-state snapshot or pending draft payload is still buffered in memory.
+    var hasRetainedPayloads: Bool {
+        self.pendingStateJSON != nil
+            || self.lastPushedState != nil
+            || self.pendingSyncState != nil
+            || self.pendingDraftInjection != nil
+            || self.pendingTabSelection != nil
+    }
+    
+    
+    /// Releases all captured SwiftUI callbacks, buffered JSON/state payloads, weak panel registrations, and `WKWebView` reference.
+    func teardown() {
+        self.unregisterAsButlerPanel()
+        self.callbacks = BeautifulAgentWebActionCallbacks()
+        self.pendingStateJSON = nil
+        self.lastPushedState = nil
+        self.pendingSyncState = nil
+        self.pendingDraftInjection = nil
+        self.pendingFocusComposer = false
+        self.pendingTabSelection = nil
+        self.isBridgeReady = false
+        self.webView = nil
+    }
+    
+    
     /// Requests a sidebar tab switch on every live Butler panel, or queues it for the next panel to appear.
     static func requestButlerTab(_ tab: String, now: Date = Date()) {
         Self.butlerPanels.removeAll { $0.controller == nil }
@@ -828,10 +866,10 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
         nsView.configuration.userContentController.removeAllUserScripts()
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "cotAgent")
         nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
         nsView.loadHTMLString("", baseURL: nil)
-        if coordinator.controller.webView === nsView {
-            coordinator.controller.webView = nil
-            coordinator.controller.isBridgeReady = false
+        if coordinator.controller.webView === nsView || coordinator.controller.webView == nil {
+            coordinator.controller.teardown()
         }
     }
     
@@ -965,13 +1003,22 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                         self.callbacks.onDismissWorker?(id)
                     }
                     
-                case "toggleMeetingRoom":
-                    let active = (dict["active"] as? Bool) ?? true
-                    self.callbacks.onToggleMeetingRoom?(active)
-                    
                 case "dismissPanel":
                     self.callbacks.onDismissPanel?()
                     
+                default:
+                    if !self.handleMeetingRoomMessage(type: type, dict: dict) {
+                        self.handleBotStickerAndBriefingMessage(type: type, dict: dict)
+                    }
+            }
+        }
+        
+        
+        private func handleMeetingRoomMessage(type: String, dict: [String: Any]) -> Bool {
+            switch type {
+                case "toggleMeetingRoom":
+                    let active = (dict["active"] as? Bool) ?? true
+                    self.callbacks.onToggleMeetingRoom?(active)
                 case "sendMeetingPrompt":
                     let text = (dict["text"] as? String) ?? ""
                     let botID = (dict["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -983,108 +1030,93 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                     } else {
                         self.callbacks.onSendMeetingPrompt?(text, cleanBotID)
                     }
-                    
                 case "clearMeetingRoom":
                     self.callbacks.onClearMeetingRoom?()
-                    
                 case "abortMeetingRoom":
                     self.callbacks.onAbortMeetingRoom?()
-                    
                 case "newMeetingSession":
                     self.callbacks.onNewMeetingSession?()
-                    
                 case "selectMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onSelectMeetingSession?(id)
                     }
-                    
                 case "renameMeetingSession":
                     if let id = dict["id"] as? String, let title = dict["title"] as? String {
                         self.callbacks.onRenameMeetingSession?(id, title)
                     }
-                    
                 case "deleteMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onDeleteMeetingSession?(id)
                     }
-                    
                 case "togglePinMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onTogglePinMeetingSession?(id)
                     }
-                    
                 case "toggleMeetingParticipant":
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onToggleMeetingParticipant?(botID)
                     }
-                    
-                case "uploadSticker":
-                    self.callbacks.onUploadSticker?()
-                    
-                case "toggleFavoriteSticker":
-                    if let id = dict["id"] as? String, !id.isEmpty {
-                        self.callbacks.onToggleFavoriteSticker?(id)
-                    }
-                    
-                case "searchOnlineStickers":
-                    let query = (dict["query"] as? String) ?? ""
-                    self.callbacks.onSearchOnlineStickers?(query)
-                    
-                case "openCreateBotSheet":
-                    self.callbacks.onOpenCreateBotSheet?()
-                    
-                case "openBotConfig":
-                    if let botID = dict["botId"] as? String, !botID.isEmpty {
-                        self.callbacks.onOpenBotConfig?(botID)
-                    }
-                    
-                case "refreshStickers":
-                    self.callbacks.onRefreshStickers?()
-                    
-                case "openDirectChat":
-                    if let botID = dict["botId"] as? String, !botID.isEmpty {
-                        self.callbacks.onOpenDirectChat?(botID)
-                    }
-                    
-                case "newTopic":
-                    self.callbacks.onNewTopic?()
-                    
                 case "createGroupSession":
                     let title = (dict["title"] as? String) ?? ""
                     let participantIDs = (dict["participantIDs"] as? [String]) ?? []
                     self.callbacks.onCreateGroupSession?(title, participantIDs)
-                    
                 case "dissolveMeetingSession":
                     if let id = dict["id"] as? String, !id.isEmpty {
                         self.callbacks.onDissolveMeetingSession?(id)
                     }
-                    
+                default:
+                    return false
+            }
+            return true
+        }
+        
+        
+        private func handleBotStickerAndBriefingMessage(type: String, dict: [String: Any]) {
+            switch type {
+                case "uploadSticker":
+                    self.callbacks.onUploadSticker?()
+                case "toggleFavoriteSticker":
+                    if let id = dict["id"] as? String, !id.isEmpty {
+                        self.callbacks.onToggleFavoriteSticker?(id)
+                    }
+                case "searchOnlineStickers":
+                    let query = (dict["query"] as? String) ?? ""
+                    self.callbacks.onSearchOnlineStickers?(query)
+                case "openCreateBotSheet":
+                    self.callbacks.onOpenCreateBotSheet?()
+                case "openBotConfig":
+                    if let botID = dict["botId"] as? String, !botID.isEmpty {
+                        self.callbacks.onOpenBotConfig?(botID)
+                    }
+                case "refreshStickers":
+                    self.callbacks.onRefreshStickers?()
+                case "openDirectChat":
+                    if let botID = dict["botId"] as? String, !botID.isEmpty {
+                        self.callbacks.onOpenDirectChat?(botID)
+                    }
+                case "newTopic":
+                    self.callbacks.onNewTopic?()
                 case "deleteBotHistory":
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onDeleteBotHistory?(botID)
                     }
-                    
                 case "openDeliverable":
                     let kind = (dict["kind"] as? String) ?? "document"
                     let targetID = (dict["targetId"] as? String) ?? ""
                     let title = (dict["title"] as? String) ?? ""
                     self.callbacks.onOpenDeliverable?(kind, targetID, title)
-                    
                 case "runAutonomousPatrol":
                     self.callbacks.onRunAutonomousPatrol?()
-                    
                 case "newBotSession":
                     if let botID = dict["botId"] as? String, !botID.isEmpty {
                         self.callbacks.onNewBotSession?(botID)
                     }
-
                 case "needsYouAnswer":
                     let requestID = (dict["requestId"] as? String) ?? ""
                     let value = (dict["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let cancelled = (dict["cancelled"] as? Bool) ?? false
                     guard !requestID.isEmpty else { break }
                     self.callbacks.onNeedsYouAnswer?(requestID, (value?.isEmpty == false) ? value : nil, cancelled)
-
                 case "briefingAction":
                     if let actionObj = dict["action"],
                        let data = try? JSONSerialization.data(withJSONObject: actionObj),
@@ -1092,7 +1124,6 @@ struct BeautifulAgentWebView: NSViewRepresentable, Equatable {
                     {
                         self.callbacks.onBriefingAction?(decoded)
                     }
-
                 default:
                     break
             }

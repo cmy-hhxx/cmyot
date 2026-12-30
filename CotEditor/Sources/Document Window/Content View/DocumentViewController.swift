@@ -142,6 +142,19 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     private var defaultsObservers: Set<AnyCancellable> = []
     private var windowCloseObserver: AnyCancellable?
     private var sessionSaveTask: Task<Void, Never>?
+    private var ratioRebalanceTask: Task<Void, Never>?
+    private var activeAIWorkflowTask: Task<Void, Never>?
+    private var activeAIWorkflowGeneration: UInt64 = 0
+    private var boardIntentTasksByTabID: [UUID: Task<Void, Never>] = [:]
+    private var boardIntentGenerationByTabID: [UUID: UInt64] = [:]
+    
+    var hasActiveAIWorkflowTask: Bool {
+        self.activeAIWorkflowTask != nil
+    }
+    
+    var activeBoardIntentTaskCount: Int {
+        self.boardIntentTasksByTabID.count
+    }
     
     #if DEBUG
     private var didRunDemo = false
@@ -193,8 +206,75 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     
     
     isolated deinit {
+        self.cancelAllInFlightAsyncTasks()
         NotificationCenter.default.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: EditorTextView.DidLiveChangeSelectionMessage.name, object: nil)
+    }
+    
+    
+    /// Cancels every tracked async workflow, board-intent refinement, ratio rebalance, and session-save task.
+    func cancelAllInFlightAsyncTasks() {
+        self.activeAIWorkflowTask?.cancel()
+        self.activeAIWorkflowTask = nil
+        self.ratioRebalanceTask?.cancel()
+        self.ratioRebalanceTask = nil
+        self.sessionSaveTask?.cancel()
+        self.sessionSaveTask = nil
+        for (_, task) in self.boardIntentTasksByTabID {
+            task.cancel()
+        }
+        self.boardIntentTasksByTabID.removeAll()
+    }
+    
+    
+    /// Cancels any superseded AI workflow task and tracks `operation` under a monotonic generation handle.
+    @discardableResult
+    func replaceActiveAIWorkflowTask(
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        self.activeAIWorkflowTask?.cancel()
+        self.activeAIWorkflowGeneration &+= 1
+        let generation = self.activeAIWorkflowGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.activeAIWorkflowGeneration == generation {
+                    self.activeAIWorkflowTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        self.activeAIWorkflowTask = task
+        return task
+    }
+    
+    
+    /// Cancels any superseded board-intent task for `tabID` and tracks `operation` cooperatively.
+    @discardableResult
+    func replaceBoardIntentTask(
+        for tabID: UUID,
+        _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        self.boardIntentTasksByTabID[tabID]?.cancel()
+        let nextGen = (self.boardIntentGenerationByTabID[tabID] ?? 0) &+ 1
+        self.boardIntentGenerationByTabID[tabID] = nextGen
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.boardIntentGenerationByTabID[tabID] == nextGen {
+                    self.boardIntentTasksByTabID.removeValue(forKey: tabID)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        self.boardIntentTasksByTabID[tabID] = task
+        return task
+    }
+    
+    
+    func cancelBoardIntentTask(for tabID: UUID) {
+        self.boardIntentGenerationByTabID[tabID] = (self.boardIntentGenerationByTabID[tabID] ?? 0) &+ 1
+        self.boardIntentTasksByTabID.removeValue(forKey: tabID)?.cancel()
     }
     
     
@@ -517,94 +597,11 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         
+        if let displayValidated = self.validateDisplayToggleItem(item) {
+            return displayValidated
+        }
+        
         switch item.action {
-            case #selector(toggleEditable), #selector(Document.toggleEditable(_:)):
-                let editable = self.focusedDocument.isEditable
-                if let menuItem = item as? NSMenuItem {
-                    menuItem.title = editable
-                        ? AppLanguage.text("锁定文档（演示防误触）", en: "Lock Document (Presentation Mode)")
-                        : AppLanguage.text("解除文档锁定", en: "Unlock Document")
-                    menuItem.image = NSImage(
-                        systemSymbolName: editable ? "lock" : "lock.open",
-                        accessibilityDescription: nil
-                    )
-                    if #unavailable(macOS 26) {
-                        menuItem.image = nil
-                    }
-                } else if let toolbarItem = item as? StatableToolbarItem {
-                    toolbarItem.state = editable ? .off : .on
-                    toolbarItem.toolTip = editable
-                        ? AppLanguage.text("点击锁定当前文档，防止演示/讲解时误操作", en: "Lock current document to prevent accidental edits")
-                        : AppLanguage.text("当前处于只读锁定模式，点击解锁编辑", en: "Document is locked read-only; click to unlock")
-                }
-                return true
-                
-            case #selector(toggleAppearanceMode):
-                let isDark = (self.view.window?.effectiveAppearance ?? NSApp.effectiveAppearance).isDark
-                (item as? StatableToolbarItem)?.state = isDark ? .on : .off
-                (item as? NSToolbarItem)?.toolTip = isDark ? "深色模式（点击切换浅色）" : "浅色模式（点击切换深色）"
-                
-            case #selector(toggleLineNumber):
-                (item as? NSMenuItem)?.title = self.showsLineNumber
-                    ? String(localized: "Hide Line Numbers", table: "MainMenu")
-                    : String(localized: "Show Line Numbers", table: "MainMenu")
-                
-            case #selector(togglePageGuide):
-                (item as? NSMenuItem)?.title = self.showsPageGuide
-                    ? String(localized: "Hide Page Guide", table: "MainMenu")
-                    : String(localized: "Show Page Guide", table: "MainMenu")
-                (item as? StatableToolbarItem)?.state = self.showsPageGuide ? .on : .off
-                
-            case #selector(toggleIndentGuides):
-                (item as? NSMenuItem)?.title = self.showsIndentGuides
-                    ? String(localized: "Hide Indent Guides", table: "MainMenu")
-                    : String(localized: "Show Indent Guides", table: "MainMenu")
-                (item as? NSToolbarItem)?.toolTip = self.showsIndentGuides
-                    ? String(localized: "Toolbar.indentGuides.tooltip.on",
-                             defaultValue: "Hide indent guide lines", table: "Document")
-                    : String(localized: "Toolbar.indentGuides.tooltip.off",
-                             defaultValue: "Show indent guide lines", table: "Document")
-                (item as? StatableToolbarItem)?.state = self.showsIndentGuides ? .on : .off
-                
-            case #selector(toggleLineWrap):
-                (item as? NSMenuItem)?.title = self.wrapsLines
-                    ? String(localized: "Unwrap Lines", table: "MainMenu")
-                    : String(localized: "Wrap Lines", table: "MainMenu")
-                (item as? NSToolbarItem)?.toolTip = self.wrapsLines
-                    ? String(localized: "Toolbar.wrapLines.tooltip.on",
-                             defaultValue: "Unwrap lines", table: "Document")
-                    : String(localized: "Toolbar.wrapLines.tooltip.off",
-                             defaultValue: "Wrap lines", table: "Document")
-                (item as? StatableToolbarItem)?.state = self.wrapsLines ? .on : .off
-                
-            case #selector(toggleInvisibleChars):
-                (item as? NSMenuItem)?.title = self.showsInvisibles
-                    ? String(localized: "Hide Invisibles", table: "MainMenu")
-                    : String(localized: "Show Invisibles", table: "MainMenu")
-                (item as? NSMenuItem)?.image = self.showsInvisibles
-                    ? NSImage(resource: .paragraphsignSlash)
-                    : NSImage(systemSymbolName: "paragraphsign", accessibilityDescription: nil)
-                if #unavailable(macOS 26) {
-                    (item as? NSMenuItem)?.image = nil
-                }
-                (item as? StatableToolbarItem)?.state = self.showsInvisibles ? .on : .off
-                
-                // disable if item cannot be enabled
-                let canActivateShowInvisibles = !UserDefaults.standard.shownInvisible.isEmpty
-                item.toolTip = canActivateShowInvisibles
-                    ? nil
-                    : String(localized: "To show invisible characters, set them in Window settings",
-                             table: "MainMenu",
-                             comment: "tooltip for the “Show Invisibles” menu item and toolbar item for when all invisible settings are disabled")
-                if canActivateShowInvisibles {
-                    (item as? NSToolbarItem)?.toolTip = self.showsInvisibles
-                        ? String(localized: "Toolbar.invisibles.tooltip.on",
-                                 defaultValue: "Hide invisible characters", table: "Document")
-                        : String(localized: "Toolbar.invisibles.tooltip.off",
-                                 defaultValue: "Show invisible characters", table: "Document")
-                }
-                return canActivateShowInvisibles
-                
             case #selector(toggleAntialias):
                 (item as? any StatableItem)?.state = (self.focusedTextView?.usesAntialias ?? false) ? .on : .off
                 
@@ -693,6 +690,105 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         }
         
         return super.validateUserInterfaceItem(item)
+    }
+    
+    
+    private func validateDisplayToggleItem(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        switch item.action {
+            case #selector(toggleEditable), #selector(Document.toggleEditable(_:)):
+                let editable = self.focusedDocument.isEditable
+                if let menuItem = item as? NSMenuItem {
+                    menuItem.title = editable
+                        ? AppLanguage.text("锁定文档（演示防误触）", en: "Lock Document (Presentation Mode)")
+                        : AppLanguage.text("解除文档锁定", en: "Unlock Document")
+                    menuItem.image = NSImage(
+                        systemSymbolName: editable ? "lock" : "lock.open",
+                        accessibilityDescription: nil
+                    )
+                    if #unavailable(macOS 26) {
+                        menuItem.image = nil
+                    }
+                } else if let toolbarItem = item as? StatableToolbarItem {
+                    toolbarItem.state = editable ? .off : .on
+                    toolbarItem.toolTip = editable
+                        ? AppLanguage.text("点击锁定当前文档，防止演示/讲解时误操作", en: "Lock current document to prevent accidental edits")
+                        : AppLanguage.text("当前处于只读锁定模式，点击解锁编辑", en: "Document is locked read-only; click to unlock")
+                }
+                return true
+                
+            case #selector(toggleAppearanceMode):
+                let isDark = (self.view.window?.effectiveAppearance ?? NSApp.effectiveAppearance).isDark
+                (item as? StatableToolbarItem)?.state = isDark ? .on : .off
+                (item as? NSToolbarItem)?.toolTip = isDark ? "深色模式（点击切换浅色）" : "浅色模式（点击切换深色）"
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleLineNumber):
+                (item as? NSMenuItem)?.title = self.showsLineNumber
+                    ? String(localized: "Hide Line Numbers", table: "MainMenu")
+                    : String(localized: "Show Line Numbers", table: "MainMenu")
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(togglePageGuide):
+                (item as? NSMenuItem)?.title = self.showsPageGuide
+                    ? String(localized: "Hide Page Guide", table: "MainMenu")
+                    : String(localized: "Show Page Guide", table: "MainMenu")
+                (item as? StatableToolbarItem)?.state = self.showsPageGuide ? .on : .off
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleIndentGuides):
+                (item as? NSMenuItem)?.title = self.showsIndentGuides
+                    ? String(localized: "Hide Indent Guides", table: "MainMenu")
+                    : String(localized: "Show Indent Guides", table: "MainMenu")
+                (item as? NSToolbarItem)?.toolTip = self.showsIndentGuides
+                    ? String(localized: "Toolbar.indentGuides.tooltip.on",
+                             defaultValue: "Hide indent guide lines", table: "Document")
+                    : String(localized: "Toolbar.indentGuides.tooltip.off",
+                             defaultValue: "Show indent guide lines", table: "Document")
+                (item as? StatableToolbarItem)?.state = self.showsIndentGuides ? .on : .off
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleLineWrap):
+                (item as? NSMenuItem)?.title = self.wrapsLines
+                    ? String(localized: "Unwrap Lines", table: "MainMenu")
+                    : String(localized: "Wrap Lines", table: "MainMenu")
+                (item as? NSToolbarItem)?.toolTip = self.wrapsLines
+                    ? String(localized: "Toolbar.wrapLines.tooltip.on",
+                             defaultValue: "Unwrap lines", table: "Document")
+                    : String(localized: "Toolbar.wrapLines.tooltip.off",
+                             defaultValue: "Wrap lines", table: "Document")
+                (item as? StatableToolbarItem)?.state = self.wrapsLines ? .on : .off
+                return super.validateUserInterfaceItem(item)
+                
+            case #selector(toggleInvisibleChars):
+                (item as? NSMenuItem)?.title = self.showsInvisibles
+                    ? String(localized: "Hide Invisibles", table: "MainMenu")
+                    : String(localized: "Show Invisibles", table: "MainMenu")
+                (item as? NSMenuItem)?.image = self.showsInvisibles
+                    ? NSImage(resource: .paragraphsignSlash)
+                    : NSImage(systemSymbolName: "paragraphsign", accessibilityDescription: nil)
+                if #unavailable(macOS 26) {
+                    (item as? NSMenuItem)?.image = nil
+                }
+                (item as? StatableToolbarItem)?.state = self.showsInvisibles ? .on : .off
+                
+                let canActivateShowInvisibles = !UserDefaults.standard.shownInvisible.isEmpty
+                item.toolTip = canActivateShowInvisibles
+                    ? nil
+                    : String(localized: "To show invisible characters, set them in Window settings",
+                             table: "MainMenu",
+                             comment: "tooltip for the “Show Invisibles” menu item and toolbar item for when all invisible settings are disabled")
+                if canActivateShowInvisibles {
+                    (item as? NSToolbarItem)?.toolTip = self.showsInvisibles
+                        ? String(localized: "Toolbar.invisibles.tooltip.on",
+                                 defaultValue: "Hide invisible characters", table: "Document")
+                        : String(localized: "Toolbar.invisibles.tooltip.off",
+                                 defaultValue: "Show invisible characters", table: "Document")
+                }
+                return canActivateShowInvisibles
+                
+            default:
+                return nil
+        }
     }
     
     
@@ -1407,11 +1503,14 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         }
         
         if AIService.shared.isConfigured(for: .interactiveChart) {
-            let task = Task { [weak panel] in
+            let task = self.replaceActiveAIWorkflowTask { [weak panel] in
                 do {
+                    try Task.checkCancellation()
                     let result = try await AIService.shared.run(.interactiveChart, on: sourceText) { partial in
+                        guard !Task.isCancelled else { return }
                         panel?.presentPartial(result: partial)
                     }
+                    try Task.checkCancellation()
                     if !hadInstantTable, MarkdownTableFormatter.extractTable(from: result) != nil {
                         panel?.presentChart(html: MarkdownTableFormatter.generateInstantChartHTML(from: result))
                     }
@@ -1419,6 +1518,7 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
                 } catch is CancellationError {
                     return
                 } catch {
+                    guard !Task.isCancelled else { return }
                     if !hadInstantTable {
                         panel?.present(error: error)
                     } else {
@@ -1426,7 +1526,12 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
                     }
                 }
             }
-            panel.onCancel = { task.cancel() }
+            panel.onCancel = { [weak self] in
+                task.cancel()
+                if self?.activeAIWorkflowTask == task {
+                    self?.activeAIWorkflowTask = nil
+                }
+            }
         } else {
             if !hadInstantTable {
                 panel.presentChart(html: MarkdownTableFormatter.generateInstantChartHTML(from: sourceText))
@@ -1536,8 +1641,9 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         self.aiResultPanel = panel
         panel.present(on: window)
         
-        let task = Task { [weak panel] in
+        let task = self.replaceActiveAIWorkflowTask { [weak panel] in
             do {
+                try Task.checkCancellation()
                 let ocr = try await LocalVisionOCR.recognizeText(in: image)
                 try Task.checkCancellation()
                 let rawText = ocr.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1554,16 +1660,24 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
                 let aiImages: [AIImage] = ocr.pngData.map { [AIImage(data: $0, mimeType: "image/png")] } ?? []
                 let promptInput = rawText.isEmpty ? "请识别并整理图片中的文字与表格内容。" : "本地 OCR 初步识别结果如下，请校对并结构化整理：\n\n\(rawText)"
                 let polished = try await AIService.shared.run(.ocrPolish, on: promptInput, images: aiImages) { partial in
+                    guard !Task.isCancelled else { return }
                     panel?.presentPartial(result: partial)
                 }
+                try Task.checkCancellation()
                 panel?.present(result: polished)
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 panel?.present(error: error)
             }
         }
-        panel.onCancel = { task.cancel() }
+        panel.onCancel = { [weak self] in
+            task.cancel()
+            if self?.activeAIWorkflowTask == task {
+                self?.activeAIWorkflowTask = nil
+            }
+        }
     }
     
     
@@ -1621,11 +1735,14 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         let actionSessionID = "action-\(UUID().uuidString)"
         let docName = self.document.displayName ?? ""
         let botID = AIBotID(action: action).rawValue
-        let task = Task { [weak panel] in
+        let task = self.replaceActiveAIWorkflowTask { [weak panel] in
             do {
+                try Task.checkCancellation()
                 let result = try await AIService.shared.run(action, on: text) { partial in
+                    guard !Task.isCancelled else { return }
                     panel?.presentPartial(result: partial)
                 }
+                try Task.checkCancellation()
                 panel?.present(result: result)
                 let db = CotLocalDatabase.shared
                 let now = Date()
@@ -1657,10 +1774,16 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 panel?.present(error: error)
             }
         }
-        panel.onCancel = { task.cancel() }
+        panel.onCancel = { [weak self] in
+            task.cancel()
+            if self?.activeAIWorkflowTask == task {
+                self?.activeAIWorkflowTask = nil
+            }
+        }
     }
     
     
@@ -1756,19 +1879,28 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         self.aiResultPanel = panel
         panel.present(on: window)
         
-        let task = Task { [weak panel] in
+        let task = self.replaceActiveAIWorkflowTask { [weak panel] in
             do {
+                try Task.checkCancellation()
                 let result = try await AIService.shared.run(.weeklyReport, on: rawInput) { partial in
+                    guard !Task.isCancelled else { return }
                     panel?.presentPartial(result: partial)
                 }
+                try Task.checkCancellation()
                 panel?.present(result: result)
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 panel?.present(error: error)
             }
         }
-        panel.onCancel = { task.cancel() }
+        panel.onCancel = { [weak self] in
+            task.cancel()
+            if self?.activeAIWorkflowTask == task {
+                self?.activeAIWorkflowTask = nil
+            }
+        }
     }
     
     
@@ -2240,6 +2372,7 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
             }
             
             let wasLastTab = (pane.tabs.count == 1)
+            self.cancelBoardIntentTask(for: tab.id)
             pane.removeTab(tab)
             tab.document.close()
             
@@ -2289,6 +2422,7 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
             }
             
             for tab in pane.tabs {
+                self.cancelBoardIntentTask(for: tab.id)
                 self.stopObservingTextStorage(of: tab.document)
                 tab.document.close()
             }
@@ -2589,6 +2723,7 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     /// Closes the documents that exist only because a pane shows them.
     private func closeSecondaryDocuments() {
         
+        self.cancelAllInFlightAsyncTasks()
         for editorViewController in self.editorViewControllers {
             for tab in editorViewController.tabs where tab.document !== self.document {
                 tab.document.close()
@@ -2601,9 +2736,10 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     /// containers, which only get their size on a later layout pass, are included.
     private func scheduleRatioRebalance() {
         
-        Task { @MainActor [weak self] in
+        self.ratioRebalanceTask?.cancel()
+        self.ratioRebalanceTask = Task { @MainActor [weak self] in
             for _ in 0..<3 {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 
                 self.view.layoutSubtreeIfNeeded()
                 self.rebalancePanes(in: self)
@@ -2615,9 +2751,10 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
             // layout; balance once more after it settled so nested splits end up even, too.
             try? await Task.sleep(for: .milliseconds(300))
             
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.view.layoutSubtreeIfNeeded()
             self.rebalancePanes(in: self)
+            self.ratioRebalanceTask = nil
         }
     }
     
@@ -3082,63 +3219,83 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         
         // Same window, different pane
         if sourceWindowVC === self {
-            let sourcePaneRectInWindow = sourcePane.tabFrameInWindow(for: sourceTab)
-                ?? sourcePane.view.convert(sourcePane.view.bounds, to: nil)
-            let sourcePaneBoundsInWindow = sourcePane.view.convert(sourcePane.view.bounds, to: nil)
-            let sourcePaneCenterInWindow = CGPoint(x: sourcePaneBoundsInWindow.midX, y: sourcePaneBoundsInWindow.midY)
-            let dropPointInWindow = self.view.window?.convertPoint(fromScreen: NSEvent.mouseLocation)
-            
-            if let oldTextView = sourcePane.textView(for: sourceTab) {
-                NotificationCenter.default.removeObserver(self, name: EditorTextView.DidLiveChangeSelectionMessage.name, object: oldTextView)
-            }
-            let wasLastInSourcePane = (sourcePane.tabs.count == 1)
-            sourcePane.removeTab(sourceTab)
-            
-            let newTab = self.addTab(movedDocument, to: targetPane, copying: targetPane.textView, at: targetIndex)
-            if wasPinned {
-                newTab.isPinned = true
-                targetPane.updateTabState()
-            }
-            
-            if wasLastInSourcePane, self.editorViewControllers.count > 1 {
-                if self.zoomedPane === sourcePane {
-                    self.unzoomPane()
-                }
-                self.removePane(sourcePane)
-            }
-            self.updateSplitState()
-            self.savePaneTabsSessionToDatabase()
-            
-            self.view.layoutSubtreeIfNeeded()
-            targetPane.view.layoutSubtreeIfNeeded()
-            if let window = self.view.window {
-                let targetPaneFrameInWindow = targetPane.view.convert(targetPane.view.bounds, to: nil)
-                let fallbackTargetRect = NSRect(
-                    x: targetPaneFrameInWindow.minX + 12,
-                    y: targetPaneFrameInWindow.maxY - 26,
-                    width: 110,
-                    height: 22
-                )
-                let targetTabRectInWindow = targetPane.tabFrameInWindow(for: newTab) ?? fallbackTargetRect
-                let resolvedDropPoint = dropPointInWindow ?? CGPoint(x: targetTabRectInWindow.midX, y: targetTabRectInWindow.midY)
-                PaneTransferTrailEffect.play(
-                    in: window,
-                    sourceTabRectInWindow: sourcePaneRectInWindow,
-                    dropPointInWindow: resolvedDropPoint,
-                    targetTabRectInWindow: targetTabRectInWindow
-                )
-                targetPane.animateTabDropArrival(for: newTab, crossPane: true)
-                let targetPaneCenterInWindow = CGPoint(x: targetPaneFrameInWindow.midX, y: targetPaneFrameInWindow.midY)
-                let delta = CGPoint(
-                    x: sourcePaneCenterInWindow.x - targetPaneCenterInWindow.x,
-                    y: sourcePaneCenterInWindow.y - targetPaneCenterInWindow.y
-                )
-                targetPane.animateCrossPaneArrival(fromDelta: delta)
-            }
-            return true
+            return self.moveDroppedTabAcrossPanesInSameWindow(
+                sourcePane: sourcePane,
+                sourceTab: sourceTab,
+                movedDocument: movedDocument,
+                wasPinned: wasPinned,
+                targetPane: targetPane,
+                targetIndex: targetIndex
+            )
         }
         
-        // Cross-window tab move
+        return self.moveDroppedTabAcrossWindows(
+            sourceWindowVC: sourceWindowVC,
+            sourcePane: sourcePane,
+            sourceTab: sourceTab,
+            movedDocument: movedDocument,
+            wasPinned: wasPinned,
+            targetPane: targetPane,
+            targetIndex: targetIndex
+        )
+    }
+    
+    
+    private func moveDroppedTabAcrossPanesInSameWindow(
+        sourcePane: EditorViewController,
+        sourceTab: PaneTab,
+        movedDocument: Document,
+        wasPinned: Bool,
+        targetPane: EditorViewController,
+        targetIndex: Int?
+    ) -> Bool {
+        let sourcePaneRectInWindow = sourcePane.tabFrameInWindow(for: sourceTab)
+            ?? sourcePane.view.convert(sourcePane.view.bounds, to: nil)
+        let sourcePaneBoundsInWindow = sourcePane.view.convert(sourcePane.view.bounds, to: nil)
+        let sourcePaneCenterInWindow = CGPoint(x: sourcePaneBoundsInWindow.midX, y: sourcePaneBoundsInWindow.midY)
+        let dropPointInWindow = self.view.window?.convertPoint(fromScreen: NSEvent.mouseLocation)
+        
+        if let oldTextView = sourcePane.textView(for: sourceTab) {
+            NotificationCenter.default.removeObserver(self, name: EditorTextView.DidLiveChangeSelectionMessage.name, object: oldTextView)
+        }
+        let wasLastInSourcePane = (sourcePane.tabs.count == 1)
+        sourcePane.removeTab(sourceTab)
+        
+        let newTab = self.addTab(movedDocument, to: targetPane, copying: targetPane.textView, at: targetIndex)
+        if wasPinned {
+            newTab.isPinned = true
+            targetPane.updateTabState()
+        }
+        
+        if wasLastInSourcePane, self.editorViewControllers.count > 1 {
+            if self.zoomedPane === sourcePane {
+                self.unzoomPane()
+            }
+            self.removePane(sourcePane)
+        }
+        self.updateSplitState()
+        self.savePaneTabsSessionToDatabase()
+        
+        self.playDroppedTabArrivalAnimation(
+            newTab: newTab,
+            targetPane: targetPane,
+            sourceTabRectInWindow: sourcePaneRectInWindow,
+            sourcePaneCenterInWindow: sourcePaneCenterInWindow,
+            dropPointInWindow: dropPointInWindow
+        )
+        return true
+    }
+    
+    
+    private func moveDroppedTabAcrossWindows(
+        sourceWindowVC: DocumentViewController,
+        sourcePane: EditorViewController,
+        sourceTab: PaneTab,
+        movedDocument: Document,
+        wasPinned: Bool,
+        targetPane: EditorViewController,
+        targetIndex: Int?
+    ) -> Bool {
         let dropPointInWindow = self.view.window?.convertPoint(fromScreen: NSEvent.mouseLocation)
         let sourceTotalTabs = sourceWindowVC.editorViewControllers.reduce(0) { $0 + $1.tabs.count }
         if movedDocument === sourceWindowVC.document {
@@ -3184,28 +3341,53 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         self.updateSplitState()
         self.savePaneTabsSessionToDatabase()
         
+        self.playDroppedTabArrivalAnimation(
+            newTab: newTab,
+            targetPane: targetPane,
+            sourceTabRectInWindow: nil,
+            sourcePaneCenterInWindow: nil,
+            dropPointInWindow: dropPointInWindow
+        )
+        return true
+    }
+    
+    
+    private func playDroppedTabArrivalAnimation(
+        newTab: PaneTab,
+        targetPane: EditorViewController,
+        sourceTabRectInWindow: NSRect?,
+        sourcePaneCenterInWindow: CGPoint?,
+        dropPointInWindow: CGPoint?
+    ) {
         self.view.layoutSubtreeIfNeeded()
         targetPane.view.layoutSubtreeIfNeeded()
-        if let window = self.view.window {
-            let targetPaneFrameInWindow = targetPane.view.convert(targetPane.view.bounds, to: nil)
-            let fallbackTargetRect = NSRect(
-                x: targetPaneFrameInWindow.minX + 12,
-                y: targetPaneFrameInWindow.maxY - 26,
-                width: 110,
-                height: 22
+        guard let window = self.view.window else { return }
+        let targetPaneFrameInWindow = targetPane.view.convert(targetPane.view.bounds, to: nil)
+        let fallbackTargetRect = NSRect(
+            x: targetPaneFrameInWindow.minX + 12,
+            y: targetPaneFrameInWindow.maxY - 26,
+            width: 110,
+            height: 22
+        )
+        let targetTabRectInWindow = targetPane.tabFrameInWindow(for: newTab) ?? fallbackTargetRect
+        let resolvedDropPoint = dropPointInWindow ?? CGPoint(x: targetTabRectInWindow.midX, y: targetTabRectInWindow.midY)
+        PaneTransferTrailEffect.play(
+            in: window,
+            sourceTabRectInWindow: sourceTabRectInWindow,
+            dropPointInWindow: resolvedDropPoint,
+            targetTabRectInWindow: targetTabRectInWindow
+        )
+        targetPane.animateTabDropArrival(for: newTab, crossPane: true)
+        if let sourcePaneCenterInWindow {
+            let targetPaneCenterInWindow = CGPoint(x: targetPaneFrameInWindow.midX, y: targetPaneFrameInWindow.midY)
+            let delta = CGPoint(
+                x: sourcePaneCenterInWindow.x - targetPaneCenterInWindow.x,
+                y: sourcePaneCenterInWindow.y - targetPaneCenterInWindow.y
             )
-            let targetTabRectInWindow = targetPane.tabFrameInWindow(for: newTab) ?? fallbackTargetRect
-            let resolvedDropPoint = dropPointInWindow ?? CGPoint(x: targetTabRectInWindow.midX, y: targetTabRectInWindow.midY)
-            PaneTransferTrailEffect.play(
-                in: window,
-                sourceTabRectInWindow: nil,
-                dropPointInWindow: resolvedDropPoint,
-                targetTabRectInWindow: targetTabRectInWindow
-            )
-            targetPane.animateTabDropArrival(for: newTab, crossPane: true)
+            targetPane.animateCrossPaneArrival(fromDelta: delta)
+        } else {
             targetPane.animateCrossPaneArrival(fromDelta: .zero)
         }
-        return true
     }
     
     
@@ -4421,6 +4603,7 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
             }
             
             let wasLastTab = (pane.tabs.count == 1)
+            self.cancelBoardIntentTask(for: tab.id)
             pane.removeTab(tab)
             tab.document.updateChangeCount(.changeCleared)
             tab.document.hasUncommittedChanges = false
@@ -4465,53 +4648,62 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
         self.savePaneTabsSessionToDatabase()
         _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
         
+        self.cancelBoardIntentTask(for: tab.id)
         guard !sourceText.isEmpty && explicitQuery == nil && initial.isAnalyzingIntent else {
             return
         }
         
-        Task { @MainActor [weak self, weak pane, weak tab] in
-            let refined = await PaneBoardIntentAnalyzer.refineWithPiAgent(kind: kind, documentText: sourceText)
-            guard let self, let pane, let tab, var state = tab.boardState, state.kind == kind else { return }
-            
-            state.isAnalyzingIntent = false
-            if let refined {
-                if !refined.primaryQuery.isEmpty {
-                    state.query = refined.primaryQuery
-                    if kind == .market, let inst = await CotMarketService.shared.resolveInstrument(for: refined.primaryQuery) {
-                        state.selectedInstrumentID = inst.instrumentID
-                        state.dynamicTitle = inst.name
-                    } else if refined.primaryQuery.count <= 14 {
-                        state.dynamicTitle = refined.primaryQuery
+        self.replaceBoardIntentTask(for: tab.id) { [weak self, weak pane, weak tab] in
+            do {
+                try Task.checkCancellation()
+                let refined = await PaneBoardIntentAnalyzer.refineWithPiAgent(kind: kind, documentText: sourceText)
+                try Task.checkCancellation()
+                guard let self, let pane, let tab, var state = tab.boardState, state.kind == kind else { return }
+                
+                state.isAnalyzingIntent = false
+                if let refined {
+                    if !refined.primaryQuery.isEmpty {
+                        state.query = refined.primaryQuery
+                        if kind == .market, let inst = await CotMarketService.shared.resolveInstrument(for: refined.primaryQuery) {
+                            try Task.checkCancellation()
+                            state.selectedInstrumentID = inst.instrumentID
+                            state.dynamicTitle = inst.name
+                        } else if refined.primaryQuery.count <= 14 {
+                            state.dynamicTitle = refined.primaryQuery
+                        }
+                    }
+                    if !refined.additionalQueries.isEmpty {
+                        state.topicChips = refined.additionalQueries
+                    }
+                    if let period = refined.marketPeriod {
+                        state.marketPeriod = period
+                    }
+                    if let cat = refined.newsCategory {
+                        state.newsCategoryRaw = cat.rawValue
+                    }
+                    if let dim = refined.kycDimension,
+                       let title = refined.kycTitle,
+                       !title.isEmpty
+                    {
+                        CotMemoryStore.shared.upsertMemory(
+                            dimension: dim,
+                            factKey: "board_\(kind.rawValue)_\(title)",
+                            title: title,
+                            detail: refined.kycDetail ?? "",
+                            confidence: 0.78,
+                            source: "pi_board_router",
+                            actorBot: "PiRouter"
+                        )
                     }
                 }
-                if !refined.additionalQueries.isEmpty {
-                    state.topicChips = refined.additionalQueries
-                }
-                if let period = refined.marketPeriod {
-                    state.marketPeriod = period
-                }
-                if let cat = refined.newsCategory {
-                    state.newsCategoryRaw = cat.rawValue
-                }
-                if let dim = refined.kycDimension,
-                   let title = refined.kycTitle,
-                   !title.isEmpty
-                {
-                    CotMemoryStore.shared.upsertMemory(
-                        dimension: dim,
-                        factKey: "board_\(kind.rawValue)_\(title)",
-                        title: title,
-                        detail: refined.kycDetail ?? "",
-                        confidence: 0.78,
-                        source: "pi_board_router",
-                        actorBot: "PiRouter"
-                    )
-                }
+                guard !Task.isCancelled, tab.boardState?.kind == kind else { return }
+                tab.boardState = state
+                pane.refreshSelectedTabContent()
+                self.savePaneTabsSessionToDatabase()
+                _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
+            } catch {
+                return
             }
-            tab.boardState = state
-            pane.refreshSelectedTabContent()
-            self.savePaneTabsSessionToDatabase()
-            _ = CotAgentCoordinator.shared.captureWorkspaceSnapshot()
         }
     }
     
@@ -4548,6 +4740,7 @@ final class DocumentViewController: NSSplitViewController, ThemeChanging, NSTool
     
     /// Reverts a board tab back into its backing text document editor.
     func revertBoardToDocument(_ tab: PaneTab, in pane: EditorViewController) {
+        self.cancelBoardIntentTask(for: tab.id)
         tab.boardState = nil
         pane.select(tab: tab, focusEditor: true)
         pane.refreshSelectedTabContent()
