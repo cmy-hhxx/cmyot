@@ -266,7 +266,9 @@
     ],
     "hypothesis": "Pre-normalize UTF-8 search haystacks and add cooperative Task cancellation handles + Task.checkCancellation() to DocumentCenterState search/filter refresh so rapid multi-keystroke search cancels stale passes and improves 300-doc search median latency by >=10%.",
     "verification_suite": "OvernightCharacterizationTests",
-    "status": "pending"
+    "status": "done",
+    "decision": "keep",
+    "commit": "462263334"
   },
   {
     "id": "T3-06",
